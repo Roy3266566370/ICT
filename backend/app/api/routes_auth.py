@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session, object_session
 from ..accounts import (
     authenticate,
     avatar_path,
+    bind_workspace_session,
+    finish_login_attempt,
     consume_registration_code,
     create_account,
     create_auth_session,
@@ -33,6 +35,7 @@ from ..accounts import (
     hash_token,
     interests_of,
     issue_registration_code,
+    reserve_login_attempt,
     resolve_auth_session,
     revoke_auth_session,
     save_avatar,
@@ -61,7 +64,7 @@ from ..schemas.account_api_models import (
     UpdateMeRequest,
     UserProfile,
 )
-from ..schemas.errors import auth_required, missing_field, resource_unavailable
+from ..schemas.errors import ApiError, ErrorCode, auth_required, missing_field, resource_unavailable
 from ..settings import get_settings
 from . import API_PREFIX, CSRF_HEADER, DBDep, check_origin, empty, ok
 
@@ -248,20 +251,43 @@ def register(request: Request, payload: RegisterRequest, db: DBDep) -> JSONRespo
     )
 
 
+def _client_ip(request: Request) -> str:
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip and real_ip.strip():
+        return real_ip.strip()
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded and forwarded.strip():
+        return forwarded.split(",", 1)[0].strip()
+    return request.client.host if request.client and request.client.host else "unknown"
+
+
 @router.post("/auth/login", summary="登录账号")
 def login(request: Request, payload: LoginRequest, db: DBDep) -> JSONResponse:
     """校验凭据、签发会话并下发 ``HttpOnly`` Cookie；``remember`` 决定窗口长度。
 
     ``identifier`` 可以是用户名或邮箱。写请求要求 Origin 在允许列表内（R7-6），
     不允许 → 422 ``MISSING_FIELD``；缺省 Origin（curl/服务端调用）不参与判定。
-    凭据错误统一 401 ``INVALID_CREDENTIALS``；账号非 ``active`` 为 403 ``FORBIDDEN``。
+    凭据错误统一 401 ``INVALID_CREDENTIALS``；账号非 ``active`` 为 403 ``FORBIDDEN``；
+    连续失败超限在 Argon2id 校验前直接返回 429 ``RATE_LIMITED``。
     """
 
     check_origin(request)
+    client_ip = _client_ip(request)
+    admission = reserve_login_attempt(db, client_ip=client_ip, identifier=payload.login_identifier)
 
-    user = authenticate(
-        db, identifier=payload.login_identifier, password=payload.password
-    )
+    try:
+        user = authenticate(
+            db, identifier=payload.login_identifier, password=payload.password
+        )
+    except ApiError as exc:
+        finish_login_attempt(db, admission, failed=exc.code == ErrorCode.INVALID_CREDENTIALS)
+        raise
+    except Exception:
+        db.rollback()
+        finish_login_attempt(db, admission)
+        raise
+
+    finish_login_attempt(db, admission, authenticated=True)
     settings = get_settings()
     created = create_auth_session(
         db,
@@ -287,6 +313,12 @@ def login(request: Request, payload: LoginRequest, db: DBDep) -> JSONResponse:
         if payload.remember
         else settings.auth_session_absolute_hours
     )
+    workspace_session = bind_workspace_session(
+        db,
+        user_id=user.id,
+        visitor_session_id=request.cookies.get(settings.session_cookie_name),
+        min_ttl_hours=max_age_hours,
+    )
     response.set_cookie(
         key=settings.auth_cookie_name,
         value=created.raw_token,
@@ -296,8 +328,20 @@ def login(request: Request, payload: LoginRequest, db: DBDep) -> JSONResponse:
         samesite="lax",
         secure=settings.session_cookie_secure,
     )
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=workspace_session.id,
+        max_age=max(settings.session_ttl_hours, max_age_hours) * 3600,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=settings.session_cookie_secure,
+    )
     logger.info(
-        "账号登录成功 user_id=%s session_id=%s", user.id, created.row.id
+        "账号登录成功 user_id=%s session_id=%s workspace_session_id=%s",
+        user.id,
+        created.row.id,
+        workspace_session.id,
     )
     return response
 
@@ -315,16 +359,17 @@ def logout(request: Request, row: AuthWriteDep, db: DBDep) -> Response:
     revoke_auth_session(owner, row)
     response = empty(request, status_code=204)
     settings = get_settings()
-    response.set_cookie(
-        key=settings.auth_cookie_name,
-        value="",
-        max_age=0,
-        expires=0,
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=settings.session_cookie_secure,
-    )
+    for cookie_key in (settings.auth_cookie_name, settings.session_cookie_name):
+        response.set_cookie(
+            key=cookie_key,
+            value="",
+            max_age=0,
+            expires=0,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=settings.session_cookie_secure,
+        )
     logger.info("账号退出登录 user_id=%s session_id=%s", row.user_id, row.id)
     return response
 

@@ -49,8 +49,8 @@ export interface PipelineFrame {
   series?: { label: string; values: number[] }[];
   timeline?: { label: string; segments: { label: string; start: number; end: number }[] }[];
   graph?: {
-    nodes: { id: string; label: string; x: number; y: number; active?: boolean }[];
-    edges: { from: string; to: string; label?: string; active?: boolean }[];
+    nodes: { id: string; label: string; x: number; y: number; active?: boolean; selected?: boolean; color?: string }[];
+    edges: { from: string; to: string; label?: string; active?: boolean; selected?: boolean; dashed?: boolean; color?: string }[];
   };
 }
 

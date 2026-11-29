@@ -577,3 +577,61 @@ def test_login_without_origin_remains_supported(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert client.cookies.get(AUTH_COOKIE)
+
+
+def test_login_rate_limits_repeated_failures_before_argon2_and_resets_on_success(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.api.routes_auth as routes_auth
+
+    assert _register(client, username="rl_user", email="rl@example.com").status_code == 201
+
+    # 触发 3 次失败后限制账号标识（调小阈值以加速单测并验证配置生效）
+    base_settings = get_settings()
+    monkeypatch.setattr(
+        "app.accounts.rate_limit.get_settings",
+        lambda: base_settings.model_copy(
+            update={
+                "auth_login_window_seconds": 900,
+                "auth_login_max_identifier_failures": 3,
+                "auth_login_max_ip_failures": 5,
+            }
+        ),
+    )
+
+    for _ in range(3):
+        bad = _login(client, identifier="rl_user", password="wrong-password-2026")
+        assert bad.status_code == 401
+
+    # 第 4 次请求必须在调用昂贵的 authenticate() 之前直接被 429 拦截
+    called_authenticate = False
+    real_authenticate = routes_auth.authenticate
+
+    def _spy_authenticate(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called_authenticate
+        called_authenticate = True
+        return real_authenticate(*args, **kwargs)
+
+    monkeypatch.setattr(routes_auth, "authenticate", _spy_authenticate)
+    blocked = _login(client, identifier="rl_user", password=PASSWORD)
+    assert blocked.status_code == 429
+    assert called_authenticate is False
+    assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(blocked.headers["Retry-After"]) > 0
+
+    # 清空该标识失败记录后正常登录成功，且后续计数归零
+    from app.accounts import clear_login_failures
+
+    with session_scope() as db:
+        clear_login_failures(db, identifier="rl_user")
+    monkeypatch.setattr(routes_auth, "authenticate", real_authenticate)
+    ok_resp = _login(client, identifier="rl_user", password=PASSWORD)
+    assert ok_resp.status_code == 200
+
+    # IP 维度：即使更换不同不存在的用户名，同一 IP 达到上限（此前已有 3 次 + 新增 2 次 = 5 次）也返回 429
+    for idx in range(2):
+        res = _login(client, identifier=f"other_target_{idx}", password="wrong-password-2026")
+        assert res.status_code == 401
+    ip_blocked = _login(client, identifier="brand_new_target", password="wrong-password-2026")
+    assert ip_blocked.status_code == 429
+    assert ip_blocked.json()["error"]["code"] == "RATE_LIMITED"

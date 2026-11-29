@@ -34,6 +34,11 @@ from .profiles import (
     interests_of,
     update_profile,
 )
+from .rate_limit import (
+    clear_login_failures,
+    finish_login_attempt,
+    reserve_login_attempt,
+)
 from .service import (
     PendingRegistration,
     authenticate,
@@ -52,6 +57,7 @@ from .verification import (
 )
 from .sessions import (
     CreatedAuthSession,
+    bind_workspace_session,
     create_auth_session,
     csrf_token_for,
     hash_token,
@@ -64,6 +70,7 @@ from .sessions import (
 
 __all__ = [
     "CreatedAuthSession",
+    "bind_workspace_session",
     "PasswordVerification",
     "NormalizedEmail",
     "NormalizedUsername",
@@ -103,4 +110,7 @@ __all__ = [
     "get_or_create_profile",
     "interests_of",
     "update_profile",
+    "finish_login_attempt",
+    "clear_login_failures",
+    "reserve_login_attempt",
 ]

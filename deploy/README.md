@@ -109,9 +109,8 @@ docker compose --env-file .env -f deploy/docker-compose.yml exec backend \
 
 `VITE_API_BASE` 是**构建期**参数：改动后必须重新 `--build`，否则静态产物不会更新。
 
-compose 对 `${VITE_API_BASE:-...}` 使用默认值：`.env` 里留空（`.env.example` 的默认）时，
-容器内会构建成 `http://localhost:8080`（真实 API）。只有在 compose 文件中显式改成空字符串，
-才会构建出 mock 版本；这一点与本地 dev 的"空 = mock"行为相反，特此说明。
+compose 与 `Dockerfile.frontend` 默认均将 `VITE_API_BASE` 设为空字符串：前端自动请求同源相对路径 `/api/v1/*`，
+由容器内 nginx 反代到 `http://backend:8000`（真实后端）。如需离线 Mock，在 Compose 的 `.env` 中设置 `VITE_USE_MOCK=true` 并重新构建前端镜像。
 
 ### backend
 
@@ -160,12 +159,12 @@ taskkill /PID <PID> /F
 docker compose --env-file .env -f deploy/docker-compose.yml up -d
 ```
 
-注意改端口后，浏览器 Origin 变为 `http://localhost:8081`，需要同步把 `CORS_ORIGINS` / `ALLOWED_ORIGINS`
-加入该地址，并重新构建前端（`VITE_API_BASE` 也指向新端口），否则写请求会被 Origin 校验拒绝。
+注意改端口或绑定新域名后，浏览器 Origin 变为新地址（如 `http://localhost:8081`），需要同步把 `CORS_ORIGINS` / `ALLOWED_ORIGINS`
+加入该地址；由于前端默认走同源相对路径（`VITE_API_BASE` 留空），无需为此重新构建前端镜像。
 
 ### 9.3 页面打开但接口全部失败
 
-- 确认 `VITE_API_BASE` 不是空字符串：为空时前端走 mock，不会访问后端。
+- 确认构建时未误设 `VITE_USE_MOCK=true`，且若自定义了 `VITE_API_BASE`，其地址能从浏览器网络访问到。
 - 确认访问的是 nginx 端口（默认 8080），且 `/api/v1/templates` 能在浏览器直接打开返回 JSON。
 - 查看 `backend` 日志与 `docker compose ps` 的 health 状态。
 

@@ -25,8 +25,26 @@ export const DEFAULT_SUBJECT_OPTIONS = [
   '线性代数',
   '大学物理',
   '408 专题',
+  '深度学习',
   '办公决策',
 ] as const;
+
+export type PreferredSubjectCategory = 'calculus' | 'linalg' | 'mechanics' | 'lab408' | 'deep' | 'business';
+
+const SUBJECT_TO_CATEGORY: Record<string, PreferredSubjectCategory> = {
+  '高等数学': 'calculus',
+  '线性代数': 'linalg',
+  '大学物理': 'mechanics',
+  '408 专题': 'lab408',
+  '408 计算机': 'lab408',
+  '深度学习': 'deep',
+  '办公决策': 'business',
+};
+
+export function subjectLabelToCategory(label: string | null | undefined): PreferredSubjectCategory {
+  if (typeof label !== 'string') return 'calculus';
+  return SUBJECT_TO_CATEGORY[label.trim()] ?? 'calculus';
+}
 
 export const DEFAULT_SPACE_PREFERENCES: SpacePreferences = {
   coverTheme: 'ivory-gold',

@@ -27,6 +27,7 @@ from ..db.models import JobRecord, KnowledgeObjectRecord, MaterialRecord, Sessio
 from ..db.session import get_db
 from ..schemas.common import is_expired, success_payload
 from ..schemas.errors import (
+    ApiError,
     missing_field,
     resource_unavailable,
     session_expired,
@@ -116,6 +117,23 @@ def _to_context(row: SessionRecord) -> SessionContext:
     )
 
 
+def _verify_session_owner(request: Request, db: Session, row: SessionRecord) -> SessionRecord:
+    """若工作空间会话已绑定注册账号，校验当前请求携带该账号的有效登录凭据。"""
+
+    if not row.user_id:
+        return row
+    from ..accounts import resolve_auth_session
+
+    raw_auth = request.cookies.get(get_settings().auth_cookie_name)
+    try:
+        auth_row = resolve_auth_session(db, raw_auth, touch=False)
+    except ApiError as exc:
+        raise session_expired("会话已退出或失效，请重新进入工作空间") from exc
+    if auth_row.user_id != row.user_id:
+        raise session_expired("会话账号已切换，请重新进入工作空间")
+    return row
+
+
 def require_session(
     request: Request, db: Session = Depends(get_db)
 ) -> SessionContext:
@@ -123,7 +141,8 @@ def require_session(
 
     settings = get_settings()
     raw = request.cookies.get(settings.session_cookie_name)
-    return _to_context(load_session_row(db, raw))
+    row = _verify_session_owner(request, db, load_session_row(db, raw))
+    return _to_context(row)
 
 
 def _check_origin(request: Request) -> None:
@@ -175,7 +194,8 @@ def write_context(
 
     settings = get_settings()
     raw = request.cookies.get(settings.session_cookie_name)
-    ctx = _to_context(load_session_row(db, raw))
+    row = _verify_session_owner(request, db, load_session_row(db, raw))
+    ctx = _to_context(row)
     _check_csrf(request, ctx)
     return ctx
 

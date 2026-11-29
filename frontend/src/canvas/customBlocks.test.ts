@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CUSTOM_BLOCKS_KEY, customBlockBadge, instantiateCustomBlock, listCustomBlocks, removeCustomBlock,
-  saveCustomAiRuleBlock, saveCustomBlock,
+  CUSTOM_BLOCKS_KEY, customBlockBadge, exportBlueprintPackage, instantiateCustomBlock, listCustomBlocks,
+  parseBlueprintPackage, removeCustomBlock, saveCustomAiRuleBlock, saveCustomBlock, setCustomBlockScope,
 } from './customBlocks.ts';
 import { defaultAiRulePayload } from './aiRuleBlock.ts';
 import type { CompositeSub } from './types.ts';
@@ -104,6 +104,44 @@ test('我的积木库支持直接保存并实例化单块自建 AI 积木', () =
     removeCustomBlock(saved.id);
     assert.equal(listCustomBlocks().length, 0);
   } finally {
+    setCustomBlockScope('guest');
+    if (previous === undefined) delete (globalThis as { localStorage?: Storage }).localStorage;
+    else Object.defineProperty(globalThis, 'localStorage', { value: previous, configurable: true });
+  }
+});
+
+test('我的积木库按账号 scope 隔离，且兼容新旧导出包导入', () => {
+  const previous = globalThis.localStorage;
+  const storage = new MemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  try {
+    setCustomBlockScope('user:usr_alice');
+    const aliceBlock = saveCustomBlock('Alice 专属积木', sub);
+    assert.equal(listCustomBlocks().length, 1);
+
+    setCustomBlockScope('user:usr_bob');
+    assert.equal(listCustomBlocks().length, 0);
+
+    setCustomBlockScope('guest');
+    assert.equal(listCustomBlocks().length, 0);
+
+    const pkg = exportBlueprintPackage([{ ...aliceBlock, source: 'cloud' }]);
+    assert.equal(pkg.format, 'wanxiang-blueprints');
+    assert.equal(pkg.items[0]!.source, undefined);
+    const parsedStd = parseBlueprintPackage(JSON.stringify(pkg));
+    assert.equal(parsedStd.length, 1);
+    assert.equal(parsedStd[0]!.title, 'Alice 专属积木');
+
+    const legacyBackup = JSON.stringify({
+      schema: 'wanxiang-custom-blocks-v1',
+      exported_at: '2026-11-01T00:00:00.000Z',
+      blocks: [aliceBlock],
+    });
+    const parsedLegacy = parseBlueprintPackage(legacyBackup);
+    assert.equal(parsedLegacy.length, 1);
+    assert.equal(parsedLegacy[0]!.title, 'Alice 专属积木');
+  } finally {
+    setCustomBlockScope('guest');
     if (previous === undefined) delete (globalThis as { localStorage?: Storage }).localStorage;
     else Object.defineProperty(globalThis, 'localStorage', { value: previous, configurable: true });
   }

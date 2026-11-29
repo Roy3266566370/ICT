@@ -230,6 +230,7 @@
 
 .foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px 16px;
@@ -272,3 +273,12 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.progress { display: grid; gap: 6px; margin-block: 12px; font-size: 13px; }
+.progress progress { width: 100%; }
+.nodePill[data-source='custom'] { background: #e6efff; color: #164897; }
+.nodePill[data-source='forge'] { background: #fbece6; color: #9a3823; }
+.forgeCard { flex-basis: 100%; padding: 8px 10px; border: 1px solid #dfd5cc; border-radius: 8px; }
+.forgeCard summary { cursor: pointer; }
+.verified { color: #246746; }
+.saveOption { font-size: 13px; margin-inline-end: auto; }

@@ -404,7 +404,7 @@ def material_summary(
         material_id=material.id,
         title=material.title,
         status=public_material_status(material.status, job_stage),  # type: ignore[arg-type]
-        page_count=material.page_count,
+        page_count=material.edited_page_count if material.edited_page_count is not None else material.page_count,
         created_at=material.created_at,
         expires_at=material.expires_at,
         object_count=int(entry.get("object_count") or 0),
@@ -713,15 +713,25 @@ def list_materials(
     ctx: SessionDep,
     db: DBDep,
     limit: int | None = Query(default=None, ge=1, description="默认 20，最大 50"),
+    offset: int = Query(default=0, ge=0, description="分页偏移量，默认 0"),
 ) -> JSONResponse:
     """当前会话的材料列表；分页超限按 50 处理，不报错（§2.2.7 行为 5）。"""
 
     effective = clamp_limit(limit)
+    agg = db.execute(
+        select(
+            func.count(MaterialRecord.id),
+            func.coalesce(func.sum(func.coalesce(MaterialRecord.edited_page_count, MaterialRecord.page_count)), 0),
+        ).where(MaterialRecord.session_id == ctx.session_id)
+    ).one()
+    total = int(agg[0] or 0)
+    total_slides = int(agg[1] or 0)
     rows = list(
         db.scalars(
             select(MaterialRecord)
             .where(MaterialRecord.session_id == ctx.session_id)
             .order_by(MaterialRecord.created_at.desc(), MaterialRecord.id.desc())
+            .offset(offset)
             .limit(effective)
         ).all()
     )
@@ -735,6 +745,11 @@ def list_materials(
             for row in rows
         ],
         "retention_expires_at": _retention_expires_at(db, ctx.session_id),
+        "total": total,
+        "total_slides": total_slides,
+        "offset": offset,
+        "limit": effective,
+        "has_more": offset + len(rows) < total,
     }
     return ok(request, payload)
 

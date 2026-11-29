@@ -29,11 +29,12 @@ TIMESTAMP_LENGTH = 32
 
 
 class SessionRecord(Base):
-    """访客会话（R2-AC1）：只存服务端凭据与保留策略，不存任何用户身份。"""
+    """访客会话（R2-AC1）：未登录时 ``user_id`` 为空，登录后绑定账号专属工作空间会话。"""
 
     __tablename__ = "sessions"
 
     id: Mapped[str] = mapped_column(String(ID_LENGTH), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), nullable=True, index=True)
     csrf_token: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[str] = mapped_column(String(TIMESTAMP_LENGTH), nullable=False)
     expires_at: Mapped[str] = mapped_column(String(TIMESTAMP_LENGTH), nullable=False, index=True)
@@ -55,6 +56,7 @@ class MaterialRecord(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="processing")
     page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    edited_page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     clone_of_example_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     #: 规则化候选对象（CandidateObject[]），T11 的 map_candidates 产物。
@@ -479,6 +481,7 @@ __all__ = [
     "LivingPageRecord",
     "LivingProgressRecord",
     "LivingShareRecord",
+    "LoginAttemptRecord",
     "MaterialRecord",
     "ObjectVersionRecord",
     "PageRecord",
@@ -530,4 +533,22 @@ class PlazaReactionRecord(Base):
     created_at: Mapped[str] = mapped_column(String(32))
 
 
-PLAZA_TABLE_NAMES = (PlazaItemRecord.__tablename__, PlazaReactionRecord.__tablename__)
+class LoginAttemptRecord(Base):
+    """登录失败滑动窗口计数（只存维度与 SHA-256 桶摘要，不落明文账号或 IP）。"""
+
+    __tablename__ = "login_attempts"
+    __table_args__ = (
+        Index("ix_login_attempts_dim_bucket_epoch", "dimension", "bucket_hash", "created_epoch"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dimension: Mapped[str] = mapped_column(String(16), nullable=False)
+    bucket_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_epoch: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+
+
+PLAZA_TABLE_NAMES = (
+    PlazaItemRecord.__tablename__,
+    PlazaReactionRecord.__tablename__,
+    LoginAttemptRecord.__tablename__,
+)

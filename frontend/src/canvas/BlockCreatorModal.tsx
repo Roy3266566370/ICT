@@ -34,6 +34,9 @@ interface BlockCreatorModalProps {
   open: boolean;
   upstreamContext?: RuleUpstreamContext | null;
   fuseContext?: RuleFuseContext | null;
+  initialPayload?: AiRuleBlockPayload;
+  initialError?: string;
+  onInsertAndCompose?: (payload: AiRuleBlockPayload, params: Record<string, number>, text: string, saveToLibrary: boolean) => void;
   onClose: () => void;
   onInsert: (
     payload: AiRuleBlockPayload,
@@ -272,26 +275,28 @@ const STARTER_TEMPLATES: Record<Exclude<PreferredView, 'auto'>, AiRuleBlockPaylo
   },
 };
 
-export function BlockCreatorModal({ open, upstreamContext, fuseContext, onClose, onInsert }: BlockCreatorModalProps): JSX.Element | null {
+export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialPayload, initialError, onClose, onInsert, onInsertAndCompose }: BlockCreatorModalProps): JSX.Element | null {
   const isFuse = Boolean(fuseContext);
-  const [tab, setTab] = useState<CreatorTab>('ai');
-  const [payload, setPayload] = useState<AiRuleBlockPayload>(() => defaultAiRulePayload());
-  const [params, setParams] = useState<Record<string, number>>(() => defaultAiRuleParams(defaultAiRulePayload()));
-  const [textInput, setTextInput] = useState<string>(() => defaultAiRulePayload().defaultText ?? '');
+  const seed = initialPayload ?? defaultAiRulePayload();
+  const [tab, setTab] = useState<CreatorTab>(initialPayload ? 'manual' : 'ai');
+  const [saveExperimentBlock, setSaveExperimentBlock] = useState(false);
+  const [payload, setPayload] = useState<AiRuleBlockPayload>(seed);
+  const [params, setParams] = useState<Record<string, number>>(() => defaultAiRuleParams(seed));
+  const [textInput, setTextInput] = useState<string>(() => seed.defaultText ?? '');
   const [aiPrompt, setAiPrompt] = useState(() => fuseContext
     ? fuseContext.defaultPrompt
     : upstreamContext
       ? `根据「${upstreamContext.nodeTitle}」的${upstreamContext.portLabel}，创建一个能随上游数据变化的可视化积木`
-      : '');
+      : initialPayload?.prompt ?? '');
   const [keepOriginals, setKeepOriginals] = useState(false);
   const [fuseGenerated, setFuseGenerated] = useState(false);
-  const [preferredView, setPreferredView] = useState<PreferredView>('auto');
-  const [codeDraft, setCodeDraft] = useState(() => defaultAiRulePayload().code);
-  const [titleDraft, setTitleDraft] = useState(() => defaultAiRulePayload().title);
-  const [textLabelDraft, setTextLabelDraft] = useState(() => defaultAiRulePayload().textLabel ?? '');
+  const [preferredView, setPreferredView] = useState<PreferredView>(seed.preferredView);
+  const [codeDraft, setCodeDraft] = useState(seed.code);
+  const [titleDraft, setTitleDraft] = useState(seed.title);
+  const [textLabelDraft, setTextLabelDraft] = useState(seed.textLabel ?? '');
 
   const [aiBusy, setAiBusy] = useState(false);
-  const [statusError, setStatusError] = useState('');
+  const [statusError, setStatusError] = useState(initialError ?? '');
   const [statusOk, setStatusOk] = useState('');
 
   const [previewRun, setPreviewRun] = useState<Awaited<ReturnType<typeof runRuleInSandbox>> | null>(null);
@@ -762,16 +767,25 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, onClose,
               disabled={!previewRun || completedPreview !== previewSig || Boolean(previewError) || aiBusy || (isFuse && !fuseGenerated)}
               onClick={() => onInsert(payload, params, textInput, false, isFuse ? { keepOriginals } : undefined)}
             >
-              {isFuse ? (keepOriginals ? '在旁生成融合块' : '确认融合替换') : '放到当前画布'}
+              {isFuse ? (keepOriginals ? '在旁生成融合块' : '确认融合替换') : initialPayload ? '校验并返回编排' : '放到当前画布'}
             </button>
-            <button
+            {onInsertAndCompose && !upstreamContext && !isFuse && <>
+              <label><input type="checkbox" checked={saveExperimentBlock}
+                onChange={(event) => setSaveExperimentBlock(event.target.checked)} /> 自动配线时存入积木库</label>
+              <button type="button" className={styles.secondaryBtn}
+                disabled={!previewRun?.result.frames.length || completedPreview !== previewSig || Boolean(previewError) || aiBusy}
+                onClick={() => onInsertAndCompose(payload, params, textInput, saveExperimentBlock)}>
+                插入并自动配成实验
+              </button>
+            </>}
+            {!initialPayload && <button
               type="button"
               className={styles.primaryBtn}
               disabled={!previewRun || completedPreview !== previewSig || Boolean(previewError) || aiBusy || (isFuse && !fuseGenerated)}
               onClick={() => onInsert(payload, params, textInput, true, isFuse ? { keepOriginals } : undefined)}
             >
               {isFuse ? '融合并存入我的积木库' : '放到画布并存入我的积木库'}
-            </button>
+            </button>}
           </div>
         </footer>
       </div>

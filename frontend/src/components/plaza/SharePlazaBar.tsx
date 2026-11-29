@@ -102,7 +102,12 @@ export function PlazaCompactActions({ item }: { item: PlazaItem }) {
       ★ {item.bookmarked_by_me ? '已收藏' : '收藏'}
     </button>
     {item.allow_fork
-      ? <ForkButton key={item.share_id} item={item} label="⚡ 复刻到定象坊" className={styles.forkCta} />
+      ? <ForkButton
+          key={item.share_id}
+          item={item}
+          label={item.kind === 'deck' ? '⚡ 复刻到通文册' : '⚡ 复刻到定象坊'}
+          className={styles.forkCta}
+        />
       : null}
     {error && <span role="alert">{error}</span>}
   </>;

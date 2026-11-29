@@ -219,9 +219,10 @@ export interface ForcedSpringState {
   pe: number;
   drive: number;
   amplitude: number;
+  resonant: boolean;
 }
 
-/** 阻尼受迫振子的稳态解（暂态项已衰减）：A=f0/√((k−mωd²)²+(cωd)²)，φ=atan2(cωd, k−mωd²)。 */
+/** 阻尼受迫振子的稳态解；无阻尼精确共振（c≈0, ωd≈ω0）改用精确久期解 x(t)=(F0/(2mω0))·t·sin(ω0t)。 */
 export function forcedSpringAt(
   k: number,
   m: number,
@@ -236,18 +237,45 @@ export function forcedSpringAt(
   const force = Math.max(0, finite(f0, 1));
   const omega = Math.max(0, finite(wd, 3.16));
   const tt = timeAt(t);
-  const detune = stiff - mass * omega * omega;
-  const den = Math.max(1e-9, Math.hypot(detune, damp * omega));
   const zero = (value: number): number => (value === 0 ? 0 : value); // 归一化 −0，供严格断言
+  if (force === 0) {
+    return { x: 0, v: 0, ke: 0, pe: 0, drive: 0, amplitude: 0, resonant: false };
+  }
+  const detune = stiff - mass * omega * omega;
+  const resonant = damp <= 1e-12 && Math.abs(detune) <= 1e-9 * Math.max(1, stiff);
+  if (resonant) {
+    const w0 = Math.sqrt(stiff / mass);
+    const rate = force / (2 * mass * w0);
+    const x = zero(rate * tt * Math.sin(w0 * tt));
+    const v = zero(rate * (Math.sin(w0 * tt) + w0 * tt * Math.cos(w0 * tt)));
+    return {
+      x,
+      v,
+      ke: zero(0.5 * mass * v * v),
+      pe: zero(0.5 * stiff * x * x),
+      drive: zero(force * Math.cos(w0 * tt)),
+      amplitude: Number.POSITIVE_INFINITY,
+      resonant: true,
+    };
+  }
+  const den = Math.hypot(detune, damp * omega);
   const amplitude = zero(force / den);
   const phi = Math.atan2(damp * omega, detune);
   const phase = omega * tt - phi;
   const x = zero(amplitude * Math.cos(phase));
   const v = zero(-amplitude * omega * Math.sin(phase));
-  return { x, v, ke: zero(0.5 * mass * v * v), pe: zero(0.5 * stiff * x * x), drive: zero(force * Math.cos(omega * tt)), amplitude };
+  return {
+    x,
+    v,
+    ke: zero(0.5 * mass * v * v),
+    pe: zero(0.5 * stiff * x * x),
+    drive: zero(force * Math.cos(omega * tt)),
+    amplitude,
+    resonant: false,
+  };
 }
 
-/** 幅频曲线：ωd ∈ [0.1, max(0.5, 3√(k/m))] 等距 241 点。 */
+/** 幅频曲线：ωd ∈ [0.1, max(0.5, 3√(k/m))] 等距 241 点；无阻尼时按静位移倍数截断渐近线以免单点压扁整图。 */
 export function resonanceCurve(
   k: number,
   m: number,
@@ -256,11 +284,18 @@ export function resonanceCurve(
 ): { wd: number; amplitude: number }[] {
   const stiff = pos(k, 10, 0.01);
   const mass = pos(m, 1, 0.01);
+  const damp = Math.max(0, finite(c, 0.5));
+  const force = Math.max(0, finite(f0, 1));
+  const undampedCap = 12 * (force / stiff);
   const hi = Math.max(0.5, 3 * Math.sqrt(stiff / mass));
   const out: { wd: number; amplitude: number }[] = [];
   for (let i = 0; i < 241; i++) {
     const wd = 0.1 + ((hi - 0.1) * i) / 240;
-    out.push({ wd, amplitude: forcedSpringAt(stiff, mass, c, f0, wd, 0).amplitude });
+    const rawAmp = forcedSpringAt(stiff, mass, damp, force, wd, 0).amplitude;
+    const amplitude = damp <= 1e-12
+      ? (Number.isFinite(rawAmp) ? Math.min(rawAmp, undampedCap) : undampedCap)
+      : rawAmp;
+    out.push({ wd, amplitude });
   }
   return out;
 }

@@ -11,8 +11,16 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length);
     const method = route.request().method();
-    const reply = (data: unknown) => route.fulfill({ json: { data } });
-    if (path.startsWith('sessions')) return reply({ session_id: 'biz-e2e', csrf_token: 'biz-csrf' });
+    const reply = (data: unknown) => route.fulfill({ json: { data, request_id: 'e2e' } });
+    if (path === 'me') {
+      return route.fulfill({
+        status: 401,
+        json: { error: { code: 'AUTH_REQUIRED', message: '请先登录', retryable: false }, request_id: 'e2e' },
+      });
+    }
+    if (path.startsWith('plaza')) return reply({ items: [], has_more: false });
+    if (path === 'workshop/blueprints') return reply({ items: [] });
+    if (path.startsWith('sessions')) return reply({ session_id: 'biz-e2e', csrf_token: 'biz-csrf', expires_at: '2099-01-01T00:00:00Z', retention_hours: 24 });
     if (path === 'works' && method === 'GET') return reply({ works: [] });
     if (path === 'work-shares') return reply({ items: [] });
     if (path === 'works' && method === 'POST') {
@@ -41,10 +49,12 @@ test.beforeEach(async ({ page }) => {
 async function openPanorama(page: Page, kind: string): Promise<void> {
   const template = VISIBLE_BUSINESS_TEMPLATES.find((item) => item.kind === kind);
   expect(template, `缺少办公沙盘 ${kind}`).toBeTruthy();
-  await page.goto('/workshop?subject=business&q=' + encodeURIComponent(template!.name));
-  await page.locator('button').filter({ has: page.getByText(template!.name, { exact: true }) }).click();
-  await expect(page).toHaveURL(/\/canvas\?work=/);
-  await expect(page.locator('[class*="aiCardShell"]').first()).toBeVisible();
+  await page.goto('/plaza?tab=specimens&subject=business&q=' + encodeURIComponent(template!.name));
+  const card = page.locator('[class*="tplCard"]').filter({ has: page.getByText(template!.name, { exact: true }) }).first();
+  await card.click();
+  await expect(page).toHaveURL(/\/canvas\?template=/);
+  await page.getByRole('button', { name: '编辑态', exact: true }).click();
+  await expect(page.locator('[data-node-type="aiRuleBlock"]').first()).toBeVisible();
 }
 
 async function openLegacy(page: Page, kind: string): Promise<void> {
@@ -55,18 +65,19 @@ async function openLegacy(page: Page, kind: string): Promise<void> {
 }
 
 test('办公决策目录列出四个专题与八个全景沙盘', async ({ page }) => {
-  await page.goto('/workshop?subject=business');
+  await page.goto('/plaza?tab=specimens&subject=business');
   expect(BUSINESS_TOPICS).toHaveLength(4);
   expect(VISIBLE_BUSINESS_TEMPLATES).toHaveLength(8);
   expect(LEGACY_TEMPLATES).toHaveLength(4);
   await expect(page.locator('[class*="tplCard"]')).toHaveCount(8);
   for (const topic of BUSINESS_TOPICS) {
     const expected = VISIBLE_BUSINESS_TEMPLATES.filter((template) => template.topic === topic.id);
-    const section = page.getByLabel(topic.name, { exact: true });
-    await expect(section.getByRole('heading', { name: topic.name, exact: true })).toBeVisible();
-    await expect(section.getByText(expected.length + ' 个实验', { exact: true })).toBeVisible();
+    const filter = page.getByRole('button', { name: topic.name + ' ' + expected.length, exact: true });
+    await filter.click();
+    await expect(filter).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: /打开实验/ })).toHaveCount(expected.length);
     for (const template of expected) {
-      await expect(section.getByText(template.name, { exact: true })).toBeVisible();
+      await expect(page.getByText(template.name, { exact: true })).toBeVisible();
     }
   }
 });
@@ -77,7 +88,7 @@ test('八个全景沙盘打开后规则块连线渲染且无页面错误', async
   page.on('pageerror', (error) => errors.push(error.message));
   for (const template of VISIBLE_BUSINESS_TEMPLATES) {
     await openPanorama(page, template.kind);
-    expect(await page.locator('[class*="aiCardShell"]').count()).toBeGreaterThanOrEqual(1);
+    expect(await page.locator('[data-node-type="aiRuleBlock"]').count()).toBeGreaterThanOrEqual(1);
     await expect.poll(() => page.locator('[data-wire]').count()).toBeGreaterThanOrEqual(2);
   }
   expect(errors).toEqual([]);
@@ -137,7 +148,9 @@ test('办公沙盘可以输入精确值并自定义对应单位', async ({ page 
   ]);
   expect(saved.ok()).toBe(true);
   const { data: { work_id: workId } } = await saved.json();
-  await page.goto(`/canvas?work=${encodeURIComponent(workId)}`);
+  // 首次保存后 URL 自动从 ?template= 切换为 ?work=<id>
+  await expect(page).toHaveURL(new RegExp(`\\/canvas\\?work=${workId}`));
+  await page.reload();
   await expect(stage.getByRole('spinbutton', { name: '客单价（美元）数值' })).toHaveValue('12.75');
   await expect(stage.locator('[data-stage-chart]')).toContainText('销量（件）');
 });

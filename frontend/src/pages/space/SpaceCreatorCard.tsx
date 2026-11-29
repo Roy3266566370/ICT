@@ -4,6 +4,7 @@ import type { AuthUser } from '@/api/types';
 import { AccountAvatar } from '@/components/account/AccountAvatar';
 import type { AccountStatus } from '@/state/accountSession';
 import type { SpaceCoverTheme } from '@/state/spacePreferences';
+import { IconEdit, IconPosterCard } from './SpaceIcons';
 import styles from '../SpacePage.module.css';
 
 export interface ProfileDraftView {
@@ -187,12 +188,13 @@ function EditableCreatorCard({
             </button>
           </div>
           <div className={styles.inlineRow}>
-            <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`} onClick={onOpenPoster}>
-              名片图
+            <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`} onClick={onOpenPoster}
+              title="生成创作者高清名片海报">
+              <IconPosterCard /> 名片
             </button>
             {!inSettings ? (
               <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnPrimary}`} onClick={onEditProfile}>
-                ✎ 编辑资料
+                <IconEdit /> 编辑资料
               </button>
             ) : null}
           </div>

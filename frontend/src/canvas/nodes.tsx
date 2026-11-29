@@ -53,7 +53,7 @@ import { DeepPanoramaNodeBody } from './DeepPanoramaNode';
 import { DeepStageNodeBody } from './DeepStageNode';
 import { deepPipelinePorts } from './deepPipeline.ts';
 import styles from './canvas.module.css';
-import { parseAiRulePayload } from './aiRuleBlock.ts';
+import { aiRulePorts, parseAiRulePayload } from './aiRuleBlock.ts';
 import type { RulePreset } from './types.ts';
 import type { CockpitWeight } from './cockpitLayout.ts';
 export type { CockpitWeight } from './cockpitLayout.ts';
@@ -962,20 +962,7 @@ export function nodePorts(node: CanvasNode, dir: 'in' | 'out'): readonly PortSpe
   }
   const def = NODE_DEFS[node.type];
   if (node.type === 'aiRuleBlock') {
-    const payload = parseAiRulePayload(node.payload);
-    if (dir === 'in') {
-      if (payload?.inputs?.length) {
-        return payload.inputs.map((p) => ({ id: p.id, label: p.label, ...(p.kind ? { kind: p.kind } : {}) }));
-      }
-      const kind = payload?.auxiliaryKind;
-      if (kind) return [...(def.inputs ?? []), { id: 'aux', label: kind === 'scalar' ? '数值' : 'f(x,y)', kind }];
-    } else if (payload?.outputs?.length) {
-      const baseOut: PortSpec = { id: 'out', label: '实验数据', kind: 'customFrames' };
-      const custom = payload.outputs
-        .filter((p) => p.id !== 'out')
-        .map((p): PortSpec => ({ id: p.id, label: p.label, kind: p.kind }));
-      return [baseOut, ...custom];
-    }
+    return aiRulePorts(parseAiRulePayload(node.payload), dir);
   }
   return (dir === 'in' ? def?.inputs : def?.outputs) ?? [];
 }

@@ -220,6 +220,9 @@ test('大摆角周期大于小角周期，驻波在四分之一周期归零并�
   assert.equal(metric(standing, '当前最大位移', 30), '1.60 m');
   assert.ok((standing.frames[0]?.scene.points?.length ?? 0) > 0);
   assertFiniteFrames(runStage('oscillation-wave', 'resonance'));
+  const exactRes = runStage('oscillation-wave', 'resonance', undefined, { k: 10, m: 1, c: 0, f0: 1, wd: Math.sqrt(10) });
+  assertFiniteFrames(exactRes);
+  assert.match(metric(exactRes, '稳态振幅 A'), /∞/);
 });
 
 test('带电粒子满足速度筛选、圆周半径、周期与磁场不做功', () => {

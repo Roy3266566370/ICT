@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeCtx, evalOutput } from './engine.ts';
 import type { CanvasDoc } from './types.ts';
-import { functionValue, compileFunction, derivativeAt, integrate, approachLimit, taylorPolynomial } from './calculus.ts';
+import { functionValue, compileFunction, derivativeAt, estimateSimpson, integrate, approachLimit, taylorPolynomial } from './calculus.ts';
 import { CALCULUS_TEMPLATES, calculusTemplateDoc } from './calculusTemplates.ts';
 
 const fn = (expression: string) => compileFunction(functionValue(expression, {}));
@@ -118,6 +118,37 @@ test('积分节点输出带符号积分，面积模式和反向区间含义不�
     assert.ok(Math.abs(result.v - want) < 1e-5);
   }
   assert.equal(evaluate('integral', '1/x', { lower: -1, upper: 1 }), null);
+});
+
+test('定积分自适应收敛检测：拒绝采样点间极点与无界奇点，不误伤光滑窄峰与连续折点', () => {
+  for (const [expr, lo, hi] of [
+    ['1/(x-0.1)^2', 0, 1],
+    ['1/(x-0.1)', 0, 1],
+    ['tan(x)', 0, 2],
+    ['1/x', -1, 1],
+    ['1/sqrt(abs(x-0.1))', 0, 1],
+  ] as const) {
+    assert.throws(() => integrate(fn(expr), lo, hi, 20), `${expr} on [${lo}, ${hi}] 应拒绝发散/奇点`);
+  }
+
+  const peak = integrate(fn('exp(-100*(x-0.1)^2)'), 0, 1, 40);
+  assert.ok(Number.isFinite(peak.reference) && peak.reference > 0.14 && peak.reference < 0.18);
+
+  const corner = integrate(fn('abs(x-0.1)'), 0, 1, 40);
+  // ∫_0^1 |x - 0.1| dx = 0.1^2 / 2 + 0.9^2 / 2 = 0.005 + 0.405 = 0.41
+  assert.ok(Math.abs(corner.reference - 0.41) < 1e-6);
+
+  const quad = integrate(fn('x^2'), 0, 1, 40);
+  assert.ok(Math.abs(quad.reference - 1 / 3) < 1e-10);
+});
+
+test('Simpson 粗细网格在有符号值抵消时仍检查绝对值的收敛', () => {
+  const f = fn('exp(-100*(x-0.25)^2)-exp(-100*(x+0.25)^2)');
+  const estimate = estimateSimpson(f, -1, 1, 4);
+  assert.ok(estimate);
+  assert.ok(Math.abs(estimate.coarse - estimate.fine) < 1e-12);
+  assert.equal(estimate.converged, false);
+  assert.ok(Math.abs(integrate(f, -1, 1, 32).reference) < 1e-10);
 });
 
 test('旧版高数流水线可求值，泰勒输出可继续接函数图像且每次新建使用独立对象', () => {

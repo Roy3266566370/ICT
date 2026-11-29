@@ -47,6 +47,7 @@ class AiRuleRequest(BaseModel):
     current_payload: dict[str, Any] | None = None
     last_error: str | None = Field(default=None, max_length=1200)
     upstream_hints: list[str] = Field(default_factory=list, max_length=8)
+    port_contract: dict[str, Any] | None = None
 
 
 class AiRuleFuseRequest(BaseModel):
@@ -67,7 +68,8 @@ class CompositeSummaryRequest(BaseModel):
 class AiComposeRequest(BaseModel):
     prompt: str = Field(default="", max_length=2000)
     mode: str = Field(default="compose", pattern="^(compose|wire_existing)$")
-    catalog: list[dict[str, Any]] = Field(default_factory=list, max_length=120)
+    catalog: list[dict[str, Any]] = Field(default_factory=list, max_length=130)
+    allow_forge: bool = True
     existing_nodes: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     existing_wires: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
 
@@ -153,12 +155,14 @@ def get_work(work_id: str, request: Request, ctx: SessionDep, db: DBDep) -> JSON
 def patch_work(
     work_id: str, payload: PatchWorkRequest, request: Request, ctx: WriteDep, db: DBDep
 ) -> JSONResponse:
+    import copy
     from ..workshop.model import validate_canvas_doc
 
     row = _owned(db, ctx, work_id)
-    if int(payload.expected_revision) != int(row.revision):
+    expected_revision = int(payload.expected_revision)
+    if expected_revision != int(row.revision):
         raise version_conflict(f"作品已被修改（当前 revision={row.revision}），请刷新后再保存")
-    doc = row.document
+    doc = copy.deepcopy(row.document) if isinstance(row.document, dict) else {}
     if payload.document is not None:
         try:
             doc = validate_canvas_doc(payload.document)
@@ -166,13 +170,33 @@ def patch_work(
             raise missing_field(str(exc)) from exc
     if payload.title is not None:
         doc["title"] = payload.title.strip()[:120] or doc.get("title")
-    row.document = doc
-    row.title = str(doc.get("title") or row.title)
-    row.node_count = len(doc.get("nodes") or [])
-    row.revision = int(row.revision) + 1
-    row.updated_at = to_iso(utc_now())
+    next_title = str(doc.get("title") or row.title)
+    next_node_count = len(doc.get("nodes") or [])
+    next_revision = expected_revision + 1
+    now = to_iso(utc_now())
+    result = db.execute(
+        update(WorkshopWorkRecord)
+        .where(
+            WorkshopWorkRecord.id == work_id,
+            WorkshopWorkRecord.session_id == ctx.session_id,
+            WorkshopWorkRecord.revision == expected_revision,
+        )
+        .values(
+            title=next_title,
+            document=doc,
+            node_count=next_node_count,
+            revision=next_revision,
+            updated_at=now,
+        )
+    )
+    if not result.rowcount:
+        db.rollback()
+        existing = db.get(WorkshopWorkRecord, work_id)
+        if existing is None or existing.session_id != ctx.session_id:
+            raise resource_unavailable()
+        raise version_conflict(f"作品已被修改（当前 revision={existing.revision}），请刷新后再保存")
     db.commit()
-    return ok(request, {"work_id": row.id, "revision": row.revision, "document": row.document})
+    return ok(request, {"work_id": work_id, "revision": next_revision, "document": doc})
 
 
 @router.delete("/works/{work_id}", status_code=204, summary="删除作品")
@@ -231,16 +255,36 @@ def gallery(request: Request, db: DBDep, limit: int = 60) -> JSONResponse:
     rows = list(
         db.scalars(
             select(WorkshopShareRecord)
-            .where(WorkshopShareRecord.revoked_at.is_(None), or_(
-                WorkshopShareRecord.session_id == session_id,
-                WorkshopShareRecord.share_id.in_(select(PlazaItemRecord.share_id).where(visible())),
-            ))
+            .where(
+                WorkshopShareRecord.revoked_at.is_(None),
+                or_(
+                    WorkshopShareRecord.session_id == session_id,
+                    WorkshopShareRecord.share_id.in_(
+                        select(PlazaItemRecord.share_id).where(visible(), PlazaItemRecord.allow_fork.is_(True))
+                    ),
+                ),
+            )
             .order_by(WorkshopShareRecord.created_at.desc())
             .limit(max(1, min(200, limit)))
         ).all()
     )
+    share_ids = [row.share_id for row in rows]
+    fork_policy = {
+        item.share_id: bool(item.allow_fork)
+        for item in (
+            db.scalars(select(PlazaItemRecord).where(PlazaItemRecord.share_id.in_(share_ids))).all()
+            if share_ids
+            else []
+        )
+    }
     response = ok(request, {
-        "items": [{**share_summary(row), "can_delete": row.session_id == session_id} for row in rows],
+        "items": [
+            {
+                **share_summary(row, allow_fork=fork_policy.get(row.share_id, True)),
+                "can_delete": row.session_id == session_id,
+            }
+            for row in rows
+        ],
     })
     response.headers["Cache-Control"] = "private, no-store"
     return response
@@ -295,7 +339,15 @@ def fork_share(share_id: str, request: Request, ctx: WriteDep, db: DBDep) -> JSO
 @router.delete("/work-shares/{share_id}", status_code=204, summary="撤销发布")
 def revoke_share(share_id: str, request: Request, ctx: WriteDep, db: DBDep) -> JSONResponse:
     row = _public_share(db, share_id)
-    if row.session_id != ctx.session_id:
+    authorized = row.session_id == ctx.session_id
+    if not authorized:
+        try:
+            auth = require_auth_session(request, db)
+            listing = item_for_share(db, share_id)
+            authorized = listing is not None and listing.author_user_id == auth.user_id
+        except ApiError:
+            authorized = False
+    if not authorized:
         raise resource_unavailable()
     unlist_shares(db, [share_id])
     row.revoked_at = to_iso(utc_now())
@@ -322,6 +374,7 @@ def ai_rule_block(payload: AiRuleRequest, request: Request, _ctx: WriteDep) -> J
             current_payload=payload.current_payload,
             last_error=payload.last_error,
             upstream_hints=payload.upstream_hints,
+            port_contract=payload.port_contract,
         )
     except AiRuleUnavailable as exc:
         raise model_unavailable(str(exc)) from exc
@@ -388,6 +441,7 @@ def ai_compose_endpoint(payload: AiComposeRequest, request: Request, _ctx: Write
             catalog=payload.catalog,
             existing_nodes=payload.existing_nodes,
             existing_wires=payload.existing_wires,
+            allow_forge=payload.allow_forge,
         )
     except AiRuleUnavailable as exc:
         raise model_unavailable(str(exc)) from exc

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyComposePlan, buildComposeCatalog, type AiComposePlan } from './aiCompose.ts';
+import { applyComposePlan, buildComposeCatalog, buildStarterExperimentForRule, type AiComposePlan } from './aiCompose.ts';
+import { aiRulePorts, defaultAiRulePayload, parseAiRulePayload, serializeAiRulePayload } from './aiRuleBlock.ts';
+import type { CustomBlockRecord } from './customBlocks.ts';
 import type { NodeDef } from './nodes.tsx';
 import type { CanvasDoc, CanvasNode, NodeType, PortSpec } from './types.ts';
 
@@ -119,4 +121,71 @@ test('aiCompose: 帮已有散落积木自动连线，并允许经过 delayRegist
   assert.equal(applied.addedNodeIds.length, 0);
   assert.equal(applied.addedWireCount, 3);
   assert.equal(applied.skippedWireCount, 0);
+});
+
+
+const rule = {
+  ...defaultAiRulePayload(),
+  inputs: [{ id: 'rate', label: '速率', kind: 'scalar' as const }],
+  outputs: [{ id: 'trend', label: '趋势', kind: 'series' as const }],
+};
+const personal: CustomBlockRecord[] = [
+  { id: 'rule', kind: 'aiRule', title: '我的规则', createdAt: 1, payload: serializeAiRulePayload(rule), params: { rate: 0.5 } },
+  { id: 'old', title: '旧封装', createdAt: 2, sub: { nodes: [], wires: [], ports: [
+    { id: 'feed', label: '数据', kind: 'series', dir: 'in', nodeId: 'boundary' },
+  ] } },
+];
+const blank: CanvasDoc = { version: 1, title: '空白画布', zoom: 1, nodes: [], wires: [], strokes: [] };
+const defs: Partial<Record<NodeType, NodeDef>> = {
+  ...MOCK_DEFS,
+  universalStageView: {
+    title: '通用舞台', badge: '视图', width: 400,
+    inputs: [{ id: 'in', label: '实验量', accepts: ['series', 'scalar', 'customFrames'] }],
+    Body: () => null as never,
+  } satisfies NodeDef,
+};
+const ports = (node: CanvasNode, dir: 'in' | 'out'): readonly PortSpec[] => {
+  if (node.type === 'aiRuleBlock') return aiRulePorts(parseAiRulePayload(node.payload), dir);
+  return (dir === 'in' ? defs[node.type]?.inputs : defs[node.type]?.outputs) ?? [];
+};
+
+test('personal catalog uses precise runtime ports and supports older composites', () => {
+  const items = buildComposeCatalog(MOCK_DEFS, personal).filter((item) => item.source === 'custom');
+  assert.deepEqual(items.map((item) => item.type), ['custom:old', 'custom:rule']);
+  assert.deepEqual(items[0]?.inputs, [{ id: 'feed', label: '数据', kind: 'series' }]);
+  assert.deepEqual(items[1]?.inputs, rule.inputs);
+  assert.ok(items[1]?.outputs.some((port) => port.id === 'trend' && port.kind === 'series'));
+});
+
+test('starter experiment and mixed apply preserve exact wires and reserve space for wide nodes', () => {
+  const options = { customBlocks: personal, forgedPayloads: new Map([['rule', rule]]) };
+  const starter = buildStarterExperimentForRule(rule, { rate: 0.75 });
+  const applied = applyComposePlan(blank, starter, defs, ports, createNode, options);
+  assert.equal(applied.addedWireCount, 2);
+  const [core, source, view] = applied.doc.nodes;
+  assert.equal(source?.params.v, 0.75);
+  assert.equal(source?.type, 'slider');
+  assert.equal(view?.type, 'universalStageView');
+  assert.ok(source!.x < core!.x && core!.x + core!.w! < view!.x);
+
+  const mixed = { ...starter, add_nodes: [...starter.add_nodes,
+    { ref: 'saved', type: 'custom:rule', params: { rate: 1, extra: 4 } }],
+    wires: [...starter.wires, { from: 'source0', fromPort: 'out', to: 'saved', toPort: 'rate' }] };
+  const all = applyComposePlan(blank, mixed, defs, ports, createNode, options);
+  assert.equal(all.addedWireCount, 3);
+  assert.deepEqual(all.doc.nodes.at(-1)?.params, { rate: 1 });
+  const partial = applyComposePlan(blank, mixed, defs, ports, createNode, { customBlocks: personal });
+  assert.equal(partial.skippedWireCount, 2);
+  assert.equal(partial.addedWireCount, 1);
+});
+
+
+test('catalog cap preserves generic sources and built-in physics instruments', () => {
+  const overflow = Object.fromEntries(Array.from({ length: 120 }, (_, index) =>
+    [`testBlock${index}`, MOCK_DEFS.slider]));
+  const catalog = buildComposeCatalog({ ...overflow, ...MOCK_DEFS });
+  assert.equal(catalog.length, 110);
+  for (const type of ['slider', 'springOsc', 'energyMeter']) {
+    assert.ok(catalog.some((item) => item.type === type));
+  }
 });

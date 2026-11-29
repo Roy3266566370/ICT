@@ -20,11 +20,14 @@ import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db.account_models import AuthSessionRecord, new_auth_session_id, utc_now
+from ..db.models import SessionRecord
+from ..schemas.common import iso_after, to_iso, utc_now as common_utc_now
 from ..schemas.errors import auth_required
 from ..settings import get_settings
 
@@ -186,11 +189,63 @@ def verify_csrf(row: AuthSessionRecord, provided: str) -> bool:
     return hmac.compare_digest(hash_token(provided), row.csrf_token_hash)
 
 
+def bind_workspace_session(
+    db: Session,
+    *,
+    user_id: str,
+    visitor_session_id: str | None = None,
+    min_ttl_hours: int | None = None,
+) -> SessionRecord:
+    """为已登录账号获取或创建专属工作空间会话（禁止跨账号抢占已有绑定会话）。"""
+
+    settings = get_settings()
+    now = common_utc_now()
+    ttl_hours = max(settings.session_ttl_hours, min_ttl_hours or 0)
+    next_expires = iso_after(ttl_hours, base=now)
+
+    bound = (
+        db.execute(
+            select(SessionRecord)
+            .where(SessionRecord.user_id == user_id)
+            .order_by(SessionRecord.created_at.asc())
+        )
+        .scalars()
+        .first()
+    )
+    if bound is not None:
+        if bound.expires_at < next_expires:
+            bound.expires_at = next_expires
+            db.commit()
+        return bound
+
+    if visitor_session_id:
+        visitor = db.get(SessionRecord, visitor_session_id)
+        if visitor is not None and visitor.user_id is None:
+            visitor.user_id = user_id
+            if visitor.expires_at < next_expires:
+                visitor.expires_at = next_expires
+            db.commit()
+            return visitor
+
+    session = SessionRecord(
+        id=f"ses_{uuid4().hex}",
+        user_id=user_id,
+        csrf_token=secrets.token_urlsafe(32),
+        created_at=to_iso(now),
+        expires_at=next_expires,
+        retention_hours=settings.material_retention_hours,
+    )
+    db.add(session)
+    db.commit()
+    return session
+
+
 __all__ = [
     "DEVICE_LABEL_MAX_LENGTH",
     "LAST_SEEN_WRITE_INTERVAL",
     "RAW_TOKEN_BYTES",
     "CreatedAuthSession",
+    "bind_workspace_session",
     "create_auth_session",
     "csrf_token_for",
     "hash_token",

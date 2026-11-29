@@ -163,3 +163,35 @@ def test_normalize_compose_plan_filters_invalid_types_and_wires() -> None:
     assert plan["add_nodes"][0]["params"] == {"k": 4.0}
     # 同一输入口 (meter, in) 去重只保留首条有效连线，自环与无效 ref 均被过滤
     assert plan["wires"] == [{"from": "osc", "fromPort": "out", "to": "meter", "toPort": "in"}]
+
+
+def test_compose_forge_contract_and_limits():
+    spec = {"title": "转换", "prompt": "计算数值", "preferredView": "auto",
+            "inputs": [{"id": "m", "label": "矩阵", "kind": "matrix2"}],
+            "outputs": [{"id": "result", "label": "读数", "kind": "scalar"}]}
+    raw = {"add_nodes": [{"ref": "mine", "type": "custom:test"}] + [
+        {"ref": f"bridge{i}", "type": "aiRuleBlock", "rule_spec": spec} for i in range(3)
+    ], "wires": [{"from": "mine", "to": "bridge0", "toPort": "missing"},
+                 {"from": "mine", "to": "bridge0", "toPort": "m"}]}
+    plan = ai_rule.normalize_compose_plan(raw, allowed_types={"custom:test"}, existing_ids=set())
+    assert [node["ref"] for node in plan["add_nodes"]] == ["mine", "bridge0", "bridge1"]
+    assert plan["add_nodes"][1]["rule_spec"]["inputs"] == spec["inputs"]
+    assert [wire["toPort"] for wire in plan["wires"]] == ["m"]
+    standalone = {"add_nodes": [{"type": "aiRuleBlock", "rule_spec": {**spec, "outputs": []}}]}
+    fallback = ai_rule.normalize_compose_plan(standalone, allowed_types=set(), existing_ids=set())
+    assert fallback["add_nodes"][0]["rule_spec"]["outputs"] == [
+        {"id": "out", "label": "核心数值", "kind": "scalar"},
+    ]
+    standalone["add_nodes"][0]["rule_spec"]["preferredView"] = "invalid"
+    with pytest.raises(ValueError):
+        ai_rule.normalize_compose_plan(standalone, allowed_types=set(), existing_ids=set())
+    for options in ({"mode": "wire_existing"}, {"allow_forge": False}):
+        limited = ai_rule.normalize_compose_plan(raw, allowed_types={"custom:test"}, existing_ids=set(), **options)
+        assert len(limited["add_nodes"]) == (1 if "allow_forge" in options else 2)
+
+
+def test_generate_rule_passes_clean_port_contract(monkeypatch):
+    monkeypatch.setattr(ai_rule, "_invoke_rule_llm", lambda **kwargs: kwargs["context"])
+    outputs = [{"id": "reading", "label": "读数", "kind": "scalar"}]
+    context = ai_rule.generate_ai_rule("生成读数积木", port_contract={"inputs": [], "outputs": outputs})
+    assert context["port_contract"] == {"inputs": [], "outputs": outputs}

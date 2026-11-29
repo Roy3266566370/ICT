@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import re
 from typing import Any, Mapping
 
@@ -15,8 +17,8 @@ MAX_STROKES = 400
 MAX_STROKE_POINTS = 4000
 MAX_TITLE = 120
 MAX_TEXT = 8000
-MAX_PAYLOAD = 32768
-MAX_PAYLOAD_TOTAL = 131072
+MAX_PAYLOAD = 65536
+MAX_PAYLOAD_TOTAL = 393216
 MAX_PANEL_PARAMS = 20
 MAX_PANEL_VIEWS = 60
 _ID_RE = re.compile(r"^[\w\-]{1,48}$")
@@ -25,8 +27,10 @@ _ID_RE = re.compile(r"^[\w\-]{1,48}$")
 def _num(value: Any, lo: float = -1e6, hi: float = 1e6) -> float | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)) and lo <= float(value) <= hi:
-        return float(value)
+    if isinstance(value, (int, float)):
+        val = float(value)
+        if math.isfinite(val) and lo <= val <= hi:
+            return val
     return None
 
 
@@ -57,6 +61,16 @@ def _wires(raw_list: Any, id_set: set[str]) -> list[dict[str, Any]]:
     return wires
 
 
+def _total_payload_len(nodes: list[dict[str, Any]]) -> int:
+    total = 0
+    for n in nodes:
+        total += len(n.get("payload") or "")
+        sub = n.get("sub")
+        if isinstance(sub, Mapping) and isinstance(sub.get("nodes"), list):
+            total += _total_payload_len(sub["nodes"])
+    return total
+
+
 def _nodes(raw_list: Any, *, depth: int) -> list[dict[str, Any]]:
     if not isinstance(raw_list, list) or len(raw_list) > MAX_NODES:
         raise ValueError(f"节点超过上限 {MAX_NODES}")
@@ -64,7 +78,7 @@ def _nodes(raw_list: Any, *, depth: int) -> list[dict[str, Any]]:
     ids = [n["id"] for n in nodes]
     if len(set(ids)) != len(ids):
         raise ValueError("节点 id 重复")
-    if sum(len(n.get("payload") or "") for n in nodes) > MAX_PAYLOAD_TOTAL:
+    if _total_payload_len(nodes) > MAX_PAYLOAD_TOTAL:
         raise ValueError(f"节点 payload 总量超过上限 {MAX_PAYLOAD_TOTAL}")
     return nodes
 
@@ -88,6 +102,13 @@ def _node(raw: Any, *, depth: int) -> dict[str, Any]:
         "y": y,
         "params": dict(params) if isinstance(params, Mapping) else {},
     }
+    for dim_key, lo, hi in (("w", 120.0, 2400.0), ("h", 60.0, 2400.0)):
+        raw_dim = raw.get(dim_key)
+        if raw_dim is not None:
+            val = _num(raw_dim, lo, hi)
+            if val is None:
+                raise ValueError(f"node.{dim_key} out of range [{lo}, {hi}]")
+            node[dim_key] = round(val, 2)
     text = raw.get("text")
     if isinstance(text, str):
         node["text"] = text[:MAX_TEXT]
@@ -95,7 +116,18 @@ def _node(raw: Any, *, depth: int) -> dict[str, Any]:
     # 与 text 分离：text 是用户便签，payload 是物化产物，不参与连线求值。
     payload = raw.get("payload")
     if isinstance(payload, str) and payload:
-        node["payload"] = payload[:MAX_PAYLOAD]
+        if len(payload) > MAX_PAYLOAD:
+            raise ValueError(
+                f"节点载荷超过上限（{len(payload)} / {MAX_PAYLOAD} 字符），请精简代码或预设文本后再保存"
+            )
+        if node["type"] == "aiRuleBlock":
+            try:
+                parsed_payload = json.loads(payload)
+            except json.JSONDecodeError as exc:
+                raise ValueError("aiRuleBlock 节点载荷不是合法 JSON") from exc
+            if not isinstance(parsed_payload, dict):
+                raise ValueError("aiRuleBlock 节点载荷必须是 JSON 对象")
+        node["payload"] = payload
 
     # composite 自制积木：递归校验子图（限深 6 层防恶意深层嵌套）
     sub = raw.get("sub")

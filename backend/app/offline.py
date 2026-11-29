@@ -89,7 +89,10 @@ def render_offline_deck(snapshot:Mapping[str,Any], material_id:str,
         ],
         'created_at': snapshot.get('published_at'),
     }
-    backup_json = json.dumps(backup, ensure_ascii=False, allow_nan=False).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
+    def encode_json(value: Mapping[str, Any]) -> str:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
+
+    backup_json = encode_json(backup)
     pages=[]
     total=0
     for raw in snapshot.get('pages',[]):
@@ -117,21 +120,30 @@ def render_offline_deck(snapshot:Mapping[str,Any], material_id:str,
     content={'title':snapshot.get('title','万象演示文稿'),'pages':pages,'specs':specs,'document':snapshot.get('scene_document'),'pptAi':snapshot.get('ppt_ai')}
     signature=hashlib.sha256(json.dumps(content,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
     content['identity']='offline.'+signature
-    data=json.dumps(content,ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
     script=runtime.read_text(encoding='utf-8').replace('</script','<\\/script')
     css=stylesheet.read_text(encoding='utf-8').replace('</style','<\\/style')
     title=html.escape(str(content['title']),quote=True)
-    document_html = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+    start = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
       '<meta name="viewport" content="width=device-width,initial-scale=1">'
       f'<title>{title} · 万象交互网页</title><style>{css}</style></head><body>'
-      '<div id="offline-root"></div><noscript>请启用 JavaScript 以展示交互课件。</noscript>'
+      '<div id="offline-root"></div><noscript>请启用 JavaScript 以展示交互课件。</noscript>')
+    backup_markup = (
       '<button id="project-backup-download" type="button" style="position:fixed;right:16px;bottom:16px;z-index:30;padding:8px 12px;border:1px solid #d5ccb9;border-radius:999px;background:#fff;color:#2f3a49;font:12px sans-serif;cursor:pointer">导出工程备份</button>'
       f'<script id="project-backup" type="application/json">{backup_json}</script>'
-      '<script>(function(){const button=document.getElementById("project-backup-download");const node=document.getElementById("project-backup");if(!button||!node)return;button.addEventListener("click",function(){const blob=new Blob([node.textContent||"{}"],{type:"application/json"});const link=document.createElement("a");link.href=URL.createObjectURL(blob);link.download="xiangsheng-project-backup.json";document.body.appendChild(link);link.click();link.remove();setTimeout(function(){URL.revokeObjectURL(link.href)},30000);});})();</script>'
-      f'<script id="export-data" type="application/json">{data}</script>'
-      f'<script data-offline-runtime="{runtime_kind}">{script}</script></body></html>')
+      '<script>(function(){const button=document.getElementById("project-backup-download");const node=document.getElementById("project-backup");if(!button||!node)return;button.addEventListener("click",function(){const blob=new Blob([node.textContent||"{}"],{type:"application/json"});const link=document.createElement("a");link.href=URL.createObjectURL(blob);link.download="xiangsheng-project-backup.json";document.body.appendChild(link);link.click();link.remove();setTimeout(function(){URL.revokeObjectURL(link.href)},30000);});})();</script>')
+    runtime_markup = f'<script data-offline-runtime="{runtime_kind}">{script}</script></body></html>'
+
+    def render(data: Mapping[str, Any], extra_markup: str) -> str:
+        return start + extra_markup + f'<script id="export-data" type="application/json">{encode_json(data)}</script>' + runtime_markup
+
     from .project_package import MAX_PACKAGE_BYTES
-    if len(document_html) > MAX_PACKAGE_BYTES or len(document_html.encode('utf-8')) > MAX_PACKAGE_BYTES:
-        from .schemas.errors import limit_exceeded
-        raise limit_exceeded('离线网页超过 64MB，无法重新导入。请减少课件图像或拆分课件后再导出。')
-    return document_html
+    document_html = render(content, backup_markup)
+    if len(document_html.encode('utf-8')) <= MAX_PACKAGE_BYTES:
+        return document_html
+
+    viewer_html = render({**content, 'viewOnly': True}, '')
+    if len(viewer_html.encode('utf-8')) <= MAX_PACKAGE_BYTES:
+        return viewer_html
+
+    from .schemas.errors import limit_exceeded
+    raise limit_exceeded('仅展示的离线网页也超过 64MB。请减少课件图像或拆分课件后再导出。')

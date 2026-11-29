@@ -526,6 +526,8 @@ def import_offline_html(
     export_data = _extract_script_json(html_text, _EXPORT_DATA_SCRIPT, "export-data")
     if export_data is None:
         raise ProjectPackageError("未在 HTML 中找到万象导出数据（export-data），请确认是由万象导出的交互网页")
+    if export_data.get("viewOnly") is True:
+        raise ProjectPackageError("这份离线 HTML 仅供展示，无法导回编辑，请使用原课件或 .xsproj 工程包")
     if "living" in export_data and "pages" not in export_data:
         raise ProjectPackageError("该 HTML 为旧版纵向活页导出，暂不支持导入到横向 PPT 工作台")
 

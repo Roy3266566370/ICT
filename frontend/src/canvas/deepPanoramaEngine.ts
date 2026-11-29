@@ -99,6 +99,8 @@ export interface MlpForward {
   a2: number[];
   z: number;
   probability: number;
+  keep1: number[];
+  keep2: number[];
 }
 
 export interface MlpSnapshot {
@@ -125,13 +127,24 @@ function initialMlp(width: number, seed: number): MlpWeights {
   };
 }
 
-export function forwardMlp(weights: MlpWeights, x: number, y: number, activation: number): MlpForward {
+export function forwardMlp(
+  weights: MlpWeights,
+  x: number,
+  y: number,
+  activation: number,
+  dropout = 0,
+  random?: () => number,
+): MlpForward {
+  const p = random && dropout > 0 ? clamp(dropout, 0, 0.7) : 0;
+  const scale = p > 0 ? 1 / (1 - p) : 1;
   const z1 = weights.w1.map((row, i) => row[0]! * x + row[1]! * y + weights.b1[i]!);
-  const a1 = z1.map((z) => activationValue(activation, z).value);
+  const keep1 = z1.map(() => (p > 0 && random ? (random() >= p ? scale : 0) : 1));
+  const a1 = z1.map((val, i) => activationValue(activation, val).value * keep1[i]!);
   const z2 = weights.w2.map((row, i) => row.reduce((sum, w, j) => sum + w * a1[j]!, weights.b2[i]!));
-  const a2 = z2.map((z) => activationValue(activation, z).value);
+  const keep2 = z2.map(() => (p > 0 && random ? (random() >= p ? scale : 0) : 1));
+  const a2 = z2.map((val, i) => activationValue(activation, val).value * keep2[i]!);
   const z = weights.w3.reduce((sum, w, j) => sum + w * a2[j]!, weights.b3);
-  return { z1, a1, z2, a2, z, probability: 1 / (1 + Math.exp(-clamp(z, -40, 40))) };
+  return { z1, a1, z2, a2, z, probability: 1 / (1 + Math.exp(-clamp(z, -40, 40))), keep1, keep2 };
 }
 
 function mlpLoss(weights: MlpWeights, points: readonly DataPoint2D[], activation: number, l2: number): number {
@@ -161,6 +174,55 @@ function cloneMlp(weights: MlpWeights): MlpWeights {
   };
 }
 
+export interface MlpGradients {
+  gW1: Matrix;
+  gB1: number[];
+  gW2: Matrix;
+  gB2: number[];
+  gW3: number[];
+  gB3: number;
+}
+
+export function mlpBatchGradients(
+  weights: MlpWeights,
+  points: readonly DataPoint2D[],
+  activation: number,
+  dropout = 0,
+  random?: () => number,
+): MlpGradients {
+  const width = weights.width;
+  const gW1 = weights.w1.map((row) => row.map(() => 0));
+  const gB1 = weights.b1.map(() => 0);
+  const gW2 = weights.w2.map((row) => row.map(() => 0));
+  const gB2 = weights.b2.map(() => 0);
+  const gW3 = weights.w3.map(() => 0);
+  let gB3 = 0;
+  if (!points.length) return { gW1, gB1, gW2, gB2, gW3, gB3 };
+  const invN = 1 / points.length;
+  for (const point of points) {
+    const forward = forwardMlp(weights, point.x, point.y, activation, dropout, random);
+    const delta3 = forward.probability - point.label;
+    const delta2 = new Array<number>(width);
+    for (let j = 0; j < width; j += 1) {
+      gW3[j]! += delta3 * forward.a2[j]! * invN;
+      const d2 = delta3 * weights.w3[j]! * activationValue(activation, forward.z2[j]!).derivative * forward.keep2[j]!;
+      delta2[j] = d2;
+      gB2[j]! += d2 * invN;
+      for (let k = 0; k < width; k += 1) gW2[j]![k]! += d2 * forward.a1[k]! * invN;
+    }
+    gB3 += delta3 * invN;
+    for (let j = 0; j < width; j += 1) {
+      let back = 0;
+      for (let k = 0; k < width; k += 1) back += delta2[k]! * weights.w2[k]![j]!;
+      const delta1 = back * activationValue(activation, forward.z1[j]!).derivative * forward.keep1[j]!;
+      gB1[j]! += delta1 * invN;
+      gW1[j]![0]! += delta1 * point.x * invN;
+      gW1[j]![1]! += delta1 * point.y * invN;
+    }
+  }
+  return { gW1, gB1, gW2, gB2, gW3, gB3 };
+}
+
 export function trainMlpPanorama(options: {
   scenario: number;
   activation: number;
@@ -175,7 +237,7 @@ export function trainMlpPanorama(options: {
   const activation = Math.round(finite(options.activation, 2, 0, 3));
   const lr = finite(options.lr, 0.08, 0.001, 0.5);
   const l2 = finite(options.l2, 0, 0, 0.05);
-  const dropout = finite(options.dropout, 0, 0, 0.8);
+  const dropout = finite(options.dropout, 0, 0, 0.7);
   const steps = Math.round(finite(options.steps, 80, 0, 160));
   const seed = options.seed ?? 17;
   const points = panoMlpDataset(options.scenario, 88, options.scenario === 3 ? 0.12 : 0.07, seed);
@@ -190,38 +252,7 @@ export function trainMlpPanorama(options: {
     losses.push(mlpLoss(weights, train, activation, l2));
     validationLosses.push(mlpLoss(weights, validation, activation, 0));
     if (step === steps) break;
-    const gW1 = weights.w1.map((row) => row.map(() => 0));
-    const gB1 = weights.b1.map(() => 0);
-    const gW2 = weights.w2.map((row) => row.map(() => 0));
-    const gB2 = weights.b2.map(() => 0);
-    const gW3 = weights.w3.map(() => 0);
-    let gB3 = 0;
-    for (const point of train) {
-      const forward = forwardMlp(weights, point.x, point.y, activation);
-      const keep1 = forward.a1.map(() => random() >= dropout ? 1 / (1 - dropout || 1) : 0);
-      const keep2 = forward.a2.map(() => random() >= dropout ? 1 / (1 - dropout || 1) : 0);
-      const a1 = forward.a1.map((value, i) => value * keep1[i]!);
-      const a2 = forward.a2.map((value, i) => value * keep2[i]!);
-      const delta3 = forward.probability - point.label;
-      for (let j = 0; j < width; j += 1) {
-        gW3[j]! += delta3 * a2[j]! / train.length;
-        const delta2 = delta3 * weights.w3[j]! * activationValue(activation, forward.z2[j]!).derivative * keep2[j]!;
-        gB2[j]! += delta2 / train.length;
-        for (let k = 0; k < width; k += 1) gW2[j]![k]! += delta2 * a1[k]! / train.length;
-      }
-      gB3 += delta3 / train.length;
-      for (let j = 0; j < width; j += 1) {
-        let back = 0;
-        for (let k = 0; k < width; k += 1) {
-          const delta2 = delta3 * weights.w3[k]! * activationValue(activation, forward.z2[k]!).derivative * keep2[k]!;
-          back += delta2 * weights.w2[k]![j]!;
-        }
-        const delta1 = back * activationValue(activation, forward.z1[j]!).derivative * keep1[j]!;
-        gB1[j]! += delta1 / train.length;
-        gW1[j]![0]! += delta1 * point.x / train.length;
-        gW1[j]![1]! += delta1 * point.y / train.length;
-      }
-    }
+    const { gW1, gB1, gW2, gB2, gW3, gB3 } = mlpBatchGradients(weights, train, activation, dropout, random);
     const norm = (values: number[]) => Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
     gradientNorms.push([norm(gW1.flat()), norm(gW2.flat()), norm(gW3)]);
     for (let j = 0; j < width; j += 1) {

@@ -40,8 +40,40 @@ services:
       PPT_AI_ENABLED: "${PPT_AI_ENABLED:-true}"
       PPT_AI_HYBRID_MATCHING_ENABLED: "${PPT_AI_HYBRID_MATCHING_ENABLED:-true}"
       PPT_AI_GENERATED_VIEWS_ENABLED: "${PPT_AI_GENERATED_VIEWS_ENABLED:-false}"
+      PPT_AI_LEARNING_ENABLED: "${PPT_AI_LEARNING_ENABLED:-false}"
       PPT_AI_TASK_MAX_CALLS: "${PPT_AI_TASK_MAX_CALLS:-3}"
       PPT_AI_TASK_TIMEOUT_S: "${PPT_AI_TASK_TIMEOUT_S:-300}"
+      # 主力文本/结构化生成模型（密钥仅运行时注入，留空自动降级）
+      LLM_PROVIDER: "${LLM_PROVIDER:-maas}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.modelarts-maas.com/v2}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek-v4.1-flash-1017}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_TIMEOUT_S: "${LLM_TIMEOUT_S:-60}"
+      LLM_JSON_SCHEMA: "${LLM_JSON_SCHEMA:-true}"
+      LLM_MAX_CALLS: "${LLM_MAX_CALLS:-3}"
+      LAB_AI_ENABLED: "${LAB_AI_ENABLED:-false}"
+      # 活页图示视觉模型
+      LIVING_FIGURE_VISION_PROVIDER: "${LIVING_FIGURE_VISION_PROVIDER:-siliconflow}"
+      LIVING_FIGURE_VISION_BASE_URL: "${LIVING_FIGURE_VISION_BASE_URL:-https://api.siliconflow.cn/v1}"
+      LIVING_FIGURE_VISION_MODEL: "${LIVING_FIGURE_VISION_MODEL:-Qwen/Qwen3-VL-32B-Instruct}"
+      LIVING_FIGURE_VISION_API_KEY: "${LIVING_FIGURE_VISION_API_KEY:-}"
+      LIVING_FIGURE_VISION_TIMEOUT_S: "${LIVING_FIGURE_VISION_TIMEOUT_S:-90}"
+      LIVING_FIGURE_MAX_CALLS: "${LIVING_FIGURE_MAX_CALLS:-12}"
+      # 注册邮箱验证码（Brevo 事务邮件）与登录防爆破限流
+      BREVO_API_KEY: "${BREVO_API_KEY:-}"
+      BREVO_SENDER_EMAIL: "${BREVO_SENDER_EMAIL:-}"
+      BREVO_SENDER_NAME: "${BREVO_SENDER_NAME:-万象 WANXIANG}"
+      BREVO_API_URL: "${BREVO_API_URL:-https://api.brevo.com/v3/smtp/email}"
+      BREVO_TIMEOUT_S: "${BREVO_TIMEOUT_S:-10}"
+      REGISTER_CODE_TTL_SECONDS: "${REGISTER_CODE_TTL_SECONDS:-300}"
+      REGISTER_CODE_RESEND_SECONDS: "${REGISTER_CODE_RESEND_SECONDS:-60}"
+      REGISTER_CODE_MAX_ATTEMPTS: "${REGISTER_CODE_MAX_ATTEMPTS:-5}"
+      AUTH_LOGIN_WINDOW_SECONDS: "${AUTH_LOGIN_WINDOW_SECONDS:-900}"
+      AUTH_LOGIN_MAX_IP_FAILURES: "${AUTH_LOGIN_MAX_IP_FAILURES:-20}"
+      AUTH_LOGIN_MAX_IDENTIFIER_FAILURES: "${AUTH_LOGIN_MAX_IDENTIFIER_FAILURES:-8}"
+      # 远程 Windows PPT 图层分离服务（可选）
+      LAYER_EXPORT_SERVICE_URL: "${LAYER_EXPORT_SERVICE_URL:-}"
+      LAYER_EXPORT_SERVICE_TOKEN: "${LAYER_EXPORT_SERVICE_TOKEN:-}"
     volumes:
       # SQLite 与上传原件持久化到宿主机；容器重建不丢数据。
       - ../backend/data:/app/data
@@ -63,10 +95,10 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.frontend
       args:
-        # 构建期固化到静态产物：空 = mock；origin = 真实 API。
-        # nginx 已把 /api/ 反代到 backend，浏览器侧 Origin 是宿主机地址，
-        # 因此默认取 compose 暴露的 http://localhost:8080；生产改成实际域名。
-        VITE_API_BASE: "${VITE_API_BASE:-http://localhost:8080}"
+        # 构建期固化到静态产物：默认留空即走同源 /api（由容器内 nginx 反代到 backend:8000），
+        # 无论宿主机端口或绑定域名如何变化均无需写死 localhost；跨源部署时再显式指定 API origin。
+        VITE_API_BASE: "${VITE_API_BASE:-}"
+        VITE_USE_MOCK: "${VITE_USE_MOCK:-false}"
     image: xiangsheng-frontend:0.2.0
     restart: unless-stopped
     depends_on:

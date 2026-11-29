@@ -1,8 +1,157 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { parseAiRulePayload, type AiRulePreferredView } from '@/canvas/aiRuleBlock';
+import type { CustomBlockRecord } from '@/canvas/customBlocks';
 import { SpaceCover } from './SpaceCard';
 import { relativeAssetTime, SPACE_KIND_LABEL, spaceItemHref, type SpaceItem } from './spaceItems';
+import { IconArrowUpRight, IconPin, IconPlayback, IconPlus } from './SpaceIcons';
 import styles from '../SpacePage.module.css';
+
+const VIEW_LABELS: Record<AiRulePreferredView, string> = {
+  auto: '自适应视图',
+  shapes: '2D 图形',
+  grid: '网格热图',
+  chart: '曲线图',
+  graph: '节点拓扑图',
+  timeline: '甘特时间轴',
+  table: '步骤数据表',
+};
+
+function PinnedBlockStage({ record }: { record: CustomBlockRecord }): JSX.Element {
+  const aiPayload = useMemo(
+    () => (record.kind === 'aiRule' ? parseAiRulePayload(record.payload) : null),
+    [record],
+  );
+
+  if (record.kind === 'aiRule') {
+    const viewLabel = VIEW_LABELS[aiPayload?.preferredView ?? 'auto'] ?? '自适应视图';
+    const inputs = aiPayload?.inputs?.length
+      ? aiPayload.inputs.slice(0, 3).map((p) => p.label)
+      : ['参数 / 上游输入'];
+    const outputs = aiPayload?.outputs?.length
+      ? aiPayload.outputs.slice(0, 3).map((p) => p.label)
+      : ['帧序列 / 数值输出'];
+    const controls = (aiPayload?.controls ?? []).slice(0, 4);
+    const summary = aiPayload?.summary || record.summary || '在定象坊画布中可自由连线、调参与逐帧运行。';
+
+    return (
+      <div className={styles.blockHeroStage}>
+        <div className={styles.blockHeroTop}>
+          <span className={styles.blockHeroBadge}>AI 规则积木 · {viewLabel}</span>
+          <span className={styles.blockHeroMeta}>
+            {aiPayload?.controls.length ?? 0} 个可调参数
+            {aiPayload?.presets?.length ? ` · ${aiPayload.presets.length} 组预设` : ''}
+          </span>
+        </div>
+
+        <div className={styles.blockHeroWireRow}>
+          <div className={styles.blockPortCol}>
+            {inputs.map((label) => (
+              <span key={label} className={styles.blockPortChip}>
+                <i className={styles.blockPortDotIn} aria-hidden="true" />
+                {label}
+              </span>
+            ))}
+          </div>
+
+          <span className={styles.blockWireLine} aria-hidden="true" />
+
+          <div className={styles.blockCoreCard}>
+            <strong>{record.title}</strong>
+            <p>{summary}</p>
+          </div>
+
+          <span className={styles.blockWireLine} aria-hidden="true" />
+
+          <div className={`${styles.blockPortCol} ${styles.blockPortColRight}`}>
+            {outputs.map((label) => (
+              <span key={label} className={styles.blockPortChip}>
+                {label}
+                <i className={styles.blockPortDotOut} aria-hidden="true" />
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {controls.length > 0 ? (
+          <div className={styles.blockHeroControls}>
+            <span className={styles.blockHeroCtrlLabel}>可调控件</span>
+            {controls.map((c) => (
+              <span key={c.key} className={styles.blockHeroCtrlPill}>{c.label}</span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // 复合封装积木：基于真实内部节点与连线渲染迷你拓扑蓝图
+  const innerNodes = record.sub.nodes.filter((n) => n.type !== 'portIn' && n.type !== 'portOut');
+  const xs = innerNodes.map((n) => n.x);
+  const ys = innerNodes.map((n) => n.y);
+  const minX = xs.length ? Math.min(...xs) : 0;
+  const maxX = xs.length ? Math.max(...xs) : 300;
+  const minY = ys.length ? Math.min(...ys) : 0;
+  const maxY = ys.length ? Math.max(...ys) : 120;
+  const spanX = Math.max(180, maxX - minX);
+  const spanY = Math.max(90, maxY - minY);
+  const posById = new Map(
+    innerNodes.map((n) => [
+      n.id,
+      {
+        x: 52 + ((n.x - minX) / spanX) * 296,
+        y: 28 + ((n.y - minY) / spanY) * 76,
+      },
+    ]),
+  );
+  const inCount = record.sub.ports.filter((p) => p.dir === 'in').length;
+  const outCount = record.sub.ports.filter((p) => p.dir === 'out').length;
+
+  return (
+    <div className={styles.blockHeroStage}>
+      <div className={styles.blockHeroTop}>
+        <span className={styles.blockHeroBadge}>复合封装积木</span>
+        <span className={styles.blockHeroMeta}>
+          {innerNodes.length} 个内部积木 · {record.sub.wires.length} 条连线 · {inCount} 入 / {outCount} 出
+        </span>
+      </div>
+
+      <svg className={styles.blockTopoSvg} viewBox="0 0 400 132" role="img" aria-label={`${record.title} 内部拓扑预览`}>
+        {record.sub.wires.map((w) => {
+          const from = posById.get(w.from);
+          const to = posById.get(w.to);
+          if (!from || !to) return null;
+          const midX = (from.x + to.x) / 2;
+          return (
+            <path
+              key={w.id}
+              d={`M ${from.x + 28} ${from.y} C ${midX} ${from.y}, ${midX} ${to.y}, ${to.x - 28} ${to.y}`}
+              fill="none"
+              stroke="rgba(28, 46, 203, 0.45)"
+              strokeWidth="2"
+            />
+          );
+        })}
+        {innerNodes.slice(0, 12).map((n) => {
+          const pt = posById.get(n.id);
+          if (!pt) return null;
+          const label = (n.text?.trim().split('\n')[0] || n.type).slice(0, 7);
+          return (
+            <g key={n.id} transform={`translate(${pt.x - 32}, ${pt.y - 13})`}>
+              <rect width="64" height="26" rx="6" fill="#fffdf8" stroke="rgba(17, 19, 18, 0.2)" />
+              <rect width="64" height="5" rx="2" fill="#116f68" opacity="0.85" />
+              <text x="32" y="18" textAnchor="middle" fontSize="8.5" fill="#17231f">{label}</text>
+            </g>
+          );
+        })}
+      </svg>
+
+      {record.summary ? (
+        <p className={styles.blockHeroFootNote}>{record.summary}</p>
+      ) : null}
+    </div>
+  );
+}
 
 interface Props {
   heroItem: SpaceItem | null;
@@ -122,7 +271,7 @@ function LiveFourierMini({ reducedMotion }: { reducedMotion: boolean }): JSX.Ele
           className={styles.liveToggleBtn}
           onClick={() => setPlaying((v) => !v)}
         >
-          {playing ? '⏸ 暂停波形' : '▶ 播放波形'}
+          <IconPlayback playing={playing} /> {playing ? '暂停波形' : '播放波形'}
         </button>
       </div>
     </div>
@@ -138,8 +287,6 @@ export function SpaceShowcaseHero({
   onCreateDeck,
   onCreateCanvas,
 }: Props): JSX.Element {
-  const [tryInstrument, setTryInstrument] = useState(false);
-
   if (!heroItem) {
     return (
       <section className={`${styles.card} ${styles.bentoHeroPin}`} aria-label="置顶代表作展柜">
@@ -158,10 +305,10 @@ export function SpaceShowcaseHero({
             </div>
             <div className={styles.inlineRow}>
               <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnPrimary}`} onClick={onCreateDeck}>
-                ＋ 新建课件
+                <IconPlus /> 新建课件
               </button>
               <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`} onClick={onCreateCanvas}>
-                ＋ 新建沙盘画布
+                <IconPlus /> 新建沙盘画布
               </button>
             </div>
           </div>
@@ -170,7 +317,7 @@ export function SpaceShowcaseHero({
     );
   }
 
-  const openLabel = heroItem.kind === 'material' ? '打开通文册 ↗' : heroItem.kind === 'work' ? '打开沙盘 ↗' : '去画布使用 ↗';
+  const openLabel = heroItem.kind === 'material' ? '打开通文册' : heroItem.kind === 'work' ? '打开沙盘' : '去画布使用';
 
   return (
     <section className={`${styles.card} ${styles.bentoHeroPin}`} aria-label="置顶代表作">
@@ -180,31 +327,24 @@ export function SpaceShowcaseHero({
             <p className={styles.kicker}>★ FEATURED SHOWCASE · 置顶代表作</p>
             <h2 className={styles.cardTitle} title={heroItem.title}>{heroItem.title}</h2>
           </div>
-          <div className={styles.inlineRow}>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnSm} ${styles.btnSoft}`}
-              onClick={() => setTryInstrument((v) => !v)}
-            >
-              {tryInstrument ? '查看作品封面' : '试玩互动波形'}
-            </button>
-            {totalItems > 1 ? (
-              <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnSoft}`} onClick={onManagePins}>
-                管理置顶
+          {totalItems > 1 ? (
+            <div className={styles.inlineRow}>
+              <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`} onClick={onManagePins}>
+                <IconPin /> 管理置顶
               </button>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
 
-        {tryInstrument ? (
-          <LiveFourierMini reducedMotion={reducedMotion} />
-        ) : (
-          <Link className={styles.heroStageLink} to={spaceItemHref(heroItem)}>
-            <div className={styles.heroStageFrame}>
+        <Link className={styles.heroStageLink} to={spaceItemHref(heroItem)}>
+          <div className={styles.heroStageFrame}>
+            {heroItem.kind === 'block' ? (
+              <PinnedBlockStage record={heroItem.record} />
+            ) : (
               <SpaceCover key={`${heroItem.kind}:${heroItem.id}`} item={heroItem} eager />
-            </div>
-          </Link>
-        )}
+            )}
+          </div>
+        </Link>
 
         <div className={styles.stageCaption}>
           <div style={{ minWidth: 0 }}>
@@ -212,7 +352,7 @@ export function SpaceShowcaseHero({
             <p>全部课件与作品可在对应工坊完整管理；此处专注展示你置顶的代表作。</p>
           </div>
           <Link className={`${styles.btn} ${styles.btnSm} ${styles.btnPrimary}`} to={spaceItemHref(heroItem)}>
-            {openLabel}
+            {openLabel} <IconArrowUpRight />
           </Link>
         </div>
       </div>

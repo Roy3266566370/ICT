@@ -91,6 +91,100 @@ export interface IntegralResult {
   rectangles: { x: number; y: number; width: number }[];
 }
 
+const ADAPTIVE_BASE_PANELS = 16;
+const ADAPTIVE_MAX_DEPTH = 16;
+const ADAPTIVE_MAX_EVALS = 10_000;
+
+/**
+ * 自适应复合 Simpson 积分核：同步检验 f(x) 与 |f(x)| 的收敛性，
+ * 拒绝采样点间的奇阶/偶阶极点（不把柯西主值冒充定积分）与无界反常奇点。
+ */
+function adaptiveRiemannIntegral(f: (x: number) => number, lo: number, hi: number): number {
+  if (lo === hi) {
+    f(lo);
+    return 0;
+  }
+  let evals = 0;
+  const evalAt = (x: number): number => {
+    evals += 1;
+    if (evals > ADAPTIVE_MAX_EVALS) {
+      throw new Error('积分区间内存在奇点或积分发散，无法计算有限定积分参考值');
+    }
+    return f(x);
+  };
+
+  const width = (hi - lo) / ADAPTIVE_BASE_PANELS;
+  const xs = Array.from({ length: ADAPTIVE_BASE_PANELS + 1 }, (_, i) => (i === ADAPTIVE_BASE_PANELS ? hi : lo + i * width));
+  const ys = xs.map(evalAt);
+  const mids = Array.from({ length: ADAPTIVE_BASE_PANELS }, (_, i) => evalAt((xs[i]! + xs[i + 1]!) / 2));
+
+  let coarseAbsIntegral = 0;
+  let coarsePeak = 0;
+  for (let i = 0; i < ADAPTIVE_BASE_PANELS; i += 1) {
+    const a = xs[i]!, b = xs[i + 1]!;
+    const fa = ys[i]!, fm = mids[i]!, fb = ys[i + 1]!;
+    coarseAbsIntegral += ((b - a) / 6) * (Math.abs(fa) + 4 * Math.abs(fm) + Math.abs(fb));
+    coarsePeak = Math.max(coarsePeak, Math.abs(fa), Math.abs(fm), Math.abs(fb));
+  }
+  const globalScale = Math.max(1, coarseAbsIntegral);
+  const baseTol = 1e-8 * globalScale;
+  const leafMaxResidual = 1e-7 * globalScale;
+
+  const recurse = (
+    a: number,
+    b: number,
+    fa: number,
+    fm: number,
+    fb: number,
+    tol: number,
+    depth: number,
+    growthStreak: number,
+  ): number => {
+    const m = (a + b) / 2;
+    const lm = (a + m) / 2;
+    const rm = (m + b) / 2;
+    const flm = evalAt(lm);
+    const frm = evalAt(rm);
+
+    const h = b - a;
+    const s1 = (h / 6) * (fa + 4 * fm + fb);
+    const sLeft = (h / 12) * (fa + 4 * flm + fm);
+    const sRight = (h / 12) * (fm + 4 * frm + fb);
+    const s2 = sLeft + sRight;
+
+    const abs1 = (h / 6) * (Math.abs(fa) + 4 * Math.abs(fm) + Math.abs(fb));
+    const absLeft = (h / 12) * (Math.abs(fa) + 4 * Math.abs(flm) + Math.abs(fm));
+    const absRight = (h / 12) * (Math.abs(fm) + 4 * Math.abs(frm) + Math.abs(fb));
+    const abs2 = absLeft + absRight;
+
+    const errF = Math.abs(s2 - s1) / 15;
+    const errAbs = Math.abs(abs2 - abs1) / 15;
+    const parentPeak = Math.max(Math.abs(fa), Math.abs(fm), Math.abs(fb));
+    const childPeak = Math.max(Math.abs(flm), Math.abs(frm));
+    const nextStreak = childPeak > parentPeak * 1.15 && childPeak > Math.max(1, coarsePeak) * 4 ? growthStreak + 1 : 0;
+
+    if (errF <= tol && errAbs <= tol && nextStreak < 6) {
+      return s2 + (s2 - s1) / 15;
+    }
+    if (depth >= ADAPTIVE_MAX_DEPTH) {
+      if (Math.max(errF, errAbs) > leafMaxResidual || nextStreak >= 6 || childPeak > Math.max(1, coarsePeak) * 64) {
+        throw new Error('积分区间内存在奇点或积分发散，无法计算有限定积分参考值');
+      }
+      return s2 + (s2 - s1) / 15;
+    }
+    return (
+      recurse(a, m, fa, flm, fm, tol / 2, depth + 1, nextStreak) +
+      recurse(m, b, fm, frm, fb, tol / 2, depth + 1, nextStreak)
+    );
+  };
+
+  let total = 0;
+  for (let i = 0; i < ADAPTIVE_BASE_PANELS; i += 1) {
+    total += recurse(xs[i]!, xs[i + 1]!, ys[i]!, mids[i]!, ys[i + 1]!, baseTol / ADAPTIVE_BASE_PANELS, 0, 0);
+  }
+  return total;
+}
+
 export function integrate(f: RealFunction, lower: number, upper: number, count: number, method = 1, area = false): IntegralResult {
   if (![lower, upper, count].every(Number.isFinite)) throw new Error('积分区间与分割数必须为有限数');
   const n = Math.max(1, Math.min(200, Math.round(count)));
@@ -98,13 +192,8 @@ export function integrate(f: RealFunction, lower: number, upper: number, count: 
   const sign = area || upper >= lower ? 1 : -1;
   const dx = (hi - lo) / n;
   const value = (x: number) => { const y = finiteAt(f, x); return area ? Math.abs(y) : y; };
-  // 有限闭区间采样；碰到奇点拒绝计算，不把主值冒充定积分。
-  const steps = 1024;
-  let reference = 0;
-  for (let i = 0; i <= steps; i++) {
-    reference += (i === 0 || i === steps ? 1 : i % 2 ? 4 : 2) * value(lo + (hi - lo) * i / steps);
-  }
-  reference *= sign * (hi - lo) / (3 * steps);
+  // 自适应复合 Simpson + (f, |f|) 双收敛检验：碰到区间内极点或无界奇点显式拒绝计算。
+  const reference = sign * adaptiveRiemannIntegral(value, lo, hi);
   const rectangles = Array.from({ length: n }, (_, i) => {
     const x = lo + i * dx;
     return { x, y: value(x + dx * (method === 0 ? 0 : method === 2 ? 1 : 0.5)), width: dx };
@@ -242,18 +331,59 @@ export interface AntiderivativeSample {
   slopeError: number | null;
 }
 
-/** 复合 Simpson（段数为偶数），任一样本无定义即整体视为不可算。 */
-function compositeSimpson(f: RealFunction, a: number, b: number, segments: number): number | null {
-  if (a === b) return 0;
-  const n = segments % 2 === 0 ? segments : segments + 1;
-  const h = (b - a) / n;
-  let total = 0;
-  for (let i = 0; i <= n; i += 1) {
-    const value = f(a + i * h);
-    if (value === null || !Number.isFinite(value)) return null;
-    total += (i === 0 || i === n ? 1 : i % 2 ? 4 : 2) * value;
+/** 复合 Simpson 的粗细网格估计，同时检查 f 与 |f| 的收敛。 */
+export function estimateSimpson(f: RealFunction, a: number, b: number, segments: number):
+  { coarse: number; fine: number; converged: boolean } | null {
+  if (a === b) {
+    const v = f(a);
+    return v === null || !Number.isFinite(v) ? null : { coarse: 0, fine: 0, converged: true };
   }
-  return (total * h) / 3;
+  const n = Math.max(2, segments % 2 === 0 ? segments : segments + 1);
+  const n2 = n * 2;
+  const h2 = (b - a) / n2;
+  let sumCoarse = 0;
+  let sumFine = 0;
+  let absCoarse = 0;
+  let absFine = 0;
+  for (let i = 0; i <= n2; i += 1) {
+    const value = f(a + i * h2);
+    if (value === null || !Number.isFinite(value)) return null;
+    const absVal = Math.abs(value);
+    const wFine = i === 0 || i === n2 ? 1 : i % 2 ? 4 : 2;
+    sumFine += wFine * value;
+    absFine += wFine * absVal;
+    if (i % 2 === 0) {
+      const k = i / 2;
+      const wCoarse = k === 0 || k === n ? 1 : k % 2 ? 4 : 2;
+      sumCoarse += wCoarse * value;
+      absCoarse += wCoarse * absVal;
+    }
+  }
+  const h1 = (b - a) / n;
+  const s1 = (sumCoarse * h1) / 3;
+  const s2 = (sumFine * h2) / 3;
+  const a1 = (absCoarse * h1) / 3;
+  const a2 = (absFine * h2) / 3;
+  if (![s1, s2, a1, a2].every(Number.isFinite)) return null;
+  const scale = Math.max(1, Math.abs(a2));
+  const converged = Math.abs(s2 - s1) / 15 <= 1e-3 * scale && Math.abs(a2 - a1) / 15 <= 1e-3 * scale;
+  return { coarse: s1, fine: s2, converged };
+}
+
+function compositeSimpson(f: RealFunction, a: number, b: number, segments: number): number | null {
+  const estimate = estimateSimpson(f, a, b, segments);
+  if (!estimate) return null;
+  if (!estimate.converged) {
+    try {
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      const sign = b >= a ? 1 : -1;
+      return sign * adaptiveRiemannIntegral((x) => finiteAt(f, x), lo, hi);
+    } catch {
+      return null;
+    }
+  }
+  return estimate.fine;
 }
 
 /**

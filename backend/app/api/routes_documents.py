@@ -5,7 +5,9 @@ from typing import Literal
 from fastapi import APIRouter,BackgroundTasks,Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel,ConfigDict,Field
+from sqlalchemy import update
 from . import API_PREFIX,DBDep,SessionDep,WriteDep,ok,owned_material
+from ..db.models import MaterialRecord
 from ..documents.store import DocumentConflict,patch_document,read_document,reinteract_page
 from ..documents.layers import ensure_document,has_rendered_pages,layer_dir,manifest_ready,native_asset_path,prepare_page,read_manifest,source_page_number
 from ..documents.capabilities import layer_editor_available
@@ -141,11 +143,26 @@ def get_document(material_id:str,request:Request,ctx:SessionDep,db:DBDep):
 def update_document(material_id:str,payload:DocumentPatch,request:Request,ctx:WriteDep,db:DBDep):
     owned_material(db,ctx,material_id)
     if len(json.dumps(payload.model_dump(),ensure_ascii=False))>8_000_000:raise missing_field('本次修改过大，请分批添加图片')
+    changes_page_count = any(
+        isinstance(action := change.get('page_action'), dict)
+        and action.get('kind') in ('add_page', 'delete_page', 'duplicate_page', 'restore_page')
+        for change in payload.changes
+    )
+    if changes_page_count:
+        # Lock this material through the document write and count update.
+        db.execute(update(MaterialRecord).where(MaterialRecord.id == material_id).values(
+            edited_page_count=MaterialRecord.edited_page_count,
+        ))
     try:document=patch_document(material_id,payload.expected_revision,payload.operation_id,payload.changes)
     except DocumentConflict as error:
         current=read_document(material_id) or {}
         raise version_conflict(str(error),current_revision=current.get('revision')) from error
     except (ValueError,TypeError,KeyError) as error:raise missing_field(str(error)) from error
+    if changes_page_count:
+        db.execute(update(MaterialRecord).where(MaterialRecord.id == material_id).values(
+            edited_page_count=len(document['pages']),
+        ))
+        db.commit()
     return ok(request,{'revision':document['revision'],'operation_id':payload.operation_id})
 
 @router.post('/materials/{material_id}/document/pages/{page_no}/prepare',status_code=202)

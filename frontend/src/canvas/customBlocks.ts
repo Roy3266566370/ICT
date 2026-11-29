@@ -9,6 +9,22 @@ export const BLUEPRINT_PACKAGE_VERSION = 1;
 export const MAX_CUSTOM_BLOCKS = 24;
 const MAX_CUSTOM_BLOCK_BYTES = 512_000;
 
+let activeCustomBlockScope = 'guest';
+
+export function setCustomBlockScope(scope: string): void {
+  const trimmed = typeof scope === 'string' ? scope.trim() : '';
+  activeCustomBlockScope = trimmed || 'guest';
+}
+
+export function getCustomBlockScope(): string {
+  return activeCustomBlockScope;
+}
+
+export function customBlocksKeyForScope(scope: string = activeCustomBlockScope): string {
+  const normalized = typeof scope === 'string' && scope.trim() ? scope.trim() : 'guest';
+  return normalized === 'guest' ? CUSTOM_BLOCKS_KEY : `${CUSTOM_BLOCKS_KEY}:${normalized}`;
+}
+
 export interface CustomCompositeBlockRecord {
   id: string;
   kind?: 'composite';
@@ -91,10 +107,10 @@ function isRecordItem(value: unknown): value is CustomBlockRecord {
   return isSub(value.sub);
 }
 
-export function listCustomBlocks(): CustomBlockRecord[] {
+export function listCustomBlocks(scope: string = activeCustomBlockScope): CustomBlockRecord[] {
   if (typeof localStorage === 'undefined') return [];
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(CUSTOM_BLOCKS_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(localStorage.getItem(customBlocksKeyForScope(scope)) ?? '[]');
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(isRecordItem).sort((a, b) => b.createdAt - a.createdAt);
   } catch {
@@ -102,17 +118,21 @@ export function listCustomBlocks(): CustomBlockRecord[] {
   }
 }
 
-function persistRecord(record: CustomBlockRecord): CustomBlockRecord {
+function persistRecord(record: CustomBlockRecord, scope: string = activeCustomBlockScope): CustomBlockRecord {
   if (JSON.stringify(record).length > MAX_CUSTOM_BLOCK_BYTES) {
     throw new Error('积木过大，请减少内部对象后再保存');
   }
-  const next = [record, ...listCustomBlocks().filter((item) => item.id !== record.id)]
+  const next = [record, ...listCustomBlocks(scope).filter((item) => item.id !== record.id)]
     .slice(0, MAX_CUSTOM_BLOCKS);
-  localStorage.setItem(CUSTOM_BLOCKS_KEY, JSON.stringify(next));
+  localStorage.setItem(customBlocksKeyForScope(scope), JSON.stringify(next));
   return record;
 }
 
-export function saveCustomBlock(title: string, sub: CompositeSub): CustomCompositeBlockRecord {
+export function saveCustomBlock(
+  title: string,
+  sub: CompositeSub,
+  scope: string = activeCustomBlockScope,
+): CustomCompositeBlockRecord {
   const cleanTitle = title.trim().slice(0, 60) || '我的自制积木';
   const record: CustomCompositeBlockRecord = {
     id: nextId('cb'),
@@ -122,7 +142,7 @@ export function saveCustomBlock(title: string, sub: CompositeSub): CustomComposi
     sub: JSON.parse(JSON.stringify(sub)) as CompositeSub,
   };
   if (!isSub(record.sub)) throw new Error('积木结构无效，无法保存');
-  persistRecord(record);
+  persistRecord(record, scope);
   return record;
 }
 
@@ -131,6 +151,7 @@ export function saveCustomAiRuleBlock(
   payload: AiRuleBlockPayload,
   params?: Record<string, number>,
   text?: string,
+  scope: string = activeCustomBlockScope,
 ): CustomAiRuleBlockRecord {
   const cleanTitle = title.trim().slice(0, 60) || payload.title || '自建智能积木';
   const serialized = serializeAiRulePayload({ ...payload, title: cleanTitle });
@@ -144,15 +165,15 @@ export function saveCustomAiRuleBlock(
     params: mergedParams,
     ...(text !== undefined ? { text } : payload.defaultText !== undefined ? { text: payload.defaultText } : {}),
   };
-  persistRecord(record);
+  persistRecord(record, scope);
   return record;
 }
 
-export function removeCustomBlock(id: string): void {
+export function removeCustomBlock(id: string, scope: string = activeCustomBlockScope): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const next = listCustomBlocks().filter((item) => item.id !== id);
-    localStorage.setItem(CUSTOM_BLOCKS_KEY, JSON.stringify(next));
+    const next = listCustomBlocks(scope).filter((item) => item.id !== id);
+    localStorage.setItem(customBlocksKeyForScope(scope), JSON.stringify(next));
   } catch {
     /* 隐私模式下静默失败，不阻断画布编辑 */
   }
@@ -269,6 +290,8 @@ export function parseBlueprintPackage(rawText: string): CustomBlockRecord[] {
       throw new Error('蓝图包缺少 items 列表');
     }
     rawItems = parsed.items;
+  } else if (parsed.schema === 'wanxiang-custom-blocks-v1' && Array.isArray(parsed.blocks)) {
+    rawItems = parsed.blocks;
   } else if (isRecordItem(parsed)) {
     rawItems = [parsed];
   } else {
@@ -291,11 +314,14 @@ export function parseBlueprintPackage(rawText: string): CustomBlockRecord[] {
 }
 
 /** 将导入的蓝图批量保存到 localStorage 并返回合并后的列表 */
-export function importCustomBlocksLocal(blocks: readonly CustomBlockRecord[]): CustomBlockRecord[] {
-  const existing = listCustomBlocks();
+export function importCustomBlocksLocal(
+  blocks: readonly CustomBlockRecord[],
+  scope: string = activeCustomBlockScope,
+): CustomBlockRecord[] {
+  const existing = listCustomBlocks(scope);
   const merged = [...blocks, ...existing].slice(0, MAX_CUSTOM_BLOCKS);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_BLOCKS_KEY, JSON.stringify(merged));
+    localStorage.setItem(customBlocksKeyForScope(scope), JSON.stringify(merged));
   }
   return merged;
 }

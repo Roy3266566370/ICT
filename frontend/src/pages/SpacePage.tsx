@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import type { AuthUser, MaterialsListResponse, UserProfile } from '@/api/types';
 import { useDeleteAvatar, useUpdateMe, useUploadAvatar } from '@/api/accountHooks';
 import { errorMessage } from '@/api/client';
 import { useMaterials } from '@/api/hooks';
 import { importProjectPackage } from '@/api/projectPackage';
 import { useScopedQueryKeys } from '@/api/queryKeys';
-import { worksApi, type WorkSummary } from '@/api/works';
-import { CUSTOM_BLOCKS_KEY, listCustomBlocks, type CustomBlockRecord } from '@/canvas/customBlocks';
+import { blueprintsApi, worksApi, type WorkSummary } from '@/api/works';
+import {
+  cloudBlueprintToRecord,
+  CUSTOM_BLOCKS_KEY,
+  customBlocksKeyForScope,
+  exportBlueprintPackage,
+  listCustomBlocks,
+  mergeBlueprintLibraries,
+  removeCustomBlock,
+  type CustomBlockRecord,
+} from '@/canvas/customBlocks';
 import { AvatarCropper } from '@/components/account/AvatarCropper';
 import { NewDeckModal } from '@/components/editor/NewDeckModal';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
@@ -43,6 +52,7 @@ import {
   type ProfileFormState,
 } from './space/SpaceSettingsPanel';
 import { SpaceShowcaseHero } from './space/SpaceShowcaseHero';
+import { IconArrowUpRight, IconDownload, IconUpload } from './space/SpaceIcons';
 import styles from './SpacePage.module.css';
 
 const EMPTY_MATERIALS: MaterialsListResponse['items'] = [];
@@ -59,12 +69,14 @@ function useTime(): number {
   return now;
 }
 
-function useLocalBlocks(): [CustomBlockRecord[], () => void] {
-  const [blocks, setBlocks] = useState(() => listCustomBlocks());
-  const refresh = useCallback(() => setBlocks(listCustomBlocks()), []);
+function useLocalBlocks(scope: string): [CustomBlockRecord[], () => void] {
+  const [blocks, setBlocks] = useState(() => listCustomBlocks(scope));
+  const refresh = useCallback(() => setBlocks(listCustomBlocks(scope)), [scope]);
   useEffect(() => {
+    refresh();
+    const scopedKey = customBlocksKeyForScope(scope);
     const sync = (event: StorageEvent) => {
-      if (event.key === CUSTOM_BLOCKS_KEY || event.key === null) refresh();
+      if (event.key === scopedKey || event.key === CUSTOM_BLOCKS_KEY || event.key === null) refresh();
     };
     window.addEventListener('storage', sync);
     window.addEventListener('focus', refresh);
@@ -72,7 +84,7 @@ function useLocalBlocks(): [CustomBlockRecord[], () => void] {
       window.removeEventListener('storage', sync);
       window.removeEventListener('focus', refresh);
     };
-  }, [refresh]);
+  }, [refresh, scope]);
   return [blocks, refresh];
 }
 
@@ -107,15 +119,33 @@ function SpaceStudio({
 
   const materialsQuery = useMaterials(50);
   const worksQuery = useQuery({ queryKey: keys.works(), queryFn: worksApi.list, refetchOnMount: 'always' });
-  const [blocks] = useLocalBlocks();
+  const blueprintsQuery = useQuery({
+    queryKey: keys.blueprints(),
+    queryFn: () => blueprintsApi.list(200, scope),
+    refetchOnMount: 'always',
+    retry: false,
+  });
+  const [localBlocks, refreshLocalBlocks] = useLocalBlocks(scope);
+  const blocks = useMemo(() => {
+    const cloud = (blueprintsQuery.data?.items ?? [])
+      .map(cloudBlueprintToRecord)
+      .filter((item): item is CustomBlockRecord => item !== null);
+    return mergeBlueprintLibraries(cloud, localBlocks);
+  }, [blueprintsQuery.data, localBlocks]);
+  const localOnlyBlockCount = useMemo(
+    () => blocks.filter((b) => b.source !== 'cloud').length,
+    [blocks],
+  );
+  const cloudBlockCount = blocks.length - localOnlyBlockCount;
 
   const materials = materialsQuery.data?.items ?? EMPTY_MATERIALS;
+  const materialTotal = materialsQuery.data?.total ?? materials.length;
   const works = worksQuery.data?.works ?? EMPTY_WORKS;
   const items = useMemo(() => buildSpaceItems(materials, works, blocks), [materials, works, blocks]);
 
   const totalSlides = useMemo(
-    () => materials.reduce((sum, item) => sum + Math.max(0, item.page_count), 0),
-    [materials],
+    () => materialsQuery.data?.total_slides ?? materials.reduce((sum, item) => sum + Math.max(0, item.page_count), 0),
+    [materials, materialsQuery.data?.total_slides],
   );
   const earliestExpiry = useMemo(() => findEarliestExpiry(materials), [materials]);
 
@@ -190,6 +220,7 @@ function SpaceStudio({
   const [signingOut, setSigningOut] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [toast, setToast] = useState('');
+  const [deletingBlockId, setDeletingBlockId] = useState<string | null>(null);
   const toastTimer = useRef<number>();
 
   const showToast = useCallback((text: string) => {
@@ -198,6 +229,29 @@ function SpaceStudio({
     toastTimer.current = window.setTimeout(() => setToast(''), 2800);
   }, []);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  const deleteBlock = async (block: CustomBlockRecord) => {
+    if (deletingBlockId || !window.confirm(`删除积木「${block.title}」？`)) return;
+    setDeletingBlockId(block.id);
+    try {
+      if (block.source === 'cloud') {
+        await blueprintsApi.remove(block.id, scope);
+        await queryClient.cancelQueries({ queryKey: keys.blueprints() });
+        queryClient.setQueryData<Awaited<ReturnType<typeof blueprintsApi.list>>>(keys.blueprints(), (data) =>
+          data && { items: data.items.filter((item) => item.id !== block.id) });
+        void queryClient.invalidateQueries({ queryKey: keys.blueprints() });
+      } else {
+        removeCustomBlock(block.id, scope);
+        refreshLocalBlocks();
+        if (listCustomBlocks(scope).some((item) => item.id === block.id)) throw new Error('浏览器未能删除本机积木');
+      }
+      showToast('已删除积木');
+    } catch (error) {
+      showToast(`删除积木失败：${errorMessage(error)}`);
+    } finally {
+      setDeletingBlockId(null);
+    }
+  };
 
   const switchTab = useCallback((tab: 'showcase' | 'settings') => {
     setSearchParams((prev) => {
@@ -264,15 +318,15 @@ function SpaceStudio({
 
   // 内容分布比例
   const distribution = useMemo(() => {
-    const total = materials.length + works.length + blocks.length;
+    const total = materialTotal + works.length + blocks.length;
     if (total === 0) return null;
     const pct = (n: number) => Math.round((n / total) * 100);
     return [
-      { label: '通文册课件', count: materials.length, pct: pct(materials.length), color: '#b84423' },
+      { label: '通文册课件', count: materialTotal, pct: pct(materialTotal), color: '#b84423' },
       { label: '定象坊沙盘', count: works.length, pct: pct(works.length), color: '#2e457a' },
       { label: '自研积木', count: blocks.length, pct: pct(blocks.length), color: '#116f68' },
     ].filter((seg) => seg.count > 0);
-  }, [materials.length, works.length, blocks.length]);
+  }, [materialTotal, works.length, blocks.length]);
 
   const activePptTheme = useMemo(
     () => THEMES.find(([id]) => id === prefsDraft.defaultPptTheme) ?? THEMES[0],
@@ -401,27 +455,23 @@ function SpaceStudio({
     showToast(pinnedKeys.length ? `✓ 已更新 ${pinnedKeys.length} 项置顶代表作` : '已恢复自动推荐展品');
   };
 
-  // 导出本机积木备份
+  // 导出自研积木蓝图包（与定象坊画布导入格式严格一致）
   const handleExportBlocks = (): void => {
     if (blocks.length === 0) {
-      showToast('当前浏览器还没有自定义积木可导出');
+      showToast('还没有自研积木可导出');
       return;
     }
-    const payload = {
-      schema: 'wanxiang-custom-blocks-v1',
-      exported_at: new Date().toISOString(),
-      blocks,
-    };
+    const payload = exportBlueprintPackage(blocks);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `wanxiang-blocks-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `wanxiang-blueprints-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    showToast(`✓ 已导出 ${blocks.length} 块本机积木备份`);
+    showToast(`✓ 已导出 ${blocks.length} 块自研积木蓝图`);
   };
 
   // 导入 .xsproj / .html
@@ -466,7 +516,7 @@ function SpaceStudio({
           </div>
           {activeTab === 'showcase' ? (
             <button type="button" className={styles.textLink} onClick={() => switchTab('settings')}>
-              修改 →
+              去调整 <IconArrowUpRight />
             </button>
           ) : null}
         </div>
@@ -559,7 +609,7 @@ function SpaceStudio({
             inSettings={false}
             avatarBusy={uploadAvatar.isPending || deleteAvatar.isPending}
             earliestExpiry={earliestExpiry}
-            materialCount={materials.length}
+            materialCount={materialTotal}
             blockCount={blocks.length}
             now={now}
             onPickAvatar={() => avatarInputRef.current?.click()}
@@ -641,34 +691,60 @@ function SpaceStudio({
                   <span>☁ 云端通文册与沙盘</span>
                   <span className={`${styles.assetStatus} ${authenticated ? styles.assetOk : styles.assetWarn}`}>
                     {authenticated
-                      ? `${materials.length + works.length} 份 · 已同步`
+                      ? `${materialTotal + works.length} 份 · 已同步`
                       : earliestExpiry
                         ? `访客会话 · ${remainingShort(earliestExpiry, now)}`
                         : '访客会话 · 建议登录'}
                   </span>
                 </div>
                 <div className={styles.assetRow}>
-                  <span>🧩 <span className="keep-together">本机积木</span></span>
-                  <span className={`${styles.assetStatus} ${blocks.length > 0 ? styles.assetWarn : styles.assetOk}`}>
-                    {blocks.length > 0 ? `${blocks.length} 块 · 建议定期导出` : '0 块'}
+                  <span>🧩 <span className="keep-together">自研积木（云端 + 本机）</span></span>
+                  <span className={`${styles.assetStatus} ${localOnlyBlockCount > 0 ? styles.assetWarn : styles.assetOk}`}>
+                    {blocks.length === 0
+                      ? '0 块'
+                      : localOnlyBlockCount > 0
+                        ? `${blocks.length} 块（云端 ${cloudBlockCount} · 本机 ${localOnlyBlockCount}）`
+                        : `${blocks.length} 块 · 已云端同步`}
                   </span>
                 </div>
               </div>
+              {blocks.length > 0 && (
+                <details className={styles.assetBlocks}>
+                  <summary>管理自研积木</summary>
+                  <ul className={styles.assetRows}>
+                    {blocks.map((block) => (
+                      <li key={block.id} className={styles.assetRow}>
+                        <Link to={`/canvas?customBlock=${encodeURIComponent(block.id)}`}>{block.title}</Link>
+                        <span className={styles.assetBlockActions}>
+                          <span>{block.source === 'cloud' ? '云端' : '本机'}</span>
+                          <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnDangerGhost}`}
+                            aria-label={`删除积木 ${block.title}`} disabled={deletingBlockId !== null}
+                            onClick={() => void deleteBlock(block)}>
+                            {deletingBlockId === block.id ? '正在删除…' : '删除'}
+                          </button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <div className={styles.assetActions}>
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`}
                   onClick={handleExportBlocks}
+                  title="导出云端与本机积木备份 (.json)"
                 >
-                  ↓ 导出积木备份 (.json)
+                  <IconDownload /> 导出积木
                 </button>
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`}
                   disabled={importing}
                   onClick={() => importInputRef.current?.click()}
+                  title="导入 .xsproj 工程包或 HTML 课件"
                 >
-                  {importing ? '正在导入…' : '↑ 导入工程 / HTML'}
+                  <IconUpload /> {importing ? '正在导入…' : '导入工程'}
                 </button>
               </div>
               {importError ? <p className={styles.fieldError} role="alert" style={{ marginTop: 8 }}>{importError}</p> : null}

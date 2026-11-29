@@ -196,6 +196,8 @@ def normalize_rule_payload(raw: Any, fallback_prompt: str = "") -> dict[str, Any
                 break
         if custom_outputs:
             result["outputs"] = custom_outputs
+            if raw.get("namedOut") is True:
+                result["namedOut"] = True
     return result
 
 
@@ -208,16 +210,18 @@ SYSTEM_PROMPT = """你是定象坊的 AI 规则方块生成器。只输出一个
 3. frames 为 2–20 帧数组，每帧至少包含中文 title 和 summary。显示字段包括：
    - shapes: { viewBox: [400,240], items: [...] }，最多 160 个 2D 图元，适合力学、几何、电路。图元 kind 和坐标：circle(cx,cy,r)、rect(x,y,w,h,rx?)、line/arrow(x1,y1,x2,y2)、polygon(points:[[x,y],...])、text(x,y,text,size?,anchor?)。可用 fill、stroke、strokeWidth、opacity 和 label。
    - grid: { cells: number[][], min?, max?, rowLabels?, colLabels?, palette?: 'heat'|'diverging'|'binary', showValues?, activeCell?: [row,col] }，最大 32×32，行列从 0 开始，适合迷宫、动态规划、卷积、生命游戏。
-   - graph: { nodes:[{id,label,x,y,active?}], edges:[{from,to,label?,active?}] }，坐标按 0–100；series: [{label,values:number[]}]；timeline: [{label,segments:[{label,start,end}]}]；columns 与 rows 用于表格。
+   - graph: { nodes:[{id,label,x,y,active?,selected?,color?}], edges:[{from,to,label?,active?,selected?,dashed?,color?}] }，坐标按 0–100；其中 active 表示当前正在考察的节点/边（橙色），selected 表示已选入生成树或最终路径的累计节点/边（翠绿色），dashed 表示成环/舍弃边（虚线）。对于最小生成树、最短路、搜索路径类流程，每一步都要累计标记所有已选边 selected:true，并在最后一帧集中高亮完整路径/生成树；series: [{label,values:number[]}]；timeline: [{label,segments:[{label,start,end}]}]；columns 与 rows 用于表格。
 4. controls 为 1–6 个参数，每项含 key、label、value；数值型可带 min/max/step，离散型带 options。
 5. presets 为 2–3 组教学情景，每项必须含 label（不要用 name），params 的 key 必须来自 controls；可带 text。
 6. preferredView 只能是 auto/shapes/grid/chart/graph/timeline/table。
 7. verificationNote 写一条可手算核对的具体算例。
 8. 只做确定性计算。随机模拟使用 rand()，可提供整数 seed 控件。禁止 Math.random、当前时间或外部数据。
 9. upstream_hints 提供参考数据的端口、类型和字段。当它非空时优先读取 upstream[0] 或 inputs.<portId>，按 kind 及字段计算，并在未连线或数据暂不可用时回退到示例或参数。把核心有限标量写入 data.value，供下游数值端口使用。
-10. 多输入/多输出扩展（当任务涉及多路子系统汇聚或分流时使用，最多 6 路）：
+10. 如果提供 port_contract，严格保留 inputs 与 outputs 的 id 和 kind，使用 inputs[id] 读取对应输入（标量为 .v，矩阵为 a/b/c/d，函数可使用 samples），缺线时使用参数默认值。逐个写入 data.outputs[id]，首个标量同时写入 data.value。preferredView 与 controls_hint 是视图和控件建议。
+11. 多输入/多输出扩展（当任务涉及多路子系统汇聚或分流时使用，最多 6 路）：
    - inputs: [{ id, label, kind? }]，id 为英文标识符（如 supply/demand/policy），代码中通过 inputs[id] 读取对应端口值（如 inputs.supply?.v），无连线时回退默认值。
-   - outputs: [{ id, label, kind: 'scalar'|'series'|'customFrames' }]，代码中把对应输出写入 data.outputs = { [id]: 数值或数字数组 }。"""
+   - outputs: [{ id, label, kind: 'scalar'|'series'|'customFrames' }]，代码中把对应输出写入 data.outputs = { [id]: 数值或数字数组 }。
+12. 微调已有规则：当输入上下文中的 current_payload 非空时，你正在根据用户的新要求修改已有积木。必须切实改动 code 中的计算与帧渲染逻辑以满足新的 prompt 需求（例如新增最终汇总帧、累计高亮完整路径、增加控件或视图字段），绝不能只改 summary/title 而原样照搬旧 code！"""
 
 
 FUSE_SYSTEM_PROMPT = """你是定象坊的 AI 积木语义融合引擎。用户框选了画布上的多个积木（含连线与外部接口），请按用户融合意图将它们重铸为一块紧凑、可交互、同屏联动展示的单个 AI 规则方块 JSON。
@@ -248,12 +252,14 @@ COMPOSE_SYSTEM_PROMPT = """你是定象坊的积木实验编排师。根据用�
   ]
 }
 硬性规则：
-1. add_nodes 中每项的 type 必须严格来自输入的 catalog；绝不编造不存在的 type。
+1. 优先复用匹配的内置真内核积木，其次复用 source="custom" 的积木；若用户明确指定个人积木，使用对应精确 custom:... 类型。除允许现造的 aiRuleBlock 外，type 必须来自 catalog。
 2. wires 中每条连线的 from/to 必须指向 existing_nodes 的 id 或 add_nodes 的 ref，且 from != to；fromPort 必须来自源节点的 outputs，toPort 必须来自目标节点的 inputs，且端口类型 kind 必须兼容（若输入口无 kind 约束则可接任意类型）。
 3. 严禁构成纯同步依赖环（除非环路经过 delayRegister 延迟寄存器）。
-4. mode="compose" 时：用 2~8 块最贴合的真内核内置积木搭出完整可运行的「源 → 变换 → 视图」链路（优先用目录里的内置学科积木，例如弹簧振子/抛体/单摆配轨迹仪与能量表、函数源配导数/积分/函数图像、滑杆配旋转器与向量场等），并全部连好线。
+4. mode="compose" 时：用 2~8 块最贴合的真内核内置积木搭出完整可运行的「源 → 变换 → 视图」链路（优先用目录里的内置学科积木，例如目录有 springOsc 时直接用它输出 body 接轨迹仪和 energyMeter，抛体/单摆同理；函数源接导数/积分/函数图像；滑杆接旋转器与向量场），并全部连好线。
 5. mode="wire_existing" 时：优先把 existing_nodes 里尚未连线的积木按端口类型合理连接成完整实验；仅在确实缺少关键源或视图时才补充 1~2 块 add_nodes。
-6. 若添加 functionSource，请在 text 中提供合法表达式（如 "sin(x)+0.5*x"）；若添加 slider，可按需设置 params.v / min / max。"""
+6. forge_limit 大于 0 且目录缺少所需核心模型时，最多新增 forge_limit 块 aiRuleBlock。每块必须有 rule_spec: {prompt, title, summary, preferredView, inputs, outputs, controls_hint}。prompt 描述核心计算与视图，preferredView 为 auto/shapes/grid/chart/graph/timeline/table。inputs/outputs 各最多 4 个 {id,label,kind}，id 为英文标识符，输出只允许 scalar/series/customFrames。连线精确使用声明的端口。整套实验中，现造块的标量输入应接独立 slider，不要只靠内部控件；输出要接类型兼容的观测块，比如支持 scalar/series/customFrames 的 universalStageView。生成完整的源 → 现造块 → 视图链路。可覆盖化学滴定、种群模型等目录以外的场景。
+7. wire_existing 中，先尝试直接兼容连线。若两块逻辑上应相连但类型不匹配，可用最多一个 aiRuleBlock 桥接，例如 matrix2/function 转 scalar/series；已有节点作为桥接两端。
+8. 若添加 functionSource，请在 text 中提供合法表达式（如 "sin(x)+0.5*x"）；若添加 slider，可按需设置 params.v / min / max。"""
 
 
 def _invoke_rule_llm(
@@ -279,6 +285,12 @@ def _invoke_rule_llm(
     def validate(data: dict[str, Any]) -> None:
         nonlocal normalized
         normalized = normalize_rule_payload(data, fallback_prompt=fallback_prompt)
+        contract = context.get("port_contract", {})
+        for direction in ("inputs", "outputs"):
+            if direction in contract:
+                normalized[direction] = contract[direction]
+        if any(port["id"] == "out" and port["kind"] != "customFrames" for port in contract.get("outputs", [])):
+            normalized["namedOut"] = True
         if len(normalized["controls"]) < 1:
             raise ValueError("至少需要 1 个 controls 参数")
         if len(normalized.get("presets") or []) < 2:
@@ -327,6 +339,7 @@ def generate_ai_rule(
     current_payload: dict[str, Any] | None = None,
     last_error: str | None = None,
     upstream_hints: list[str] | None = None,
+    port_contract: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     context = {
         "prompt": prompt[:2000],
@@ -334,6 +347,8 @@ def generate_ai_rule(
         "last_error": (last_error or "")[:1200],
         "upstream_hints": [str(item)[:600] for item in (upstream_hints or [])][:8],
     }
+    if port_contract:
+        context["port_contract"] = _clean_port_contract(port_contract)
     return _invoke_rule_llm(
         system_prompt=SYSTEM_PROMPT,
         context=context,
@@ -432,6 +447,57 @@ def summarize_composite(
     return parsed
 
 
+def _compose_ports(raw: Any, *, output: bool) -> list[dict[str, Any]]:
+    ports = []
+    seen = set()
+    kinds = ALLOWED_OUTPUT_KINDS if output else ALLOWED_INPUT_KINDS
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        key = _text(item.get("id"), 40)
+        label = _text(item.get("label"), 32)
+        kind = _text(item.get("kind"), 32)
+        if not KEY_RE.fullmatch(key) or not label or key in seen:
+            continue
+        if (output or kind) and kind not in kinds:
+            continue
+        ports.append({"id": key, "label": label, **({"kind": kind} if kind else {})})
+        seen.add(key)
+        if len(ports) == 4:
+            break
+    return ports
+
+
+def _clean_port_contract(raw: dict[str, Any]) -> dict[str, Any]:
+    contract = {
+        key: _compose_ports(raw[key], output=key == "outputs")
+        for key in ("inputs", "outputs") if key in raw
+    }
+    view = _text(raw.get("preferredView"), 20)
+    if view in VIEWS:
+        contract["preferredView"] = view
+    hints = raw.get("controls_hint")
+    if isinstance(hints, list):
+        contract["controls_hint"] = [text for item in hints[:6] if (text := _text(item, 120))]
+    return contract
+
+
+def _normalize_compose_rule_spec(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    prompt = _text(raw.get("prompt"), 600)
+    title = _text(raw.get("title"), 32)
+    contract = _clean_port_contract(raw)
+    if not prompt or not title or "preferredView" not in contract:
+        return None
+    return {
+        **contract, "prompt": prompt, "title": title, "summary": _text(raw.get("summary"), 120),
+        "inputs": contract.get("inputs", []),
+        "outputs": contract.get("outputs") or [{"id": "out", "label": "核心数值", "kind": "scalar"}],
+    }
+
+
+MAX_FORGE_NODES = 2
 MAX_COMPOSE_ADD_NODES = 10
 MAX_COMPOSE_WIRES = 24
 
@@ -441,6 +507,8 @@ def normalize_compose_plan(
     *,
     allowed_types: set[str],
     existing_ids: set[str],
+    allow_forge: bool = True,
+    mode: str = "compose",
 ) -> dict[str, Any]:
     """清洗并校验 AI 画布编排与自动连线计划；非法时抛 ValueError。"""
 
@@ -449,15 +517,24 @@ def normalize_compose_plan(
 
     add_nodes: list[dict[str, Any]] = []
     added_refs: set[str] = set()
-    for idx, item in enumerate((raw.get("add_nodes") or [])[:MAX_COMPOSE_ADD_NODES]):
+    specs: dict[str, dict[str, Any]] = {}
+    forge_limit = (1 if mode == "wire_existing" else MAX_FORGE_NODES) if allow_forge else 0
+    raw_nodes = raw.get("add_nodes")
+    for idx, item in enumerate(raw_nodes[:MAX_COMPOSE_ADD_NODES] if isinstance(raw_nodes, list) else []):
         if not isinstance(item, dict):
             continue
-        node_type = _text(item.get("type"), 48)
-        if not node_type or (allowed_types and node_type not in allowed_types):
+        node_type = _text(item.get("type"), 80)
+        rule_spec = None
+        if node_type == "aiRuleBlock":
+            if len(specs) >= forge_limit or not (rule_spec := _normalize_compose_rule_spec(item.get("rule_spec"))):
+                continue
+        elif node_type not in allowed_types:
             continue
         ref = _text(item.get("ref"), 40) or f"n{idx + 1}"
         if not KEY_RE.fullmatch(ref) or ref in added_refs or ref in existing_ids:
             ref = f"ai_n{idx + 1}"
+            while ref in added_refs or ref in existing_ids:
+                ref += "_"
         added_refs.add(ref)
         clean_params: dict[str, float] = {}
         raw_params = item.get("params")
@@ -467,6 +544,9 @@ def normalize_compose_plan(
                 if isinstance(k, str) and KEY_RE.fullmatch(k) and num is not None:
                     clean_params[k] = num
         node_entry: dict[str, Any] = {"ref": ref, "type": node_type}
+        if rule_spec:
+            specs[ref] = rule_spec
+            node_entry["rule_spec"] = rule_spec
         label = _text(item.get("label"), 48)
         if label:
             node_entry["label"] = label
@@ -480,7 +560,8 @@ def normalize_compose_plan(
     valid_ids = existing_ids | added_refs
     wires: list[dict[str, str]] = []
     seen_targets: set[tuple[str, str]] = set()
-    for item in (raw.get("wires") or [])[:MAX_COMPOSE_WIRES]:
+    raw_wires = raw.get("wires")
+    for item in raw_wires[:MAX_COMPOSE_WIRES] if isinstance(raw_wires, list) else []:
         if not isinstance(item, dict):
             continue
         frm = _text(item.get("from"), 48)
@@ -489,6 +570,10 @@ def normalize_compose_plan(
             continue
         from_port = _text(item.get("fromPort"), 48) or "out"
         to_port = _text(item.get("toPort"), 48) or "in"
+        if frm in specs and not any(p["id"] == from_port for p in specs[frm]["outputs"]):
+            continue
+        if to in specs and not any(p["id"] == to_port for p in specs[to]["inputs"]):
+            continue
         if (to, to_port) in seen_targets:
             continue
         seen_targets.add((to, to_port))
@@ -517,6 +602,7 @@ def compose_workshop_canvas(
     catalog: list[dict[str, Any]],
     existing_nodes: list[dict[str, Any]],
     existing_wires: list[dict[str, Any]],
+    allow_forge: bool = True,
 ) -> dict[str, Any]:
     """根据用户需求与画布现状，调用主力文本模型编排积木并生成端口兼容连线计划。"""
 
@@ -545,14 +631,16 @@ def compose_workshop_canvas(
 
     def validate(data: dict[str, Any]) -> None:
         nonlocal normalized
-        normalized = normalize_compose_plan(data, allowed_types=allowed_types, existing_ids=existing_ids)
+        normalized = normalize_compose_plan(data, allowed_types=allowed_types, existing_ids=existing_ids,
+                                            allow_forge=allow_forge, mode=mode)
 
     context = {
         "mode": "wire_existing" if mode == "wire_existing" else "compose",
         "prompt": prompt[:2000],
         "existing_nodes": existing_nodes[:40],
         "existing_wires": existing_wires[:60],
-        "catalog": catalog[:120],
+        "catalog": catalog[:130],
+        "forge_limit": (1 if mode == "wire_existing" else MAX_FORGE_NODES) if allow_forge else 0,
     }
     try:
         complete_json(

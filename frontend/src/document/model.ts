@@ -261,7 +261,7 @@ export function rebaseDocument(base:SceneDocument,draft:SceneDocument,server:Sce
   }
   return {document:applyChanges(server,changes,draft),conflicts};
 }
-function isDarkHex(hex?: string | null): boolean {
+export function isDarkHex(hex?: string | null): boolean {
   if (!hex || !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex.trim())) return false;
   const raw = hex.trim().slice(1);
   const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
@@ -288,9 +288,10 @@ export function newNode(page:ScenePage,id:string,type:SceneNode['type']='text',t
   const reference=[...visibleNodes].filter(n=>n.type==='text'&&n.text.trim())
     .sort((a,b)=>(b.style.font_size??0)-(a.style.font_size??0))[0];
   const darkSlide=isDarkPageBackground(page,theme);
-  const defaultInk=darkSlide?(theme?.palette.text??'#F4F7FF'):(reference?.style.color??theme?.palette.text??'#18233D');
-  const darkStroke=theme?.palette.primary??'#83E8EA';
-  const darkFill=theme?.palette.surface??'rgba(131,232,234,0.18)';
+  const matchedTheme=theme&&isDarkHex(theme.palette.background)===darkSlide?theme:undefined;
+  const defaultInk=darkSlide?(matchedTheme?.palette.text??'#F4F7FF'):(reference?.style.color??matchedTheme?.palette.text??'#18233D');
+  const darkStroke=matchedTheme?.palette.primary??'#83E8EA';
+  const darkFill=matchedTheme?.palette.surface??'rgba(131,232,234,0.18)';
   const width=type==='workshop_plugin'?Math.min(600,Math.max(1,Math.round(page.width*.65))):type==='diagram'?640:type==='demo'?620:type==='text'||type==='table'?320:type==='chart'?400:200,
     height=type==='workshop_plugin'?Math.min(350,Math.max(1,Math.round(page.height*.65))):type==='diagram'?280:type==='demo'?360:type==='chart'?250:type==='text'?70:type==='vector'?16:140;
   let x=Math.round((page.width-width)/2),y=Math.round((page.height-height)/2);

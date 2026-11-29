@@ -10,9 +10,14 @@ import {
   demoLoraMatrix,
   diffusionTrajectory,
   entropy,
+  forwardMlp,
+  mlpBatchGradients,
+  seeded,
   trainMlpPanorama,
   trainRlPanorama,
   transformerPanorama,
+  type DataPoint2D,
+  type MlpWeights,
 } from './deepPanoramaEngine.ts';
 import { paginationRange } from '../components/plaza/plazaPagination.ts';
 import { dfCacheCounts, dfCacheLogits, dfSampleDistribution } from './deepFirst.ts';
@@ -128,4 +133,91 @@ test('标本柜分页边界：0/9/10 项、页码折叠与非法页钳制逻辑'
     const safePage = Math.min(Math.max(1, unsafePage), totalPages);
     assert.equal(safePage, totalPages);
   }
+});
+
+test('MLP Inverted Dropout 前向与反向传播严格一致（有限差分梯度校验 < 1e-5 及全丢弃边界）', () => {
+  const baseWeights: MlpWeights = trainMlpPanorama({
+    scenario: 0, activation: 2, width: 4, lr: 0.05, l2: 0, dropout: 0, steps: 0, seed: 23,
+  }).weights;
+  baseWeights.b3 = 0.25;
+  const points: DataPoint2D[] = [
+    { x: 0.7, y: -0.4, label: 1, split: 'train' },
+    { x: -0.9, y: 0.6, label: 0, split: 'train' },
+    { x: 0.3, y: 0.8, label: 0, split: 'train' },
+  ];
+  const dropout = 0.4;
+  const activation = 2;
+  const lossWithSeed = (w: MlpWeights) => {
+    const rng = seeded(409);
+    let total = 0;
+    for (const pt of points) {
+      const p = forwardMlp(w, pt.x, pt.y, activation, dropout, rng).probability;
+      total += -(pt.label * Math.log(p) + (1 - pt.label) * Math.log(1 - p));
+    }
+    return total / points.length;
+  };
+  const analytical = mlpBatchGradients(baseWeights, points, activation, dropout, seeded(409));
+  const eps = 1e-6;
+  const cloneW = (): MlpWeights => ({
+    width: baseWeights.width,
+    w1: baseWeights.w1.map((r) => [...r]),
+    b1: [...baseWeights.b1],
+    w2: baseWeights.w2.map((r) => [...r]),
+    b2: [...baseWeights.b2],
+    w3: [...baseWeights.w3],
+    b3: baseWeights.b3,
+  });
+
+  for (let i = 0; i < baseWeights.width; i += 1) {
+    for (let j = 0; j < 2; j += 1) {
+      const plus = cloneW(); plus.w1[i]![j]! += eps;
+      const minus = cloneW(); minus.w1[i]![j]! -= eps;
+      const num = (lossWithSeed(plus) - lossWithSeed(minus)) / (2 * eps);
+      assert.ok(Math.abs(analytical.gW1[i]![j]! - num) < 1e-5, `w1[${i}][${j}]`);
+    }
+    {
+      const plus = cloneW(); plus.b1[i]! += eps;
+      const minus = cloneW(); minus.b1[i]! -= eps;
+      const num = (lossWithSeed(plus) - lossWithSeed(minus)) / (2 * eps);
+      assert.ok(Math.abs(analytical.gB1[i]! - num) < 1e-5, `b1[${i}]`);
+    }
+    for (let j = 0; j < baseWeights.width; j += 1) {
+      const plus = cloneW(); plus.w2[i]![j]! += eps;
+      const minus = cloneW(); minus.w2[i]![j]! -= eps;
+      const num = (lossWithSeed(plus) - lossWithSeed(minus)) / (2 * eps);
+      assert.ok(Math.abs(analytical.gW2[i]![j]! - num) < 1e-5, `w2[${i}][${j}]`);
+    }
+    {
+      const plus = cloneW(); plus.b2[i]! += eps;
+      const minus = cloneW(); minus.b2[i]! -= eps;
+      const num = (lossWithSeed(plus) - lossWithSeed(minus)) / (2 * eps);
+      assert.ok(Math.abs(analytical.gB2[i]! - num) < 1e-5, `b2[${i}]`);
+    }
+    {
+      const plus = cloneW(); plus.w3[i]! += eps;
+      const minus = cloneW(); minus.w3[i]! -= eps;
+      const num = (lossWithSeed(plus) - lossWithSeed(minus)) / (2 * eps);
+      assert.ok(Math.abs(analytical.gW3[i]! - num) < 1e-5, `w3[${i}]`);
+    }
+  }
+  {
+    const plus = cloneW(); plus.b3 += eps;
+    const minus = cloneW(); minus.b3 -= eps;
+    const num = (lossWithSeed(plus) - lossWithSeed(minus)) / (2 * eps);
+    assert.ok(Math.abs(analytical.gB3 - num) < 1e-5, 'b3');
+  }
+
+  // 第 2 层全丢弃边界：输出 logit 退化为 b3，隐藏层权重梯度全为 0，b3 梯度与 sigmoid(b3)-y 一致
+  let calls = 0;
+  const dropSecondLayerRng = () => {
+    calls += 1;
+    return calls <= baseWeights.width ? 0.99 : 0.01;
+  };
+  const singlePt: DataPoint2D[] = [{ x: 0.5, y: -0.2, label: 1, split: 'train' }];
+  const allDropped = mlpBatchGradients(baseWeights, singlePt, activation, 0.5, dropSecondLayerRng);
+  assert.ok(allDropped.gW3.every((v) => v === 0));
+  assert.ok(allDropped.gW2.flat().every((v) => v === 0));
+  assert.ok(allDropped.gW1.flat().every((v) => v === 0));
+  const expectedProb = 1 / (1 + Math.exp(-baseWeights.b3));
+  assert.ok(Math.abs(allDropped.gB3 - (expectedProb - 1)) < 1e-12);
 });

@@ -33,6 +33,11 @@ function ManageListing({ item }: {item: PlazaItem}) {
       <button type="button" disabled={busy} onClick={() => {
         if (window.confirm('从广场下架这件作品？原分享链接仍可访问。')) void updateListing(() => plazaApi.unlist(item.id));
       }}>下架</button>
+      <button type="button" disabled={busy} onClick={() => {
+        if (window.confirm('撤销后原分享链接与广场展示都将立即失效，原作不受影响。确定彻底撤销吗？')) {
+          void updateListing(() => plazaApi.revokeShare(item.id));
+        }
+      }}>撤销链接</button>
     </div>
     {edit && <form className={styles.edit} onSubmit={event => {
       event.preventDefault();
@@ -82,19 +87,27 @@ export function PlazaCards({ items, offerFork = false, manage = false }: {
           {SUBJECTS[item.subject]}
         </span>
         <span className={styles.playOverlay} aria-hidden="true">
-          <span className={styles.playCapsule}>▶ 试玩交互</span>
+          <span className={styles.playCapsule}>{item.kind === 'deck' ? '▶ 打开互动课件' : '▶ 试玩交互'}</span>
         </span>
       </Link>
       <div className={styles.body}>
         <h3><Link to={url}>{item.title}</Link></h3>
-        <p className={styles.summary}>{item.summary || '打开画布，拖动参数，观察实时联动变化。'}</p>
+        <p className={styles.summary}>
+          {item.summary || (item.kind === 'deck'
+            ? '打开互动演示课件，逐页演播或复刻到通文册继续编辑。'
+            : '打开画布，拖动参数，观察实时联动变化。')}
+        </p>
         <div className={styles.cardFoot}>
           <PlazaAuthor author={item.author} />
           <span className={styles.reactions} aria-label={item.forks + ' 次复刻，' + item.likes + ' 个赞'}>
             {item.is_featured && <span className={styles.officialMark}>官方精选 · </span>}↻ {item.forks} · ♥ {item.likes}
           </span>
         </div>
-        {offerFork && item.allow_fork && <div className={styles.actions}><ForkButton item={item} label="⚡ 复刻到定象坊" /></div>}
+        {offerFork && item.allow_fork && (
+          <div className={styles.actions}>
+            <ForkButton item={item} label={item.kind === 'deck' ? '⚡ 复刻到通文册' : '⚡ 复刻到定象坊'} />
+          </div>
+        )}
         {manage && item.can_manage && <ManageListing item={item} />}
       </div>
     </article>;

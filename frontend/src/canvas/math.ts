@@ -30,11 +30,12 @@ export function rankOf(m: M2): number {
   return (m.a !== 0 || m.b !== 0 || m.c !== 0 || m.d !== 0) ? 1 : 0;
 }
 
-/** 把数值格式化成仪表读数：去尾零、保留 d 位精度 */
+/** 把数值格式化成仪表读数：仅去除小数部分尾零、保留 d 位精度 */
 export function fmt(v: number, digits = 2): string {
   if (!Number.isFinite(v)) return '—';
-  const s = v.toFixed(digits);
-  const trimmed = s.replace(/\.?0+$/, '');
+  const d = Math.max(0, Math.min(20, Math.trunc(digits)));
+  const s = v.toFixed(d);
+  const trimmed = d > 0 && s.includes('.') ? s.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') : s;
   return trimmed === '' || trimmed === '-0' ? '0' : trimmed;
 }
 

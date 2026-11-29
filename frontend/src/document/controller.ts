@@ -1,7 +1,34 @@
-import type {SceneDocument,SceneNode,ScenePage,SceneRelation,NodePatch,NodeChange,PageMetadata,WorkshopPluginConfig} from './types';
-import {copyPage,diffDocuments,patchNodes,patchPageMetadata,patchPageRelations,rebaseDocument,removePage,same} from './model';
-import {layoutNodes,type SlideLayout} from './layouts';
-export {diffDocuments,patchPageRelations,rebaseDocument} from './model';
+import type {DeckTheme,SceneDocument,SceneNode,ScenePage,SceneRelation,NodePatch,NodeChange,PageMetadata,WorkshopPluginConfig} from './types.ts';
+import {copyPage,diffDocuments,isDarkHex,patchNodes,patchPageMetadata,patchPageRelations,rebaseDocument,removePage,same} from './model.ts';
+import {layoutNodes,type SlideLayout} from './layouts.ts';
+export {diffDocuments,patchPageRelations,rebaseDocument} from './model.ts';
+
+export interface AddPageOptions {
+  /** 新建页使用的配色主题（仅作用于本页，不改写整册其他页面）。 */
+  theme?: DeckTheme;
+  /** 新建页的自定义纯色背景（优先级高于 theme.palette.background）。 */
+  backgroundColor?: string;
+}
+
+/** 为自定义背景色构建高对比度配色，避免深底深字或浅底浅字。 */
+export function resolvePageTheme(baseTheme: DeckTheme | undefined, backgroundColor?: string): DeckTheme | undefined {
+  if (!backgroundColor) return baseTheme;
+  const dark = isDarkHex(backgroundColor);
+  const fonts = baseTheme?.fonts ?? { heading: 'Arial', body: 'Arial' };
+  const aspect_ratio = baseTheme?.aspect_ratio ?? '16:9';
+  if (baseTheme && isDarkHex(baseTheme.palette.background) === dark) {
+    return { ...baseTheme, palette: { ...baseTheme.palette, background: backgroundColor } };
+  }
+  return {
+    id: 'custom-page',
+    name: '自定义颜色',
+    aspect_ratio,
+    palette: dark
+      ? { background: backgroundColor, surface: '#222c44', primary: '#F4F7FF', secondary: '#9BB4E8', accent: '#FFC267', text: '#E8EEFA', muted: '#AAB7D1', border: '#3E4C6B' }
+      : { background: backgroundColor, surface: '#FFFFFF', primary: '#233A63', secondary: '#526EA1', accent: '#A44929', text: '#263044', muted: '#69717D', border: '#D8DDE6' },
+    fonts,
+  };
+}
 interface Options {
   save:(revision:number,operationId:string,changes:NodeChange[])=>Promise<{revision:number}>;
   persist?:(base:SceneDocument,document:SceneDocument)=>void|Promise<void>;
@@ -14,7 +41,9 @@ export class DocumentController {
   private persistTimer:ReturnType<typeof setTimeout>|undefined;private persistPending=false;
   private listeners=new Set<()=>void>();private flight:Promise<boolean>|null=null;private error='';private conflict=false;private disposed=false;
   private state:Snapshot;private operation=0;private paused=false;private nextPageNo:number;
-  constructor(document:SceneDocument,private options:Options) {
+  private options:Options;
+  constructor(document:SceneDocument,options:Options) {
+    this.options=options;
     this.base=document;this.current=document;this.state={document,dirty:false,saving:false,canUndo:false,canRedo:false,error:'',conflict:false};
     this.nextPageNo=Math.max(0,...[...document.pages,...(document.archived_pages??[])].map(p=>p.page_no))+1;
   }
@@ -71,17 +100,19 @@ export class DocumentController {
     this.nextPageNo=Math.max(this.nextPageNo,Math.max(0,...pages.map(p=>p.page_no))+1);
     return this.nextPageNo++;
   }
-  addPage(afterPageNo:number,layout:SlideLayout='blank'){
+  addPage(afterPageNo:number,layout:SlideLayout='blank',options?:AddPageOptions){
     const pageNo=this.allocatePageNo();
     const size=this.current.pages.find(p=>p.page_no===afterPageNo)??this.current.pages[0];
+    const resolvedTheme=resolvePageTheme(options?.theme??this.current.theme,options?.backgroundColor);
+    const backgroundColor=options?.backgroundColor??resolvedTheme?.palette.background;
     const page:ScenePage={page_no:pageNo,id:`p_${pageNo}`,width:size?.width??720,height:size?.height??405,
       source_page_no:null,modified:true,nodes:[],preparation:{status:'ready'},layout_id:layout,
       hide_master:layout==='cover'||layout==='section'};
-    if(this.current.theme){
-      page.background_color=this.current.theme.palette.background;
+    if(backgroundColor){
+      page.background_color=backgroundColor;
       page.background_modified=true;
     }
-    page.nodes=layoutNodes(page,layout,this.current.theme);
+    page.nodes=layoutNodes(page,layout,resolvedTheme);
     return this.insertPage(afterPageNo,page);
   }
   duplicatePage(pageNo:number){

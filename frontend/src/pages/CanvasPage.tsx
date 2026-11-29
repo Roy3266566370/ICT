@@ -10,7 +10,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { CanvasBoard, type RuleFuseRequest, type RuleWireRequest } from '@/canvas/CanvasBoard.tsx';
-import { PALETTE_GROUPS, NODE_DEFS } from '@/canvas/nodes.tsx';
+import { PALETTE_GROUPS, NODE_DEFS, nodePorts } from '@/canvas/nodes.tsx';
 import { buildTemplateDoc } from '@/canvas/templateCatalog.ts';
 import { isCalculusSandboxKind } from '@/canvas/calculusSandboxes.ts';
 import { isDeepPanoramaTemplateKind } from '@/canvas/deepPanoramaTemplates.ts';
@@ -31,18 +31,22 @@ import {
 } from '@/canvas/customBlocks.ts';
 const MathLiveFloatingKeypad = lazy(() => import('@/canvas/MathLiveFloatingKeypad'));
 import { BlockCreatorModal } from '@/canvas/BlockCreatorModal.tsx';
+import { applyComposePlan, buildStarterExperimentForRule } from '@/canvas/aiCompose.ts';
 import { AiComposeModal } from '@/canvas/AiComposeModal.tsx';
 import { nextId, clamp } from '@/canvas/math.ts';
 import type { CanvasDoc, CanvasTool, InkStroke, NodeType } from '@/canvas/types.ts';
 import { blueprintsApi, worksApi } from '@/api/works';
+import { useScopedQueryKeys } from '@/api/queryKeys';
 import { extractInkFormula, type InkNodeType } from '@/api/labs';
 import { useQueryClient } from '@tanstack/react-query';
 import { PublishDialog } from '@/components/plaza/PublishDialog';
 import type { ListingOptions } from '@/api/plazaTypes';
 import { errorMessage } from '@/api/client';
 import { createCanvasNode } from '@/canvas/createCanvasNode.ts';
+import { sanitizeCanvasDoc } from '@/canvas/sanitizeDoc.ts';
 import { compileExpression } from '@/labs/expr';
 import { fitFreehandCurve, curveFamilyLabel, type CurveFitResult } from '@/labs/curveFit';
+import { useAccountScope, useAccountSessionStore, useAccountStatus } from '@/state/accountSession';
 import { resolveCanvasReturnOrigin } from '@/utils/returnOrigin';
 import styles from './CanvasPage.module.css';
 
@@ -105,10 +109,50 @@ function FitOverlay({ fit }: { fit: CurveFitResult }): JSX.Element {
   </svg>;
 }
 
-const STORAGE_KEY = 'wanxiang.canvas.v1';
+const LEGACY_STORAGE_KEY = 'wanxiang.canvas.v1';
 const DOCK_KEY = 'wanxiang.canvas.dockHidden.v1';
 const HISTORY_MAX = 60;
 const HISTORY_COALESCE_MS = 400;
+
+function canvasStorageKey(scope: string): string {
+  return `${LEGACY_STORAGE_KEY}:${scope || 'guest'}`;
+}
+
+function saveLocalCanvasDoc(scope: string, doc: CanvasDoc): boolean {
+  try {
+    localStorage.setItem(canvasStorageKey(scope), JSON.stringify(doc));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function workDraftKey(scope: string, workId: string): string {
+  return `${canvasStorageKey(scope)}:work:${workId}`;
+}
+
+function loadWorkDraft(key: string): { revision: number; doc: CanvasDoc } | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const draft = JSON.parse(raw);
+    return Number.isInteger(draft.revision) && draft.doc
+      ? { revision: draft.revision, doc: sanitizeCanvasDoc(draft.doc) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeWorkDraft(key: string, revision: number, doc: CanvasDoc): string | undefined {
+  try {
+    const value = JSON.stringify({ revision, doc });
+    localStorage.setItem(key, value);
+    return value;
+  } catch {
+    return undefined;
+  }
+}
 
 /** 种子画布：上行 = 手动链（矩阵源→四视图+预测闸门+记录仪），中行 = 自动链（时间源→旋转器→向量场），下行 = 力学实验台。 */
 function seedDoc(): CanvasDoc {
@@ -153,47 +197,49 @@ function seedDoc(): CanvasDoc {
   };
 }
 
-/** 递归过滤未知节点类型 + 悬空线（含 composite 子图内部，保留 Composite 2.0 扩展字段） */
-function sanitizeNodes(nodes: CanvasDoc['nodes'], wires: CanvasDoc['wires']): CanvasDoc['nodes'] {
-  return nodes.filter((n) => NODE_DEFS[n.type] !== undefined).map((n) => {
-    if (!n.sub) return n;
-    const inner = sanitizeNodes(n.sub.nodes, n.sub.wires);
-    const innerIds = new Set(inner.map((x) => x.id));
-    const exposedParams = n.sub.exposedParams?.filter((ep) => innerIds.has(ep.nodeId));
-    const previewNodeId = n.sub.previewNodeId && innerIds.has(n.sub.previewNodeId) ? n.sub.previewNodeId : undefined;
-    return {
-      ...n,
-      sub: {
-        nodes: inner,
-        wires: n.sub.wires.filter((w) => innerIds.has(w.from) && innerIds.has(w.to)),
-        ports: n.sub.ports.filter((p) => innerIds.has(p.id)),
-        ...(exposedParams?.length ? { exposedParams } : {}),
-        ...(previewNodeId ? { previewNodeId } : {}),
-        ...(n.sub.summary ? { summary: n.sub.summary } : {}),
-      },
-    };
-  });
-}
-
-function loadDoc(): CanvasDoc | null {
+function loadDoc(scope: string): CanvasDoc | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const key = canvasStorageKey(scope);
+    let raw = localStorage.getItem(key);
+    if (!raw && (scope === 'guest' || !scope)) {
+      const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacy) {
+        raw = legacy;
+        try {
+          localStorage.setItem(key, legacy);
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+        } catch {
+          /* 忽略存储迁移异常 */
+        }
+      }
+    }
     if (!raw) return null;
     const doc = JSON.parse(raw) as CanvasDoc;
     if (doc.version !== 1 || !Array.isArray(doc.nodes) || !Array.isArray(doc.wires)) return null;
-    // 未知类型/端口结构的防御性过滤
-    doc.nodes = sanitizeNodes(doc.nodes, doc.wires);
-    const ids = new Set(doc.nodes.map((n) => n.id));
-    doc.wires = doc.wires.filter((w) => ids.has(w.from) && ids.has(w.to));
-    return doc;
+    return sanitizeCanvasDoc(doc);
   } catch {
     return null;
   }
 }
 
+interface CanvasNavigationState {
+  blank?: boolean;
+  openBlockCreator?: boolean;
+}
+
 export function CanvasPage(): JSX.Element {
+  const scope = useAccountScope();
+  const status = useAccountStatus();
+  if (status === 'restoring') return <p role="status">正在恢复工作空间…</p>;
+  return <ScopedCanvas key={scope} scope={scope} />;
+}
+
+function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
+  const keys = useScopedQueryKeys();
+  // Old page cleanup must always flush to the scope that owned its document.
+  const scopeRef = useRef(scope);
   const [params, setParams] = useSearchParams();
-  const { state: navigationState } = useLocation();
+  const navigationState = useLocation().state as CanvasNavigationState | null;
   const navigate = useNavigate();
   const returnOriginRef = useRef(resolveCanvasReturnOrigin(navigationState));
   const resolvedOrigin = resolveCanvasReturnOrigin(navigationState);
@@ -214,7 +260,7 @@ export function CanvasPage(): JSX.Element {
     if (templateParam) {
       try { return buildTemplateDoc(templateParam); } catch { /* fallback below */ }
     }
-    return loadDoc() ?? seedDoc();
+    return loadDoc(scope) ?? seedDoc();
   });
   const [paletteQuery, setPaletteQuery] = useState('');
   const [paletteCategory, setPaletteCategory] = useState('常用');
@@ -223,12 +269,13 @@ export function CanvasPage(): JSX.Element {
   const [lastPaletteItem, setLastPaletteItem] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [keypadOpen, setKeypadOpen] = useState(false);
-  const [customBlocks, setCustomBlocks] = useState<CustomBlockRecord[]>(() => listCustomBlocks());
-  const refreshCustomBlocks = useCallback(async () => {
-    const local = listCustomBlocks();
+  const [customBlocks, setCustomBlocks] = useState<CustomBlockRecord[]>(() => listCustomBlocks(scope));
+  const queryClient = useQueryClient();
+  const refreshCustomBlocks = useCallback(async (targetScope: string = scopeRef.current) => {
+    const local = listCustomBlocks(targetScope);
     setCustomBlocks(local);
     try {
-      const res = await blueprintsApi.list(200);
+      const res = await blueprintsApi.list(200, targetScope);
       const cloud = res.items
         .map(cloudBlueprintToRecord)
         .filter((item): item is CustomBlockRecord => item !== null);
@@ -238,14 +285,16 @@ export function CanvasPage(): JSX.Element {
     }
   }, []);
   const syncBlockToCloud = useCallback((record: CustomBlockRecord) => {
-    void blueprintsApi.save(recordToCloudBlueprintInput(record))
+    const targetScope = scopeRef.current;
+    void blueprintsApi.save(recordToCloudBlueprintInput(record), targetScope)
       .then(() => {
         // 云端保存成功后移除临时本地副本，避免列表同时出现本地与云端两条重复记录
-        removeCustomBlock(record.id);
-        return refreshCustomBlocks();
+        removeCustomBlock(record.id, targetScope);
+        void queryClient.invalidateQueries({ queryKey: keys.blueprints() });
+        return refreshCustomBlocks(targetScope);
       })
       .catch(() => { /* 本地已保存，云端失败静默兜底 */ });
-  }, [refreshCustomBlocks]);
+  }, [keys, queryClient, refreshCustomBlocks]);
   useEffect(() => { if (paletteOpen) void refreshCustomBlocks(); }, [paletteOpen, refreshCustomBlocks]);
   const [dockHidden, setDockHidden] = useState(() => {
     try { return localStorage.getItem(DOCK_KEY) === '1'; } catch { return false; }
@@ -290,15 +339,20 @@ export function CanvasPage(): JSX.Element {
   const [inkColor, setInkColor] = useState('#2F3A49');
   const [savedFlash, setSavedFlash] = useState(false);
   const [workId, setWorkId] = useState<string | null>(null);
+  const workIdRef = useRef<string | null>(null);
+  workIdRef.current = workId;
+  const customBlockParamRef = useRef<string | null>(customBlockParam);
+  customBlockParamRef.current = customBlockParam;
   const [cloudState, setCloudState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const queryClient = useQueryClient();
   const [publishOpen, setPublishOpen] = useState(false);
-  const [share, setShare] = useState<{ url: string; embedUrl?: string } | null>(null);
+  const [share, setShare] = useState<{ shareId: string; url: string; embedUrl?: string } | null>(null);
+  const [revokingShare, setRevokingShare] = useState(false);
   const [embedCopied, setEmbedCopied] = useState(false);
   const [inkReview, setInkReview] = useState<InkReviewState | null>(null);
   const [inkExpression, setInkExpression] = useState('');
   const [inkError, setInkError] = useState<string | null>(null);
-  const [blockCreatorOpen, setBlockCreatorOpen] = useState(false);
+  const [blockCreatorOpen, setBlockCreatorOpen] = useState(() => navigationState?.openBlockCreator === true);
+  const [fitRequest, setFitRequest] = useState(0);
   const [aiComposeOpen, setAiComposeOpen] = useState(false);
   const [pendingAiWire, setPendingAiWire] = useState<RuleWireRequest | null>(null);
   const [pendingAiFuse, setPendingAiFuse] = useState<RuleFuseRequest | null>(null);
@@ -311,12 +365,22 @@ export function CanvasPage(): JSX.Element {
   const spawn = useRef(0);
   const saveTimer = useRef<number | null>(null);
   const cloudTimer = useRef<number | null>(null);
-  const remote = useRef<{ id: string; revision: number; doc: CanvasDoc; pending: Promise<void> }>();
+  const dirtyLocalRef = useRef(false);
+  const userEditedRef = useRef(false);
+  const remote = useRef<{
+    id: string;
+    revision: number;
+    doc: CanvasDoc;
+    pending?: Promise<void>;
+    queuedDoc?: CanvasDoc;
+    conflictBase?: number;
+  }>();
   const hist = useRef<{ past: CanvasDoc[]; future: CanvasDoc[]; lastPush: number }>({ past: [], future: [], lastPush: 0 });
 
   const docRef = useRef(doc);
-  const writeDoc = useCallback((next: CanvasDoc) => {
+  const writeDoc = useCallback((next: CanvasDoc, markDirty = true) => {
     docRef.current = next;
+    if (markDirty) dirtyLocalRef.current = true;
     setDocRaw(next);
   }, []);
 
@@ -325,6 +389,7 @@ export function CanvasPage(): JSX.Element {
     const previous = docRef.current;
     const next = typeof update === 'function' ? update(previous) : update;
     if (next === previous) return;
+    userEditedRef.current = true;
     const h = hist.current;
     const now = performance.now();
     if (!h.past.length || h.future.length || now - h.lastPush > HISTORY_COALESCE_MS) {
@@ -389,34 +454,60 @@ export function CanvasPage(): JSX.Element {
     }
     if (workIdParam || handledCustomBlock.current === customBlockParam) return;
     handledCustomBlock.current = customBlockParam;
-    const block = listCustomBlocks().find(item => item.id === customBlockParam);
-    const next: CanvasDoc = {
-      version: 1, title: block?.title ?? '空白画布', zoom: 1, wires: [], strokes: [],
-      nodes: block ? [instantiateCustomBlock(block, 240, 160)] : [],
+    let cancelled = false;
+    const applyResolvedBlock = (block: CustomBlockRecord | null) => {
+      if (cancelled) return;
+      const next: CanvasDoc = {
+        version: 1,
+        title: block?.title ?? '空白画布',
+        zoom: 1,
+        wires: [],
+        strokes: [],
+        nodes: block ? [instantiateCustomBlock(block, 240, 160)] : [],
+      };
+      const present = docRef.current;
+      const previous = present.nodes.length || present.strokes.length ? present : loadDoc(scopeRef.current);
+      const history = previous && (previous.nodes.length || previous.strokes.length) ? [previous] : [];
+      setWorkId(null);
+      remote.current = undefined;
+      hist.current = { past: history, future: [], lastPush: -Infinity };
+      setHistInfo({ undo: history.length, redo: 0 });
+      setCloudState('idle');
+      setMode('compose');
+      setCustomBlockNotice(block ? '' : '未找到这块积木，已打开空白画布。');
+      blankBlockFallback.current = block ? null : next;
+      writeDoc(next, Boolean(block));
+      if (block) {
+        saveLocalCanvasDoc(scopeRef.current, next);
+        dirtyLocalRef.current = false;
+      }
+      setParams((prev) => {
+        const clean = new URLSearchParams(prev);
+        clean.delete('customBlock');
+        clean.delete('template');
+        return clean;
+      }, { replace: true, state: null });
     };
-    const present = docRef.current;
-    const previous = present.nodes.length || present.strokes.length ? present : loadDoc();
-    const history = previous && (previous.nodes.length || previous.strokes.length) ? [previous] : [];
-    setWorkId(null);
-    remote.current = undefined;
-    hist.current = { past: history, future: [], lastPush: -Infinity };
-    setHistInfo({ undo: history.length, redo: 0 });
-    setCloudState('idle');
-    setMode('compose');
-    setCustomBlockNotice(block ? '' : '未找到这块积木，已打开空白画布。');
-    blankBlockFallback.current = block ? null : next;
-    writeDoc(next);
-    if (block) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch { /* The new canvas remains usable when browser storage is unavailable. */ }
+
+    const localMatch = listCustomBlocks(scopeRef.current).find((item) => item.id === customBlockParam) ?? null;
+    if (localMatch) {
+      applyResolvedBlock(localMatch);
+    } else {
+      void blueprintsApi.list(200, scopeRef.current)
+        .then((res) => {
+          if (cancelled) return;
+          const cloud = res.items
+            .map(cloudBlueprintToRecord)
+            .filter((item): item is CustomBlockRecord => item !== null);
+          setCustomBlocks(mergeBlueprintLibraries(cloud, listCustomBlocks(scopeRef.current)));
+          const found = cloud.find((item) => item.id === customBlockParam) ?? null;
+          applyResolvedBlock(found);
+        })
+        .catch(() => {
+          applyResolvedBlock(null);
+        });
     }
-    setParams(previous => {
-      const clean = new URLSearchParams(previous);
-      clean.delete('customBlock');
-      clean.delete('template');
-      return clean;
-    }, { replace: true, state: null });
+    return () => { cancelled = true; };
   }, [customBlockParam, workIdParam, writeDoc, setParams]);
 
   /* 指定模板（?template=<kind>）：客户端直接构造，不向「我的作品」自动建档 */
@@ -435,68 +526,143 @@ export function CanvasPage(): JSX.Element {
     }
   }, [templateParam, workIdParam, customBlockParam, writeDoc]);
 
-  /* 指定作品（?work=wk_id / fork 后跳转）：从后端装载 */
+  /* 指定作品（?work=wk_id / fork 后跳转）：从后端装载（若当前内存已对齐同一 workId 则跳过，保留撤销栈） */
   useEffect(() => {
     if (!workIdParam) return;
+    if (remote.current?.id === workIdParam) return;
     let dead = false;
-    worksApi.get(workIdParam).then((res) => {
+    worksApi.get(workIdParam, scope).then((res) => {
       if (dead) return;
-      const d = res.document;
-      d.nodes = sanitizeNodes(d.nodes, d.wires);
+      const serverDoc = sanitizeCanvasDoc(res.document);
+      const draft = loadWorkDraft(workDraftKey(scope, res.work_id));
+      const conflict = draft && draft.revision !== res.revision ? draft.revision : undefined;
+      const d = draft?.doc ?? serverDoc;
       setWorkId(res.work_id);
-      remote.current = { id: res.work_id, revision: res.revision, doc: d, pending: Promise.resolve() };
+      remote.current = { id: res.work_id, revision: res.revision, doc: serverDoc, conflictBase: conflict };
       hist.current = { past: [], future: [], lastPush: 0 };
       setMode(d.panel && !d.nodes.some((node) => node.type === 'deepStage') ? 'instrument' : 'compose');
       setHistInfo({ undo: 0, redo: 0 });
-      setCloudState('saved');
-      writeDoc(d);
+      setCloudState(conflict !== undefined ? 'error' : draft ? 'idle' : 'saved');
+      setSavedFlash(!draft);
+      writeDoc(d, Boolean(draft));
     }).catch(() => {
       if (!dead) window.alert('定象坊作品加载失败（可能已删除或不属于你），已保留本地画布。');
     });
     return () => { dead = true; };
-  }, [workIdParam, writeDoc]);
+  }, [workIdParam, scope, writeDoc]);
 
   /* 防抖持久化：localStorage 永远兜底 */
   useEffect(() => {
-    setSavedFlash(false);
     if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    if (doc === blankBlockFallback.current || (customBlockParam !== null && !workIdParam)) return;
+    if (doc === blankBlockFallback.current || (customBlockParam !== null && !workIdParam)) {
+      dirtyLocalRef.current = false;
+      return;
+    }
+    if (!dirtyLocalRef.current && !userEditedRef.current) return;
+    setSavedFlash(false);
+    dirtyLocalRef.current = true;
+    const targetScope = scopeRef.current;
     saveTimer.current = window.setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(doc));
+      saveTimer.current = null;
+      if (saveLocalCanvasDoc(targetScope, doc)) {
+        dirtyLocalRef.current = false;
         setSavedFlash(true);
-      } catch {
-        /* 存储满/隐私模式下静默失败 */
       }
     }, 450);
     return () => { if (saveTimer.current !== null) window.clearTimeout(saveTimer.current); };
   }, [doc, customBlockParam, workIdParam]);
 
-  const saveExisting = useCallback((id: string, snapshot: CanvasDoc): Promise<void> => {
+  const saveExisting = useCallback((id: string, snapshot: CanvasDoc, keepalive = false): Promise<void> => {
     const record = remote.current;
     if (!record || record.id !== id) return Promise.reject(new Error('作品尚未载入'));
-    const save = record.pending.catch(() => {}).then(async () => {
-      if (record.doc === snapshot) return;
-      const saved = await worksApi.save(id, record.revision, snapshot, snapshot.title);
-      record.revision = saved.revision;
-      record.doc = snapshot;
-    });
+    if (record.queuedDoc === snapshot && record.pending) return record.pending;
+    if (!record.pending && record.doc === snapshot) return Promise.resolve();
+    const targetScope = scopeRef.current;
+    const key = workDraftKey(targetScope, id);
+    storeWorkDraft(key, record.conflictBase ?? record.revision, snapshot);
+    if (record.conflictBase !== undefined || useAccountSessionStore.getState().scope !== targetScope) {
+      return Promise.resolve();
+    }
+
+    record.queuedDoc = snapshot;
+    const send = async () => {
+      const storedDraft = record.queuedDoc === snapshot ? storeWorkDraft(key, record.revision, snapshot) : undefined;
+      if (record.doc !== snapshot) {
+        const saved = await worksApi.save(id, record.revision, snapshot, snapshot.title, keepalive, targetScope);
+        record.revision = saved.revision;
+        record.doc = snapshot;
+      }
+      try {
+        if (storedDraft && localStorage.getItem(key) === storedDraft) localStorage.removeItem(key);
+      } catch { /* The server has confirmed the save. */ }
+    };
+    const save = record.pending ? record.pending.catch(() => {}).then(send) : send();
     record.pending = save;
+    setCloudState('saving');
+    const finish = (state: 'saved' | 'error') => {
+      if (record.pending !== save) return;
+      record.pending = undefined;
+      record.queuedDoc = undefined;
+      if (remote.current === record) setCloudState(state);
+    };
+    void save.then(() => finish('saved'), () => finish('error'));
     return save;
+  }, []);
+
+  const confirmWorkRecovery = useCallback(() => {
+    const record = remote.current;
+    if (record?.conflictBase === undefined) return true;
+    if (!window.confirm('云端作品已有更新。要用当前恢复的本地草稿覆盖云端版本吗？')) return false;
+    record.conflictBase = undefined;
+    return true;
   }, []);
 
   /* 云端同步：作品已建档后，改动静默回写（乐观锁；冲突只提示不覆盖） */
   useEffect(() => {
-    if (!workId || remote.current?.doc === doc) return;
-    if (cloudTimer.current !== null) window.clearTimeout(cloudTimer.current);
+    const record = remote.current;
+    if (!workId || record?.id !== workId || (!record.pending && record.doc === doc)) return;
     cloudTimer.current = window.setTimeout(() => {
-      setCloudState('saving');
-      saveExisting(workId, doc)
-        .then(() => setCloudState('saved'))
-        .catch(() => setCloudState('error'));
+      cloudTimer.current = null;
+      void saveExisting(workId, doc).catch(() => {});
     }, 800);
     return () => { if (cloudTimer.current !== null) window.clearTimeout(cloudTimer.current); };
   }, [doc, saveExisting, workId]);
+
+  /* 卸载与页面隐藏时补做防抖持久化 flush（独立于 [doc] 依赖，不破坏正常防抖） */
+  useEffect(() => {
+    const flush = (pageLeaving: boolean) => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      if (cloudTimer.current !== null) {
+        window.clearTimeout(cloudTimer.current);
+        cloudTimer.current = null;
+      }
+      const latest = docRef.current;
+      if (dirtyLocalRef.current) {
+        if (latest !== blankBlockFallback.current && !(customBlockParamRef.current !== null && !workIdRef.current)) {
+          if (saveLocalCanvasDoc(scopeRef.current, latest)) {
+            dirtyLocalRef.current = false;
+            setSavedFlash(true);
+          }
+        }
+      }
+      const wid = workIdRef.current;
+      if (wid && remote.current?.id === wid) void saveExisting(wid, latest, pageLeaving).catch(() => {});
+    };
+    const onPageHide = () => flush(true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush(true);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flush(false);
+    };
+  }, [saveExisting]);
 
   const addNode = useCallback((type: NodeType, x?: number, y?: number) => {
     spawn.current += 1;
@@ -532,6 +698,42 @@ export function CanvasPage(): JSX.Element {
     setDoc((d) => ({ ...d, strokes: [] }));
   }, [setDoc]);
 
+  const saveRuleBlueprint = useCallback((payload: AiRuleBlockPayload, params?: Record<string, number>, text?: string) => {
+    try {
+      const targetScope = scopeRef.current;
+      const saved = saveCustomAiRuleBlock(payload.title, payload, params, text, targetScope);
+      setCustomBlocks((prev) => mergeBlueprintLibraries(prev.filter((b) => b.source === 'cloud'), listCustomBlocks(targetScope)));
+      syncBlockToCloud(saved);
+    } catch {
+      setCustomBlockNotice('画布已更新，但写入我的积木库失败。');
+    }
+  }, [syncBlockToCloud]);
+
+  const applyExperiment = useCallback((next: CanvasDoc, message: string, savedRules: AiRuleBlockPayload[] = []) => {
+    hist.current.lastPush = -Infinity;
+    setDoc(next);
+    hist.current.lastPush = -Infinity;
+    setMode('compose');
+    setFitRequest((count) => count + 1);
+    setCustomBlockNotice(message);
+    for (const payload of savedRules) saveRuleBlueprint(payload);
+  }, [setDoc, saveRuleBlueprint]);
+
+  const fitExperimentZoom = useCallback((zoom: number) => {
+    const current = docRef.current;
+    if (current.zoom !== zoom) writeDoc({ ...current, zoom });
+  }, [writeDoc]);
+
+  const insertCreatedBlockAndCompose = useCallback((
+    payload: AiRuleBlockPayload, params: Record<string, number>, text: string, saveToLibrary: boolean,
+  ) => {
+    const next = applyComposePlan(docRef.current, buildStarterExperimentForRule(payload, params, text),
+      NODE_DEFS, nodePorts, createCanvasNode, { forgedPayloads: new Map([['rule', payload]]) });
+    applyExperiment(next.doc, `已插入「${payload.title}」并配好 ${next.addedNodeIds.length - 1} 块关联积木与 ${next.addedWireCount} 条连线（支持 Ctrl+Z 撤销）`);
+    if (saveToLibrary) saveRuleBlueprint(payload, params, text);
+    setBlockCreatorOpen(false);
+  }, [applyExperiment, saveRuleBlueprint]);
+
   const insertCreatedBlock = useCallback((
     payload: AiRuleBlockPayload,
     params: Record<string, number>,
@@ -540,15 +742,7 @@ export function CanvasPage(): JSX.Element {
     wire?: RuleWireRequest,
     fuse?: { request: RuleFuseRequest; keepOriginals: boolean },
   ) => {
-    if (saveToLibrary) {
-      try {
-        const saved = saveCustomAiRuleBlock(payload.title, payload, params, text);
-        setCustomBlocks((prev) => mergeBlueprintLibraries(prev.filter((b) => b.source === 'cloud'), listCustomBlocks()));
-        syncBlockToCloud(saved);
-      } catch {
-        /* 存储失败不阻断放入画布 */
-      }
-    }
+    if (saveToLibrary) saveRuleBlueprint(payload, params, text);
     const offset = (spawn.current % 6) * 28;
     spawn.current += 1;
     const node = {
@@ -567,7 +761,7 @@ export function CanvasPage(): JSX.Element {
     setBlockCreatorOpen(false);
     setPendingAiWire(null);
     setPendingAiFuse(null);
-  }, [setDoc, syncBlockToCloud]);
+  }, [setDoc, saveRuleBlueprint]);
 
   const exportBlueprintsJson = useCallback((blocks: readonly CustomBlockRecord[], filename?: string) => {
     if (!blocks.length) {
@@ -588,33 +782,36 @@ export function CanvasPage(): JSX.Element {
     try {
       const text = await file.text();
       const imported = parseBlueprintPackage(text);
-      importCustomBlocksLocal(imported);
+      importCustomBlocksLocal(imported, scopeRef.current);
       for (const item of imported) {
         try {
-          await blueprintsApi.save(recordToCloudBlueprintInput(item));
+          await blueprintsApi.save(recordToCloudBlueprintInput(item), scopeRef.current);
+          removeCustomBlock(item.id, scopeRef.current);
         } catch {
           /* 云端离线时本地导入已成功 */
         }
       }
-      await refreshCustomBlocks();
+      void queryClient.invalidateQueries({ queryKey: keys.blueprints() });
+      await refreshCustomBlocks(scopeRef.current);
       setCustomBlockNotice(`已导入 ${imported.length} 个蓝图积木到「我的积木库」。`);
       window.setTimeout(() => setCustomBlockNotice(''), 3200);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : '导入蓝图失败');
     }
-  }, [refreshCustomBlocks]);
+  }, [keys, queryClient, refreshCustomBlocks]);
 
   const deleteCustomBlock = useCallback(async (block: CustomBlockRecord) => {
-    removeCustomBlock(block.id);
+    removeCustomBlock(block.id, scopeRef.current);
     if (block.source === 'cloud') {
       try {
-        await blueprintsApi.remove(block.id);
+        await blueprintsApi.remove(block.id, scopeRef.current);
       } catch {
         /* 忽略云端删除异常 */
       }
     }
-    await refreshCustomBlocks();
-  }, [refreshCustomBlocks]);
+    void queryClient.invalidateQueries({ queryKey: keys.blueprints() });
+    await refreshCustomBlocks(scopeRef.current);
+  }, [keys, queryClient, refreshCustomBlocks]);
 
   const newCanvas = useCallback(() => {
     if (!window.confirm('新建空白画布？这会替换当前本地草稿。')) return;
@@ -641,52 +838,86 @@ export function CanvasPage(): JSX.Element {
     URL.revokeObjectURL(url);
   }, [doc]);
 
-  /* 保存到定象坊：未建档 → create；已建档 → 立即 PATCH 一次 */
+  /* 保存到定象坊：未建档 → create（同步将 URL 切至 ?work=<id> 且保留撤销栈）；已建档 → 立即 PATCH 一次 */
   const saveToWorkshop = useCallback(async () => {
+    if (!confirmWorkRecovery()) return;
+    const targetScope = scopeRef.current;
     try {
       setCloudState('saving');
       if (!workId) {
-        const res = await worksApi.create(doc);
-        remote.current = { id: res.work_id, revision: res.revision, doc, pending: Promise.resolve() };
+        const res = await worksApi.create(doc, undefined, targetScope);
+        if (useAccountSessionStore.getState().scope !== targetScope) return;
+        remote.current = { id: res.work_id, revision: res.revision, doc };
+        workIdRef.current = res.work_id;
         setWorkId(res.work_id);
+        navigate(`/canvas?work=${encodeURIComponent(res.work_id)}`, { replace: true, state: returnOriginRef.current });
       } else {
         if (cloudTimer.current !== null) window.clearTimeout(cloudTimer.current);
         await saveExisting(workId, doc);
       }
+      if (useAccountSessionStore.getState().scope !== targetScope) return;
+      void queryClient.invalidateQueries({ queryKey: keys.works() });
       setCloudState('saved');
       setCustomBlockNotice('已保存到我的作品。');
       window.setTimeout(() => setCustomBlockNotice((cur) => (cur === '已保存到我的作品。' ? '' : cur)), 2500);
     } catch {
       setCloudState('error');
-      window.alert('保存到定象坊失败：请确认后端已启动（画布仍保存在本地）。');
+      if (useAccountSessionStore.getState().scope === targetScope) {
+        window.alert('保存到定象坊失败。请检查连接；如遇版本冲突，可重新打开作品恢复本地草稿。');
+      }
     }
-  }, [doc, saveExisting, workId]);
+  }, [confirmWorkRecovery, doc, keys, navigate, queryClient, saveExisting, workId]);
 
   /* 发布：先确保已建档，再生成快照分享链接 */
   const publish = useCallback(async (options?: ListingOptions) => {
+    const targetScope = scopeRef.current;
     if (doc.nodes.length === 0 && doc.strokes.length === 0) {
       if (!window.confirm('当前画布还没有任何积木或笔迹，确定要发布空白作品吗？')) return;
     }
+    if (!confirmWorkRecovery()) return;
     let wid = workId;
     if (!wid) {
-      const res = await worksApi.create(doc);
+      const res = await worksApi.create(doc, undefined, targetScope);
+      if (useAccountSessionStore.getState().scope !== targetScope) return;
       wid = res.work_id;
-      remote.current = { id: wid, revision: res.revision, doc, pending: Promise.resolve() };
+      remote.current = { id: wid, revision: res.revision, doc };
+      workIdRef.current = wid;
       setWorkId(wid);
+      setCloudState('saved');
+      navigate(`/canvas?work=${encodeURIComponent(wid)}`, { replace: true, state: returnOriginRef.current });
     } else {
       if (cloudTimer.current !== null) window.clearTimeout(cloudTimer.current);
       await saveExisting(wid, doc);
       setCloudState('saved');
     }
-    const pub = await worksApi.publish(wid, options);
+    void queryClient.invalidateQueries({ queryKey: keys.works() });
+    const pub = await worksApi.publish(wid, options, targetScope);
+    if (useAccountSessionStore.getState().scope !== targetScope) return;
     if (options) void queryClient.invalidateQueries({ queryKey: ['plaza'] });
     const url = `${window.location.origin}${pub.share_url}`;
     const embedUrl = doc.panel ? new URL(url) : undefined;
     embedUrl?.searchParams.set('embed', '1');
-    setShare({ url, embedUrl: embedUrl?.href });
+    setShare({ shareId: pub.share_id, url, embedUrl: embedUrl?.href });
     setEmbedCopied(false);
     try { await navigator.clipboard.writeText(url); } catch { /* 剪贴板不可用时展示链接即可 */ }
-  }, [doc, saveExisting, workId, queryClient]);
+  }, [confirmWorkRecovery, doc, keys, navigate, saveExisting, workId, queryClient]);
+
+  const revokeCurrentShare = useCallback(async () => {
+    if (!share || revokingShare) return;
+    if (!window.confirm('撤销后该分享链接与关联广场展示将立即失效，画布原作不受影响。确定撤销吗？')) return;
+    setRevokingShare(true);
+    try {
+      await worksApi.unshare(share.shareId);
+      void queryClient.invalidateQueries({ queryKey: ['plaza'] });
+      setShare(null);
+      setCustomBlockNotice('已撤销该分享链接。');
+      window.setTimeout(() => setCustomBlockNotice((cur) => (cur === '已撤销该分享链接。' ? '' : cur)), 2500);
+    } catch (cause) {
+      window.alert(`撤销分享链接失败：${errorMessage(cause)}`);
+    } finally {
+      setRevokingShare(false);
+    }
+  }, [queryClient, revokingShare, share]);
 
   const recognizeInk = useCallback(async (strokes: InkStroke[]): Promise<boolean> => {
     try {
@@ -876,7 +1107,7 @@ export function CanvasPage(): JSX.Element {
             className={styles.tbtn}
             aria-haspopup="dialog"
             onClick={() => { setPaletteOpen(false); setAiComposeOpen(true); }}
-            title="让 AI 一句话自动挑选内置积木搭整套实验，或帮当前画布散落的积木自动连线"
+            title="让 AI 复用或现造积木搭建实验，也可给当前画布自动连线"
           >
             ✨ AI 搭实验
           </button>
@@ -912,6 +1143,9 @@ export function CanvasPage(): JSX.Element {
               catch { window.prompt('复制嵌入代码', markup); }
             }}>{embedCopied ? '嵌入代码已复制' : '复制嵌入代码'}</button>
           </>}
+          <button type="button" className={styles.tbtn} disabled={revokingShare} onClick={() => void revokeCurrentShare()}>
+            {revokingShare ? '撤销中…' : '撤销此链接'}
+          </button>
           <button type="button" className={styles.tbtn} onClick={() => setShare(null)}>关闭</button>
         </div>
       )}
@@ -923,6 +1157,7 @@ export function CanvasPage(): JSX.Element {
 
       <BlockCreatorModal
         open={blockCreatorOpen}
+        onInsertAndCompose={insertCreatedBlockAndCompose}
         onClose={() => setBlockCreatorOpen(false)}
         onInsert={(payload, draftParams, text, saveToLibrary) =>
           insertCreatedBlock(payload, draftParams, text, saveToLibrary)}
@@ -1022,10 +1257,8 @@ export function CanvasPage(): JSX.Element {
         open={aiComposeOpen}
         doc={doc}
         onClose={() => setAiComposeOpen(false)}
-        onApply={(nextDoc) => {
-          setDoc(nextDoc);
-          setMode('compose');
-        }}
+        customBlocks={customBlocks}
+        onApply={(nextDoc, summary, rules) => applyExperiment(nextDoc, `${summary}，支持 Ctrl+Z 撤销。`, rules)}
       />
       {keypadOpen ? (
         <Suspense fallback={null}>
@@ -1033,6 +1266,7 @@ export function CanvasPage(): JSX.Element {
         </Suspense>
       ) : null}
       <CanvasBoard workId={workId} doc={doc} setDoc={setDoc} tool={tool} inkColor={inkColor}
+        fitRequest={fitRequest} onFitRequestZoom={fitExperimentZoom}
         encapsulating={encapsulating} onEndEncapsulate={() => setEncapsulating(false)}
         onAddNode={addNode} onOpenRuleCreator={setPendingAiWire} onOpenFuseCreator={setPendingAiFuse}
         onSaveCustomBlock={(record) => {

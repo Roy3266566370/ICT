@@ -103,6 +103,20 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
                 }}],
             })
             assert reordered.status_code == 200, reordered.text
+            revision = reordered.json()['data']['revision']
+            for index, (action, expected) in enumerate([
+                ({'kind': 'add_page', 'width': 720, 'height': 540}, 5),
+                ({'kind': 'delete_page'}, 4),
+            ]):
+                resized = client.patch(base + '/document', headers=headers, json={
+                    'expected_revision': revision, 'operation_id': f'page-count-{index}',
+                    'changes': [{'page_no': 5, 'id': '__page__', 'page_action': action}],
+                })
+                assert resized.status_code == 200, resized.text
+                revision = resized.json()['data']['revision']
+                materials = client.get('/api/v1/materials').json()['data']
+                assert materials['total_slides'] == expected
+                assert materials['items'][0]['page_count'] == expected
             html = client.post(base + '/export-html', headers=headers)
             assert html.status_code == 200
             recovered = client.post('/api/v1/project-packages/import', headers=headers, files={

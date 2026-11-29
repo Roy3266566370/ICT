@@ -24,7 +24,7 @@ import { saveCustomBlock, type CustomBlockRecord } from './customBlocks.ts';
 import { isStudyStage } from './studyStages';
 import { NODE_DEFS, nodePorts, type NodeBodyProps } from './nodes.tsx';
 import { AiRuleLive } from './AiRuleBlockNode.tsx';
-import { applyRulePreset, parseAiRulePayload } from './aiRuleBlock.ts';
+import { applyRulePreset, parseAiRulePayload, RULE_FRAMES_PORT } from './aiRuleBlock.ts';
 import { serializeUpstreamValue, upstreamHint, type RuleUpstreamContext } from './aiRulePorts.ts';
 import type { RuleFuseContext } from './BlockCreatorModal.tsx';
 import { createCanvasNode } from './createCanvasNode.ts';
@@ -151,6 +151,8 @@ interface BoardProps {
   onInkExtract?: (strokes: InkStroke[]) => Promise<boolean>;
   /** 把手写圈选曲线交给页面做表达式拟合；返回 true 表示已消费，可清除选择。 */
   onInkFit?: (strokes: InkStroke[]) => Promise<boolean>;
+  fitRequest?: number;
+  onFitRequestZoom?: (zoom: number) => void;
 }
 
 interface Pt { x: number; y: number }
@@ -193,7 +195,7 @@ function strokePath(pts: [number, number][]): string {
   return d;
 }
 
-export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate, inkColor, onAddNode, onAddCustomBlock, onSaveCustomBlock, onOpenRuleCreator, onOpenFuseCreator, embedded, mode: requestedMode, onCompose, templateKind, renderTools, workId, focusContent, readOnly, interactivePanel, interactiveSliders, slideInstrument, workshopEmbed, onPreviewPreset, presentationKey, visibleNodeIds, onInkExtract, onInkFit }: BoardProps): JSX.Element {
+export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate, inkColor, onAddNode, onAddCustomBlock, onSaveCustomBlock, onOpenRuleCreator, onOpenFuseCreator, embedded, mode: requestedMode, onCompose, templateKind, renderTools, workId, focusContent, readOnly, interactivePanel, interactiveSliders, slideInstrument, workshopEmbed, onPreviewPreset, presentationKey, visibleNodeIds, onInkExtract, onInkFit, fitRequest = 0, onFitRequestZoom }: BoardProps): JSX.Element {
   const mode = embedded || visibleNodeIds ? undefined : requestedMode;
   const innerRef = useRef<HTMLDivElement>(null);
   const vpRef = useRef<HTMLDivElement>(null);
@@ -1428,7 +1430,7 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
     if (!entries.length) return;
     if (node.type === 'aiRuleBlock') {
       const declaredOutIds = parseAiRulePayload(node.payload)?.outputs?.map((p) => p.id) ?? [];
-      for (const port of new Set(['value', 'series', ...declaredOutIds])) {
+      for (const port of new Set(['out', 'value', 'series', RULE_FRAMES_PORT, ...declaredOutIds])) {
         if (!Object.hasOwn(outputs, port)) live.current.delete(`${node.id}|${port}`);
       }
     }
@@ -1534,7 +1536,7 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
     onReset: resetSimulation,
   };
 
-  const fitAll = useCallback(() => {
+  const fitViewport = useCallback((writeZoom?: (zoom: number) => void) => {
     const viewport = vpRef.current;
     if (!viewport) return;
     const boxes = [...viewport.querySelectorAll<HTMLElement>('[data-node]')].map((box) => ({
@@ -1565,9 +1567,18 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
       viewport.clientHeight,
       insets,
     );
-    setDoc((prev) => prev.zoom === fitted ? prev : { ...prev, zoom: fitted });
+    if (writeZoom) writeZoom(fitted);
+    else setDoc((prev) => prev.zoom === fitted ? prev : { ...prev, zoom: fitted });
     setPan(nextPan);
   }, [activePath.length, setDoc]);
+  const fitAll = useCallback(() => fitViewport(), [fitViewport]);
+  const lastFitRequest = useRef(0);
+  useLayoutEffect(() => {
+    if (!composing || lastFitRequest.current === fitRequest) return;
+    lastFitRequest.current = fitRequest;
+    composedOnce.current = true;
+    fitViewport(onFitRequestZoom);
+  }, [composing, fitRequest, fitViewport, onFitRequestZoom]);
 
   useLayoutEffect(() => {
     const deepPipelineKey = doc.nodes.find((node) => node.type === 'deepStage')?.payload?.split('/')[0] ?? '';

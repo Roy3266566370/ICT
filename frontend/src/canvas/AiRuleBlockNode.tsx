@@ -7,6 +7,7 @@ import {
   normalizeAiRulePayload,
   parseAiRulePayload,
   serializeAiRulePayload,
+  RULE_FRAMES_PORT,
   type AiRuleBlockPayload,
 } from './aiRuleBlock.ts';
 import { ruleAuxiliaryOutputs, ruleNamedInputs, upstreamHint } from './aiRulePorts.ts';
@@ -38,19 +39,35 @@ export async function verifyAiRulePayload(
   text?: string,
   upstream: Record<string, unknown>[] = [],
   inputs: Record<string, unknown> = {},
+  checkOutputs = false,
 ): Promise<string> {
   const effectiveText = text ?? payload.defaultText ?? '';
   const base = { ...defaultAiRuleParams(payload), ...(params ?? {}) };
   try {
-    const run = await runRuleInSandbox(payload.code, { text: effectiveText, params: base, upstream, inputs });
-    if (run.result.frames.length < 1) return '规则至少需要返回 1 帧数据';
+    const verify = async (text: string, samples: Record<string, number>): Promise<void> => {
+      const { result } = await runRuleInSandbox(payload.code, { text, params: samples, upstream, inputs });
+      if (result.frames.length < 1) throw new Error('规则至少需要返回 1 帧数据');
+      if (!checkOutputs) return;
+      const declared = result.data.outputs;
+      const values = ruleAuxiliaryOutputs(result, payload.title, payload.outputs, payload.controls, undefined, payload.namedOut);
+      for (const port of payload.outputs ?? []) {
+        if (!declared || typeof declared !== 'object' || !Object.hasOwn(declared, port.id)
+          || ((port.id !== 'out' || payload.namedOut) && values[port.id]?.kind !== port.kind)) {
+          throw new Error(`data.outputs 缺少有效的「${port.id}」(${port.kind})`);
+        }
+        const value = (declared as Record<string, unknown>)[port.id];
+        if (port.kind === 'scalar' && (typeof value !== 'number' || !Number.isFinite(value))) {
+          throw new Error(`「${port.id}」必须是有限数值`);
+        }
+        if (port.kind === 'series' && (!Array.isArray(value) || !value.length
+          || !value.every((item) => typeof item === 'number' && Number.isFinite(item)))) {
+          throw new Error(`「${port.id}」必须是非空有限数值数组`);
+        }
+      }
+    };
+    await verify(effectiveText, base);
     for (const preset of payload.presets ?? []) {
-      await runRuleInSandbox(payload.code, {
-        text: preset.text ?? effectiveText,
-        params: { ...base, ...preset.params },
-        upstream,
-        inputs,
-      });
+      await verify(preset.text ?? effectiveText, { ...base, ...preset.params });
     }
     return '';
   } catch (error) {
@@ -92,17 +109,18 @@ export function AiRuleLive({ node, values, onLive }: Pick<NodeBodyProps, 'node' 
         while (mounted.current && pending.current) {
           const request = pending.current;
           pending.current = null;
-          const { code, title, controls, outputs: declaredOutputs } = request.payload;
+          const { code, title, controls, outputs: declaredOutputs, namedOut } = request.payload;
+          const framesPort = namedOut ? RULE_FRAMES_PORT : 'out';
           let outputs: Record<string, PortValue>;
           try {
             const next = await runRuleInSandbox(code, JSON.parse(request.signature) as Parameters<typeof runRuleInSandbox>[1]);
             outputs = {
-              out: { kind: 'customFrames', title, controls, result: next.result, elapsedMs: next.elapsedMs },
-              ...ruleAuxiliaryOutputs(next.result, title, declaredOutputs, controls, next.elapsedMs),
+              [framesPort]: { kind: 'customFrames', title, controls, result: next.result, elapsedMs: next.elapsedMs },
+              ...ruleAuxiliaryOutputs(next.result, title, declaredOutputs, controls, next.elapsedMs, namedOut),
             };
           } catch (cause) {
             const error = cause instanceof Error ? cause.message : '规则执行失败';
-            outputs = { out: { kind: 'customFrames', title, controls, result: { data: {}, frames: [] }, error } };
+            outputs = { [framesPort]: { kind: 'customFrames', title, controls, result: { data: {}, frames: [] }, error } };
           }
           if (mounted.current && currentPayload.current === request.payload) liveRef.current?.(outputs);
           await new Promise<void>((resolve) => window.setTimeout(resolve, 64));
@@ -184,12 +202,17 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
         setGenerating(false);
         return;
       }
+      if (parsed && next.code.trim() === parsed.code.trim()) {
+        lastError = '你只修改了文字说明，未修改 code 中的实际计算或帧渲染逻辑；请根据用户要求切实改动 code 后重试。';
+        current = next;
+        continue;
+      }
       const failure = await verifyAiRulePayload(next, payloadParams(node, next), node.text ?? next.defaultText, namedInputs().upstream, namedInputs().inputs);
       if (!failure) {
         savePayload(next);
         onParams?.(defaultAiRuleParams(next));
         if (next.defaultText !== undefined) onText?.(next.defaultText);
-        setNotice(`已更新：${next.title} · ${next.controls.length} 个参数`);
+        setNotice(`已更新：${next.title} · ${next.controls.length} 个参数（规则代码已重算）`);
         setGenerating(false);
         return;
       }

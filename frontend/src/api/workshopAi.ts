@@ -8,6 +8,7 @@ import type {
   ComposeCatalogItem,
   ComposeExistingNode,
   ComposePlanWire,
+  ComposeRuleSpec,
 } from '@/canvas/aiCompose';
 
 const P = '/api/v1';
@@ -17,6 +18,7 @@ export interface AiRuleRequest {
   current_payload?: AiRuleBlockPayload | null;
   last_error?: string;
   upstream_hints?: string[];
+  port_contract?: Partial<Omit<ComposeRuleSpec, 'prompt' | 'title' | 'summary'>>;
 }
 
 export interface AiRuleFuseRequest {
@@ -37,9 +39,9 @@ export interface CompositeSummaryRequest {
   ports_summary: Array<{ id: string; dir: 'in' | 'out'; label: string; kind?: string }>;
 }
 
-export async function generateAiRuleBlock(input: AiRuleRequest): Promise<AiRuleBlockPayload> {
+export async function generateAiRuleBlock(input: AiRuleRequest, signal?: AbortSignal): Promise<AiRuleBlockPayload> {
   const data = await requestJson<unknown>(`${P}/workshop/ai-rule-block`, {
-    method: 'POST',
+    method: 'POST', signal,
     body: JSON.stringify(input),
   });
   return normalizeAiRulePayload(data);
@@ -65,14 +67,15 @@ export async function summarizeCompositeBlock(
 export interface AiComposeRequest {
   prompt: string;
   mode: AiComposeMode;
+  allow_forge?: boolean;
   catalog: ComposeCatalogItem[];
   existing_nodes: ComposeExistingNode[];
   existing_wires: ComposePlanWire[];
 }
 
-export async function composeWorkshopCanvas(input: AiComposeRequest): Promise<AiComposePlan> {
+export async function composeWorkshopCanvas(input: AiComposeRequest, signal?: AbortSignal): Promise<AiComposePlan> {
   return requestJson<AiComposePlan>(`${P}/workshop/ai-compose`, {
-    method: 'POST',
+    method: 'POST', signal,
     body: JSON.stringify(input),
   });
 }

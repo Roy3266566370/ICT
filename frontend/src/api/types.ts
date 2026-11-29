@@ -320,6 +320,11 @@ export interface MaterialDetail {
 export interface MaterialsListResponse {
   items: MaterialSummary[];
   retention_expires_at: string;
+  total?: number;
+  total_slides?: number;
+  offset?: number;
+  limit?: number;
+  has_more?: boolean;
 }
 
 /* --------------------------------------------------------------------------

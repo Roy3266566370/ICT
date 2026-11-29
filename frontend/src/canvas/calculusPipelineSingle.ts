@@ -5,6 +5,7 @@ import {
   compileFunction,
   derivativeAt,
   epsilonDeltaBand,
+  estimateSimpson,
   finiteAt,
   fourierPartialSum,
   fourierSamples,
@@ -831,18 +832,12 @@ const ftcDefaults = { a: 1, b: 0, c: 0, base: 0, upper: Math.PI };
 const ftcDomain = (params: Record<string, number>) =>
   [Math.min(params.base!, params.upper!), Math.max(params.base!, params.upper!)] as const;
 
-function compositeSimpson(f: RealFunction, lower: number, upper: number, segments: number): number {
-  if (lower === upper) return 0;
-  const evenSegments = Math.max(2, Math.round(segments) + (Math.round(segments) % 2));
-  const h = (upper - lower) / evenSegments;
-  let sum = 0;
-  for (let index = 0; index <= evenSegments; index += 1) {
-    const weight = index === 0 || index === evenSegments ? 1 : index % 2 === 1 ? 4 : 2;
-    sum += weight * finiteAt(f, lower + index * h);
+function verifiedSimpsonOrNull(f: RealFunction, lower: number, upper: number): number | null {
+  try {
+    return integrate(f, lower, upper, 32, 1).reference;
+  } catch {
+    return null;
   }
-  const result = sum * h / 3;
-  if (!Number.isFinite(result)) throw new Error('积分结果超出有限数范围');
-  return result;
 }
 
 const ftcStages: CalculusPipelineStage[] = [
@@ -915,8 +910,9 @@ const ftcStages: CalculusPipelineStage[] = [
       const h = Math.max(1e-5, Math.abs(upper - base) * 1e-4);
       const checks = samples.map((row) => {
         if (row.f === null || row.integral === null) return { ...row, approximateSlope: null };
-        const left = compositeSimpson(f, base, row.x - h, 32);
-        const right = compositeSimpson(f, base, row.x + h, 32);
+        const left = verifiedSimpsonOrNull(f, base, row.x - h);
+        const right = verifiedSimpsonOrNull(f, base, row.x + h);
+        if (left === null || right === null) return { ...row, approximateSlope: null };
         return { ...row, approximateSlope: (right - left) / (2 * h) };
       });
       const fSamples = sampleFunction(f, lower, upperDomain, FRAME_COUNT);
@@ -962,7 +958,12 @@ const ftcStages: CalculusPipelineStage[] = [
       const exactNumeric = integrate(f, base, upper, 128, 1).reference;
       const midpoint = (base + upper) / 2;
       const h = 1e-4;
-      const slope = (compositeSimpson(f, base, midpoint + h, 64) - compositeSimpson(f, base, midpoint - h, 64)) / (2 * h);
+      const midPlus = verifiedSimpsonOrNull(f, base, midpoint + h);
+      const midMinus = verifiedSimpsonOrNull(f, base, midpoint - h);
+      if (midPlus === null || midMinus === null) {
+        throw new Error('中点差分邻域存在奇点或无定义样本，无法计算斜率验证');
+      }
+      const slope = (midPlus - midMinus) / (2 * h);
       const midpointValue = finiteAt(f, midpoint);
       const [lower, upperDomain] = ftcDomain(values);
       const samples = antiderivativeSamples(f, base, lower, upperDomain, FRAME_COUNT);
@@ -1000,12 +1001,12 @@ interface IntegrationMethodRow {
   left: number;
   midpoint: number;
   trapezoid: number;
-  simpson: number;
+  simpson: number | null;
   reference: number;
   leftError: number;
   midpointError: number;
   trapezoidError: number;
-  simpsonError: number;
+  simpsonError: number | null;
 }
 
 const integrationDefaults = { a: 1, b: 0, c: 0, lower: 0, upper: 1, n: 4 };
@@ -1027,7 +1028,8 @@ function integrationMethodRow(f: RealFunction, lower: number, upper: number, cou
   left *= h;
   midpoint *= h;
   trapezoid *= h;
-  const simpson = compositeSimpson(f, lower, upper, n);
+  const estimate = estimateSimpson(f, lower, upper, n);
+  const simpson = estimate?.converged ? estimate.coarse : null;
   const reference = integrate(f, lower, upper, 128, 1).reference;
   return {
     n,
@@ -1039,14 +1041,14 @@ function integrationMethodRow(f: RealFunction, lower: number, upper: number, cou
     leftError: Math.abs(left - reference),
     midpointError: Math.abs(midpoint - reference),
     trapezoidError: Math.abs(trapezoid - reference),
-    simpsonError: Math.abs(simpson - reference),
+    simpsonError: simpson === null ? null : Math.abs(simpson - reference),
   };
 }
 
 const convergenceCounts = [2, 4, 8, 16, 32, 64];
 
-function observedOrder(previous: number, current: number): number | null {
-  if (previous <= 0 || current <= 0 || !Number.isFinite(previous) || !Number.isFinite(current)) return null;
+function observedOrder(previous: number | null, current: number | null): number | null {
+  if (previous === null || current === null || previous <= 0 || current <= 0 || !Number.isFinite(previous) || !Number.isFinite(current)) return null;
   return Math.log2(previous / current);
 }
 
@@ -1101,14 +1103,14 @@ const integrationRaceStages: CalculusPipelineStage[] = [
             metric('左和', formatNumber(row.left)),
             metric('中点和', formatNumber(row.midpoint)),
             metric('梯形', formatNumber(row.trapezoid)),
-            metric('Simpson', formatNumber(row.simpson), true),
+            metric('Simpson', row.simpson === null ? '未收敛' : formatNumber(row.simpson), true),
           ],
           columns: ['方法', '近似值', '相对数值参考的绝对误差'],
           rows: [
             ['左黎曼和', row.left, row.leftError],
             ['中点黎曼和', row.midpoint, row.midpointError],
             ['梯形', row.trapezoid, row.trapezoidError],
-            ['Simpson', row.simpson, row.simpsonError],
+            ['Simpson', row.simpson ?? '未收敛', row.simpsonError ?? '—'],
             ['高精度数值参考', row.reference, 0],
           ],
         };
@@ -1136,10 +1138,10 @@ const integrationRaceStages: CalculusPipelineStage[] = [
         const row = rows[rowIndex]!;
         const previous = rowIndex > 0 ? rows[rowIndex - 1]! : null;
         const errorSeries: PlotSeries[] = methods.map((method) => ({
-          points: rows.map((item) => ({
-            x: Math.log2(item.n),
-            y: item[method.key] > 0 ? Math.log10(item[method.key]) : null,
-          })),
+          points: rows.map((item) => {
+            const error = item[method.key];
+            return { x: Math.log2(item.n), y: error !== null && error > 0 ? Math.log10(error) : null };
+          }),
           stroke: method.color,
           label: `${method.label} log₁₀误差`,
         }));
@@ -1153,7 +1155,7 @@ const integrationRaceStages: CalculusPipelineStage[] = [
             method.key === 'simpsonError',
           )),
           columns: ['n', '左和误差', '中点误差', '梯形误差', 'Simpson 误差'],
-          rows: rows.map((item) => [item.n, item.leftError, item.midpointError, item.trapezoidError, item.simpsonError]),
+          rows: rows.map((item) => [item.n, item.leftError, item.midpointError, item.trapezoidError, item.simpsonError ?? '—']),
         };
       });
       return makeResult(text, values, frames, { convergence: rows });
@@ -1174,12 +1176,12 @@ const integrationRaceStages: CalculusPipelineStage[] = [
         const previous = rowIndex > 0 ? rows[rowIndex - 1]! : null;
         return {
           title: '积分近似值与数值参考汇总',
-          summary: '参考值来自既有 integrate 的 1024 段 Simpson；所有误差均相对该数值参考',
+          summary: '参考值来自自适应 Simpson 积分，同时检查函数与绝对值的收敛；粗细网格未通过检查的近似值不计入误差。',
           scene: plotScene('四种方法误差随分割数变化', [
             { points: rows.map((row) => ({ x: Math.log2(row.n), y: Math.log10(Math.max(row.leftError, 1e-16)) })), stroke: RED, label: '左和' },
             { points: rows.map((row) => ({ x: Math.log2(row.n), y: Math.log10(Math.max(row.midpointError, 1e-16)) })), stroke: ORANGE, label: '中点' },
             { points: rows.map((row) => ({ x: Math.log2(row.n), y: Math.log10(Math.max(row.trapezoidError, 1e-16)) })), stroke: CYAN, label: '梯形' },
-            { points: rows.map((row) => ({ x: Math.log2(row.n), y: Math.log10(Math.max(row.simpsonError, 1e-16)) })), stroke: GREEN, label: 'Simpson' },
+            { points: rows.map((row) => ({ x: Math.log2(row.n), y: row.simpsonError === null ? null : Math.log10(Math.max(row.simpsonError, 1e-16)) })), stroke: GREEN, label: 'Simpson' },
           ], [], [1, 6]),
           metrics: [
             metric('当前 n', String(current.n)),
@@ -1188,7 +1190,7 @@ const integrationRaceStages: CalculusPipelineStage[] = [
             metric('Simpson 收敛阶', formatNumber(previous ? observedOrder(previous.simpsonError, current.simpsonError) : null)),
           ],
           columns: ['n', '参考值', '左和', '中点', '梯形', 'Simpson'],
-          rows: rows.map((row) => [row.n, row.reference, row.left, row.midpoint, row.trapezoid, row.simpson]),
+          rows: rows.map((row) => [row.n, row.reference, row.left, row.midpoint, row.trapezoid, row.simpson ?? '未收敛']),
         };
       });
       return makeResult(text, values, frames, { convergence: rows });

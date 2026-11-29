@@ -1,9 +1,9 @@
 /** 通文册主入口：统一导入静态 PPTX / PDF / 图片到横向动态 PPT 工作台，并管理已有课件。 */
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
-import { useDeleteMaterial, useMaterials } from '@/api/hooks';
+import { useDeleteMaterial, useInfiniteMaterials } from '@/api/hooks';
 import { importProjectPackage } from '@/api/projectPackage';
 import { uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
 import type { MaterialSummary } from '@/api/types';
@@ -47,8 +47,21 @@ function SkeletonList(): JSX.Element {
 export default function LivingPagesPage(): ReactNode {
   const navigate = useNavigate();
   const now = Date.now();
-  const materialsQuery = useMaterials(50);
-  const materials = materialsQuery.data?.items ?? null;
+  const materialsQuery = useInfiniteMaterials(24);
+  const materials = useMemo(() => {
+    if (!materialsQuery.data) return null;
+    const seen = new Set<string>();
+    const list: MaterialSummary[] = [];
+    for (const page of materialsQuery.data.pages) {
+      for (const item of page.items) {
+        if (seen.has(item.material_id)) continue;
+        seen.add(item.material_id);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [materialsQuery.data]);
+  const firstPage = materialsQuery.data?.pages[0];
   const deleteMaterial = useDeleteMaterial();
   const [pendingDelete, setPendingDelete] = useState<MaterialSummary | null>(null);
   const [busy, setBusy] = useState<'upload' | 'import' | null>(null);
@@ -60,7 +73,8 @@ export default function LivingPagesPage(): ReactNode {
   const [turnDir, setTurnDir] = useState<TurnDirection | null>(null);
   const [newDeckOpen, setNewDeckOpen] = useState(false);
 
-  const totalSlides = materials === null ? null : materials.reduce((sum, item) => sum + item.page_count, 0);
+  const totalMaterials = materials === null ? null : (firstPage?.total ?? materials.length);
+  const totalSlides = materials === null ? null : (firstPage?.total_slides ?? materials.reduce((sum, item) => sum + item.page_count, 0));
   const totalObjects = materials === null ? null : materials.reduce((sum, item) => sum + item.object_count, 0);
 
   const upload = async (files: FileList | null): Promise<void> => {
@@ -118,7 +132,7 @@ export default function LivingPagesPage(): ReactNode {
               <a className={styles.bookLink} href="#living-mine-title">查看我的册</a>
             </div>
             <div className={styles.headMeta}>
-              <div className={styles.headMetric}><b>{materials?.length ?? '—'}</b><span>我的课件</span></div>
+              <div className={styles.headMetric}><b>{totalMaterials ?? '—'}</b><span>我的课件</span></div>
               <div className={styles.headMetric}><b>{totalSlides ?? '—'}</b><span>页幻灯片</span></div>
               <div className={styles.headMetric}><b>{totalObjects ?? '—'}</b><span>个交互对象</span></div>
             </div>
@@ -214,7 +228,7 @@ export default function LivingPagesPage(): ReactNode {
               <p className={styles.sectionEyebrow}><span className={styles.secNo}>§ 02</span> LIBRARY / 我的书架</p>
               <h2 id="living-mine-title" className={styles.sectionTitle} ref={listTitle} tabIndex={-1}>我的通文册</h2>
             </div>
-            <span className={styles.countPill}>{materials === null ? '载入中' : `${materials.length} 份`}</span>
+            <span className={styles.countPill}>{totalMaterials === null ? '载入中' : `${totalMaterials} 份`}</span>
           </div>
           {materials === null ? (
             <SkeletonList />
@@ -228,24 +242,40 @@ export default function LivingPagesPage(): ReactNode {
               </button>
             </div>
           ) : (
-            <ul className={styles.pageList}>
-              {materials.map(record => {
-                const item = materialItem(record);
-                const time = relativeAssetTime(item.time, now);
-                return <li key={item.id} className={styles.libraryCard}>
-                  <Link to={`/materials/${encodeURIComponent(item.id)}/work?page=1`} className={styles.libraryLink}>
-                    <SpaceCover item={item}/>
-                    <div className={styles.libraryCopy}>
-                      <h3>{item.title}</h3>
-                      <p>{time}</p>
-                      <p>{record.page_count} 页{record.object_count > 0 ? ` · ${record.object_count} 个交互对象` : ''}</p>
-                    </div>
-                  </Link>
-                  <button type="button" className={styles.pageDelete} aria-label={`删除「${item.title}」`}
-                    onClick={() => setPendingDelete(record)}>删除</button>
-                </li>;
-              })}
-            </ul>
+            <>
+              <ul className={styles.pageList}>
+                {materials.map(record => {
+                  const item = materialItem(record);
+                  const time = relativeAssetTime(item.time, now);
+                  return <li key={item.id} className={styles.libraryCard}>
+                    <Link to={`/materials/${encodeURIComponent(item.id)}/work?page=1`} className={styles.libraryLink}>
+                      <SpaceCover item={item}/>
+                      <div className={styles.libraryCopy}>
+                        <h3>{item.title}</h3>
+                        <p>{time}</p>
+                        <p>{record.page_count} 页{record.object_count > 0 ? ` · ${record.object_count} 个交互对象` : ''}</p>
+                      </div>
+                    </Link>
+                    <button type="button" className={styles.pageDelete} aria-label={`删除「${item.title}」`}
+                      onClick={() => setPendingDelete(record)}>删除</button>
+                  </li>;
+                })}
+              </ul>
+              {materialsQuery.hasNextPage ? (
+                <div className={styles.loadMoreRow}>
+                  <button
+                    type="button"
+                    className={styles.emptyAction}
+                    disabled={materialsQuery.isFetchingNextPage}
+                    onClick={() => void materialsQuery.fetchNextPage()}
+                  >
+                    {materialsQuery.isFetchingNextPage
+                      ? '正在加载更多…'
+                      : `加载更多课件（已显示 ${materials.length} / ${totalMaterials ?? materials.length} 份）`}
+                  </button>
+                </div>
+              ) : null}
+            </>
           )}
           {pendingDelete && <DeleteContentDialog label="课件" title={pendingDelete.title}
             onDelete={() => deleteMaterial.mutateAsync(pendingDelete.material_id)}

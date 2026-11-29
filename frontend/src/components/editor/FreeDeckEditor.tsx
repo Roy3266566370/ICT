@@ -1,4 +1,4 @@
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {useCallback,useEffect,useRef,useState,useSyncExternalStore,type Dispatch,type PointerEvent as ReactPointerEvent,type SetStateAction} from 'react';
 import {useQueryClient} from '@tanstack/react-query';
 import type {MaterialDetail} from '@/api/types';
@@ -8,7 +8,6 @@ import {useScopedQueryKeys} from '@/api/queryKeys';
 import type {DocumentController} from '@/document/controller';
 import {newNode,patchNodes,distributeNodes} from '@/document/model';
 import {applySlideLayout,isImagePlaceholder,isImagePlaceholderHint,isLayoutDecoration,layoutNodes,SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
-import {THEMES,presetTheme} from '@/document/themes';
 import {SHAPE_CATALOG} from '@/document/shapeCatalog';
 import type {DeckTheme,SceneNode,ScenePage,NodePatch,NodeInteraction,SceneParagraph,TextStyle} from '@/document/types';
 import type {ISpec} from '@/ispec/types';
@@ -18,8 +17,11 @@ import {workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
 import {ScenePageView} from './ScenePageView';
 import {NodeProperties} from './NodeProperties';
 import {FormulaPopover} from './FormulaPopover';
+import {EditorIcon} from './EditorIcons';
+import {DataInsertPopover,EditorPopover,ShapeInsertPopover,ShortcutHelp} from './InsertPopovers';
 import {ImageCropOverlay} from './ImageCropOverlay';
 import {FloatingFormatBar} from './FloatingFormatBar';
+import {NewPageModal} from './NewPageModal';
 import {WorkshopPluginPicker,type WorkshopPluginSelection} from './WorkshopPluginPicker';
 import {groupResize,intersects,rotatedBounds,rotatedBox,rotateSelection,snapAxis,type Box,type GapGuide} from './canvasGestures';
 import styles from './FreeDeckEditor.module.css';
@@ -33,6 +35,7 @@ interface Props {
 interface Drag {kind:'move'|'resize'|'rotate';direction:string;startX:number;startY:number;nodes:SceneNode[];box:Box;preview:Record<string,Partial<SceneNode>>;editOnClickTextId?:string;moved?:boolean;}
 interface Drawing {start:{x:number;y:number};selection:string[];box:Box;clicked?:string}
 const identifier=()=>`u_${crypto.randomUUID().replaceAll('-','')}`;
+const PAINTER_NOTICE='点击要应用格式的对象。按 Esc 退出格式刷。';
 const NODE_CLIPBOARD_TYPE='application/x-wanxiang-slide-nodes';
 const acceptsText=(node:SceneNode)=>node.type==='text'||node.type==='shape'&&!node.whole_group;
 const round=(n:number)=>Math.round(n*100)/100;
@@ -62,8 +65,17 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const [drawBox,setDrawBox]=useState<Box|null>(null);
   const [pageMenuFor,setPageMenuFor]=useState<number|null>(null);
   const [contextMenu,setContextMenu]=useState<{x:number;y:number;onObject:boolean}|null>(null);
-  const [formulaOpen,setFormulaOpen]=useState(false);
+  const [popover,setPopover]=useState<'formula'|'shapes'|'data'|'help'|null>(null);
+  const closePopover=useCallback(()=>setPopover(null),[]);
+  const togglePopover=(name:NonNullable<typeof popover>)=>setPopover(current=>current===name?null:name);
+  const formulaButton=useRef<HTMLButtonElement>(null);
+  const shapeButton=useRef<HTMLButtonElement>(null);
+  const dataButton=useRef<HTMLButtonElement>(null);
+  const helpButton=useRef<HTMLButtonElement>(null);
+  const editorRoot=useRef<HTMLDivElement>(null);
+  const [pageInspector,setPageInspector]=useState<'page'|'master'>('page');
   const [relayoutOpen,setRelayoutOpen]=useState(false);
+  const [newPageAfter,setNewPageAfter]=useState<number|null>(null);
   const [cropId,setCropId]=useState<string|null>(null);
   const [painter,setPainter]=useState<{style:Partial<TextStyle>;repeat:boolean}|null>(null);
   const replacement=useRef<string|null>(null);
@@ -144,7 +156,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   },[page.page_no,tab]);
   useEffect(()=>{
     setSelected([]);setEditingId(null);setIsolatedObject(null);setPreview({});setGuides({});setReference(false);
-    setDrawBox(null);setPluginPickerOpen(false);setContextMenu(null);setFormulaOpen(false);setCropId(null);setRelayoutOpen(false);
+    setDrawBox(null);setPluginPickerOpen(false);setContextMenu(null);setPopover(null);setCropId(null);setRelayoutOpen(false);setNewPageAfter(null);
     setPageMenuFor(current=>current===page.page_no?current:null);
     drawing.current=null;drag.current=null;setMovingObject(false);lastTap.current=null;
   },[page.page_no]);
@@ -189,14 +201,12 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     window.addEventListener('online',reconnect);window.addEventListener('offline',offline);
     return()=>{window.removeEventListener('online',reconnect);window.removeEventListener('offline',offline);};
   },[controller]);
-  const syncText=!online?(state.dirty||state.saving?'离线修改 · 仅保存在当前浏览器':'离线 · 已载入本机草稿'):
-    state.error?'同步失败 · 本机草稿已保留':state.saving?'有修改，正在保存到服务端…':
-    state.dirty?'有修改，正在保存…':'已保存到服务端';
+  const offlineNotice=online?'':state.dirty||state.saving?'离线修改 · 仅保存在当前浏览器':'离线 · 已载入本机草稿';
 
   const patch=useCallback((value:NodePatch,key='')=>{
     if(!canEdit||!primary)return;
     // Locked objects can be selected in the layer list and explicitly unlocked.
-    const ids=('locked' in value)?selected:unlocked.map(n=>n.id);
+    const ids=('locked' in value||'hidden' in value)?selected.filter(id=>!page.preparation?.frozen_ids?.includes(id)):unlocked.map(n=>n.id);
     controller.patch(page.page_no,ids,value,key?`${ids.join('.')}.${key}`:'');setMessage('');
   },[controller,canEdit,primary,selected,unlocked,page.page_no]);
   const duplicate=()=>{
@@ -222,7 +232,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     if(!canEdit||!primary)return;
     const {anim_step,bind_mode,arrow_start,arrow_end,...style}=primary.style;
     setPainter({style,repeat});
-    setMessage('点击要应用格式的对象。按 Esc 退出格式刷。');
+    setMessage(PAINTER_NOTICE);
   };
   const applyTheme=(requested:DeckTheme)=>{
     const latest=controller.getSnapshot().document;
@@ -258,10 +268,6 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
         }),
       };
     })},'theme.apply');
-  };
-  const useThemePreset=(id:string)=>{
-    const theme=presetTheme(id,document.theme?.aspect_ratio??(page.width/page.height<1.55?'4:3':'16:9'));
-    if(theme)applyTheme(theme);
   };
   const applyPageLayout=(id:SlideLayout)=>{
     const latest=controller.getSnapshot().document;
@@ -638,7 +644,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
         setSelected(page.nodes.filter(n=>!n.deleted&&!n.hidden&&!n.locked&&!page.preparation?.frozen_ids?.includes(n.id)).map(n=>n.id));
         return;
       }
-      if(e.key==='Enter'&&primary&&acceptsText(primary)&&!primary.locked){e.preventDefault();setEditingId(primary.id);return;}
+      if(e.key==='Enter'&&!(e.target as Element)?.closest('button,summary')&&primary&&acceptsText(primary)&&!primary.locked){e.preventDefault();setEditingId(primary.id);return;}
       if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='d'){e.preventDefault();duplicate();return;}
       if(e.key==='Delete'||e.key==='Backspace'){if(selected.length){e.preventDefault();remove();}return;}
       const delta=e.shiftKey?10:1;const value=e.key==='ArrowLeft'?[-delta,0]:e.key==='ArrowRight'?[delta,0]:e.key==='ArrowUp'?[0,-delta]:e.key==='ArrowDown'?[0,delta]:null;
@@ -711,69 +717,51 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const sourceFor=(candidate:typeof page)=>candidate.source_page_no===null?undefined:
     material.slides.find(slide=>slide.page_no===(candidate.source_page_no??candidate.page_no));
 
-  return <div className={styles.editor} data-free-editor>
-    <div className={styles.toolbar}>
-      <div className={styles.toolGroup}><button aria-label="撤销编辑" title="Ctrl+Z" onClick={()=>controller.undo()} disabled={!state.canUndo||reinteracting}>↶ 撤销</button>
-        <button aria-label="重做编辑" title="Ctrl+Shift+Z" onClick={()=>controller.redo()} disabled={!state.canRedo||reinteracting}>↷ 重做</button></div>
-      <div className={styles.toolGroup}><select aria-label="应用主题到全册" title="应用主题到全册" value={document.theme?.palette.primary===document.theme?.palette.secondary?'':document.theme?.id??''}
-        disabled={!canEdit} onChange={event=>useThemePreset(event.target.value)}>
-        <option value="" disabled>应用主题 ▾</option>
-        {THEMES.map(([id,name])=><option key={id} value={id}>{name}</option>)}
-      </select></div>
-      <div className={styles.toolGroup}><button onClick={()=>add('text')} disabled={!canEdit}>＋ 文字</button><button onClick={()=>{replacement.current=null;imageSlot.current=null;file.current?.click();}} disabled={!canEdit}>＋ 图片</button>
-        <div className={styles.formulaAnchor}>
-          <button type="button" aria-expanded={formulaOpen} disabled={!canEdit} onClick={()=>setFormulaOpen(value=>!value)}>∑ 插入公式</button>
-          {formulaOpen&&<FormulaPopover onClose={()=>setFormulaOpen(false)} onInsert={tex=>{
+  return <div ref={editorRoot} className={styles.editor} data-free-editor>
+    <div className={styles.toolbar} role="toolbar" aria-label="编辑与插入">
+      <div className={styles.toolGroup}>
+        <button type="button" aria-label="撤销编辑" title="撤销 · Ctrl+Z" onClick={()=>controller.undo()} disabled={!state.canUndo||reinteracting}><EditorIcon name="undo"/><span>撤销</span></button>
+        <button type="button" aria-label="重做编辑" title="重做 · Ctrl+Shift+Z" onClick={()=>controller.redo()} disabled={!state.canRedo||reinteracting}><EditorIcon name="redo"/><span>重做</span></button>
+      </div>
+      <div className={styles.toolGroup}>
+        <button type="button" aria-label="文字" title="文字" onClick={()=>add('text')} disabled={!canEdit}><EditorIcon name="text"/><span>文字</span></button>
+        <button type="button" aria-label="图片" title="图片" onClick={()=>{replacement.current=null;imageSlot.current=null;file.current?.click();}} disabled={!canEdit}><EditorIcon name="image"/><span>图片</span></button>
+        <button ref={formulaButton} type="button" aria-label="插入公式" title="公式" aria-expanded={popover==='formula'} disabled={!canEdit} onClick={()=>togglePopover('formula')}><EditorIcon name="formula"/><span>公式</span></button>
+        {popover==='formula'&&<EditorPopover anchor={formulaButton} label="插入公式" onClose={closePopover}>
+          <FormulaPopover onClose={closePopover} onInsert={tex=>{
             const node=newNode(page,identifier(),'text',document.theme);
-            controller.add(page.page_no,{...node,name:'公式',text:`$${tex}$`,
-              style:{...node.style,align:'center',vertical_align:'middle'}});
-            setSelected([node.id]);setEditingId(null);setFormulaOpen(false);
-          }}/>}
-        </div>
-        <select aria-label="插入教学图形" value="" disabled={!canEdit} onChange={e=>{const shape=SHAPE_CATALOG.find(item=>item.id===e.target.value);if(shape)add('shape',shape.id);}}>
-          <option value="" disabled>＋ 图形</option>{SHAPE_CATALOG.map(shape=><option key={shape.id} value={shape.id}>{shape.label}</option>)}
-        </select>
-        <select aria-label="插入表格或图表" value="" disabled={!canEdit} onChange={e=>{if(e.target.value==='table'||e.target.value==='chart')add(e.target.value);}}>
-          <option value="" disabled>＋ 表格或图表</option><option value="table">表格</option><option value="chart">图表</option>
-        </select></div>
-      <div className={styles.toolGroup}><button onClick={()=>addVector(false)} disabled={!canEdit}>＋ 线条</button><button onClick={()=>addVector(true)} disabled={!canEdit}>＋ 箭头</button></div>
-      <div className={`${styles.toolGroup} ${styles.featureGroup}`}><button className={styles.featurePrimary} onClick={()=>setPluginPickerOpen(true)} disabled={!canEdit}>🎛️ 插入定象坊插件</button>
-        </div>
+            controller.add(page.page_no,{...node,name:'公式',text:`$${tex}$`,style:{...node.style,align:'center',vertical_align:'middle'}});
+            setSelected([node.id]);setEditingId(null);closePopover();
+          }}/>
+        </EditorPopover>}
+        <button ref={shapeButton} type="button" aria-label="图形与线条" title="图形与线条" aria-expanded={popover==='shapes'} disabled={!canEdit} onClick={()=>togglePopover('shapes')}><EditorIcon name="shapes"/><span>图形与线条</span><EditorIcon name="chevron"/></button>
+        {popover==='shapes'&&<EditorPopover anchor={shapeButton} label="图形与线条" onClose={closePopover}>
+          <ShapeInsertPopover onShape={shape=>{add('shape',shape);closePopover();}} onVector={arrow=>{addVector(arrow);closePopover();}}/>
+        </EditorPopover>}
+        <button ref={dataButton} type="button" aria-label="表格与图表" title="表格与图表" aria-expanded={popover==='data'} disabled={!canEdit} onClick={()=>togglePopover('data')}><EditorIcon name="table"/><span>表格与图表</span><EditorIcon name="chevron"/></button>
+        {popover==='data'&&<EditorPopover anchor={dataButton} label="表格与图表" onClose={closePopover}>
+          <DataInsertPopover onInsert={type=>{add(type);closePopover();}}/>
+        </EditorPopover>}
+      </div>
+      <div className={styles.toolGroup}>
+        <button type="button" className={styles.featurePrimary} onClick={()=>{closePopover();setPluginPickerOpen(true);}} disabled={!canEdit}><EditorIcon name="plugin"/>插入定象坊插件</button>
+      </div>
       <input type="file" accept="image/png,image/jpeg,image/webp" ref={file} hidden onChange={e=>{
         const image=e.target.files?.[0],id=replacement.current,slotId=imageSlot.current;
         replacement.current=null;imageSlot.current=null;
         if(image)void addImage(image,id,slotId).catch(error=>setMessage(errorMessage(error)));e.target.value='';
       }}/>
-      {selectedNodes.length>0&&<div className={styles.toolGroup}><button onClick={duplicate} disabled={!selectedNodes.length||!canEdit}>复制</button><button onClick={remove} disabled={!unlocked.length||!canEdit}>删除</button>
-        <button type="button" aria-pressed={!!painter} disabled={!primary||!canEdit} title="双击可连续套用"
-          onClick={()=>startPainter()} onDoubleClick={()=>startPainter(true)}>格式刷</button>
-        <button type="button" onClick={()=>groupSelection(false)} disabled={unlocked.length<2||!canEdit} title="Ctrl+G">组合</button>
-        {unlocked.some(node=>node.group_id)&&<button type="button" onClick={()=>groupSelection(true)} disabled={!canEdit} title="Ctrl+Shift+G">取消组合</button>}
-        <button onClick={()=>layer(true)} disabled={!unlocked.length||!canEdit}>置顶</button><button onClick={()=>layer(false)} disabled={!unlocked.length||!canEdit}>置底</button>
-        <button type="button" onClick={()=>layerStep(1)} disabled={!unlocked.length||!canEdit}>上移一层</button>
-        <button type="button" onClick={()=>layerStep(-1)} disabled={!unlocked.length||!canEdit}>下移一层</button>
-        <select aria-label="对齐对象" value="" disabled={!unlocked.length||!canEdit} onChange={e=>align(e.target.value)}><option value="" disabled>对齐 ▾</option>
-          <option value="left">左对齐</option><option value="center">水平居中</option><option value="right">右对齐</option><option value="top">顶端对齐</option><option value="middle">垂直居中</option><option value="bottom">底端对齐</option>
-          <option value="inside-slide" disabled={!canMoveInside}>移入幻灯片</option></select>
-        <select aria-label="分布对象" value="" disabled={unlocked.length<3||!canEdit} onChange={e=>distribute(e.target.value as 'h'|'v')}><option value="" disabled>分布 ▾</option>
-          <option value="h">横向等距</option><option value="v">纵向等距</option></select></div>}
       {headerActionsHost ? createPortal(<button type="button" className={styles.headerSave}
-          onClick={()=>void controller.save()} disabled={state.saving||reinteracting}>立即保存</button>, headerActionsHost)
+          onClick={()=>void controller.save()} disabled={state.saving||reinteracting}><EditorIcon name="save"/>立即保存</button>, headerActionsHost)
           : <div className={styles.toolbarEnd}><button onClick={()=>void controller.save()} disabled={state.saving||reinteracting}>立即保存</button></div>}
     </div>
-    {(state.error||message)&&<div className={styles.notice} role="alert">{state.error||message}
+    {(state.error||message||offlineNotice)&&<div className={styles.notice} data-floating={!state.error&&message===PAINTER_NOTICE||undefined} role="alert">{state.error||message||offlineNotice}
       {state.conflict?<><button onClick={()=>void recover('merge')}>合并最新修改</button><button onClick={()=>void recover('local')}>使用本机冲突项</button><button onClick={()=>void recover('server')}>放弃草稿并载入服务端</button></>:
-        state.error?<button onClick={()=>void controller.save()}>重试同步</button>:null}<button onClick={()=>setMessage('')} aria-label="关闭提示">×</button></div>}
+        state.error?<button onClick={()=>void controller.save()}>重试同步</button>:null}{message&&<button onClick={()=>setMessage('')} aria-label="关闭提示">×</button>}</div>}
     <div className={styles.workspace}>
       <aside className={styles.rail}><div className={styles.tabs}><button aria-pressed={tab==='pages'} onClick={()=>setTab('pages')}>页面</button><button aria-pressed={tab==='layers'} onClick={()=>setTab('layers')}>图层</button>
-        {tab==='pages'&&<button type="button" className={styles.addPage} aria-label="新建空白页" title="在当前页之后新建空白页"
-          onClick={()=>selectPage(controller.addPage(page.page_no))} disabled={reinteracting}>＋</button>}
-        {tab==='pages'&&<select aria-label="新建页版式" value="" disabled={reinteracting} onChange={event=>{
-          if(event.target.value)selectPage(controller.addPage(page.page_no,event.target.value as SlideLayout));
-        }}>
-          <option value="">版式</option>
-          {SLIDE_LAYOUTS.map(([value,label])=><option key={value} value={value}>{label}</option>)}
-        </select>}</div>
+        {tab==='pages'&&<button type="button" className={styles.addPage} aria-label="新建页面" title="新建页面（可选颜色与版式）"
+          onClick={()=>setNewPageAfter(page.page_no)} disabled={reinteracting}>＋</button>}</div>
         <div ref={rail} className={styles.railBody}>{tab==='pages'?document.pages.map((p,index)=>{
           const original=sourceFor(p);
           return <div key={p.page_no} className={styles.thumbWrap}>
@@ -795,7 +783,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
             <button type="button" className={styles.thumbOps} aria-label={`第 ${index+1} 页操作`} aria-expanded={pageMenuFor===p.page_no} data-page-menu
               onClick={e=>{e.stopPropagation();selectPage(p.page_no);setPageMenuFor(current=>current===p.page_no?null:p.page_no);}}>⋯</button>
             {pageMenuFor===p.page_no&&<div className={styles.thumbMenu} role="menu" data-page-menu>
-              <button type="button" role="menuitem" disabled={reinteracting} onClick={()=>{setPageMenuFor(null);selectPage(controller.addPage(p.page_no,'lesson'));}}>插入教学版式</button>
+              <button type="button" role="menuitem" disabled={reinteracting} onClick={()=>{setPageMenuFor(null);setNewPageAfter(p.page_no);}}>在下方新建页…</button>
               <button type="button" role="menuitem" disabled={reinteracting} onClick={()=>{setPageMenuFor(null);selectPage(controller.duplicatePage(p.page_no));}}>复制本页</button>
               <button type="button" role="menuitem" disabled={reinteracting||index===0} onClick={()=>{setPageMenuFor(null);controller.movePage(p.page_no,index-1);}}>向前移动</button>
               <button type="button" role="menuitem" disabled={reinteracting||index===document.pages.length-1} onClick={()=>{setPageMenuFor(null);controller.movePage(p.page_no,index+1);}}>向后移动</button>
@@ -880,9 +868,11 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                       style={{left:node.x+node.width/2,top:node.y+node.height/2}}
                       onClick={()=>{replacement.current=null;imageSlot.current=node.id;file.current?.click();}}>选择图片</button>)}
                   {box&&canEdit&&unlocked.length>0&&!editingId&&!cropId&&!drawBox&&!movingObject&&!Object.keys(preview).length&&
-                    (unlocked.length>1||primary&&['text','shape','image'].includes(primary.type))&&
-                    <FloatingFormatBar node={unlocked.length===1?primary:null} box={box} scale={scale} pageWidth={page.width}
-                      onStyle={style=>patch({style})} onAlign={align} onGroup={()=>groupSelection(false)} onDelete={remove}
+                    <FloatingFormatBar node={selectedNodes.length===1?primary:null} box={box} scale={scale}
+                      frame={frame} viewport={viewport} unlockedCount={unlocked.length} hasGroup={unlocked.some(node=>!!node.group_id)}
+                      canMoveInside={!!canMoveInside} painterActive={!!painter}
+                      onStyle={style=>patch({style})} onAlign={align} onDistribute={distribute} onGroup={groupSelection}
+                      onDuplicate={duplicate} onDelete={remove} onPainter={startPainter}
                       onCrop={primary?.type==='image'?()=>setCropId(primary.id):undefined}
                       onReplace={primary?.type==='image'?()=>{replacement.current=primary.id;imageSlot.current=null;file.current?.click();}:undefined}/>}
                   {drawBox&&<div className={styles.drawBox} style={{...drawBox,borderWidth:1/scale}}/>}
@@ -931,18 +921,22 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
             ...slide,modified:true,transition:page.transition??null,
           }))});
         }}
-        onInsertPlugin={canEdit?()=>setPluginPickerOpen(true):undefined}
+        pageTab={pageInspector} onPageTab={setPageInspector}
+        onAlign={align} onDistribute={distribute} onLayer={layer} onLayerStep={layerStep} onGroup={groupSelection}
+        canMoveInside={!!canMoveInside} hasGroup={unlocked.some(node=>!!node.group_id)} unlockedCount={unlocked.length}
         disabled={!canEdit||!!(primary&&page.preparation?.frozen_ids?.includes(primary.id))}
         onPatch={patch} onDuplicate={duplicate} onDelete={remove}/>
     </div>
-    <footer className={styles.footer}><span>拖动空白处框选 · Shift 增减选 · Alt 暂停吸附 · 空格/中键平移 · Ctrl+Z 撤销</span>
+    <footer className={styles.footer}>
+      <button ref={helpButton} type="button" className={styles.shortcutButton} aria-expanded={popover==='help'}
+        onClick={()=>togglePopover('help')}><EditorIcon name="help"/>快捷键</button>
+      {popover==='help'&&<EditorPopover anchor={helpButton} label="编辑快捷键" above onClose={closePopover}><ShortcutHelp/></EditorPopover>}
       <div><button disabled={pageIndex===0} onClick={()=>{const previous=document.pages[pageIndex-1];if(previous)selectPage(previous.page_no);}}>上一页</button><span>{pageIndex+1} / {document.pages.length}</span>
         <button disabled={!nextPage} onClick={()=>{if(nextPage)selectPage(nextPage.page_no);}}>下一页</button></div>
       <div className={styles.footerTools}>
         <button aria-pressed={reference} disabled={!source?.image_url} onClick={()=>{setReference(!reference);setEditingId(null);}}>原稿对照</button>
         <button aria-pressed={panMode} title="放大后拖动画布；也可按住空格或鼠标中键拖动" onClick={()=>{setPanMode(value=>!value);setEditingId(null);}}>平移</button>
         <ZoomControl className={styles.zoomControl} value={zoom} fitValue={fit} min={.25} max={4} step={.1} onChange={setZoom}/>
-        <span className={styles.sync} data-error={!!state.error||!online} data-dirty={state.dirty&&!state.saving} role="status" aria-live="polite">{syncText}</span>
       </div></footer>
     {relayoutOpen&&createPortal(<div className={styles.relayoutBackdrop} onClick={()=>setRelayoutOpen(false)}>
       <section className={styles.relayoutPanel} role="dialog" aria-modal="true" aria-label="智能重排"
@@ -978,12 +972,22 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
           [primary?.locked?'解锁':'锁定',()=>patch({locked:!primary?.locked})],['删除',remove],
         ] as const:[
           ['新建文本框',()=>add('text')],['切换本页版式',()=>setRelayoutOpen(true)],
-          ['修改背景色',()=>window.document.querySelector<HTMLInputElement>('[data-free-editor] [aria-label="页面背景色"]')?.click()],
+          ['修改背景色',()=>{
+            flushSync(()=>setPageInspector('page'));
+            editorRoot.current?.querySelector<HTMLInputElement>('[aria-label="页面背景色"]')?.click();
+          }],
          ] as const),...(clipboard.current?[['粘贴对象',()=>void pasteNodes(clipboard.current!).catch(error=>setMessage(errorMessage(error)))] as const]:[]) ]
           .map(([label,action],index)=><button key={label} type="button" autoFocus={index===0}
           onClick={()=>{setContextMenu(null);action();}}>{label}</button>)}
       </div>
     </div>,window.document.body)}
+    {newPageAfter!==null&&<NewPageModal width={page.width} height={page.height} currentTheme={document.theme}
+      onClose={()=>setNewPageAfter(null)}
+      onConfirm={(layout,options)=>{
+        const created=controller.addPage(newPageAfter,layout,options);
+        setNewPageAfter(null);
+        selectPage(created);
+      }}/>}
     {pluginPickerOpen&&canEdit&&<WorkshopPluginPicker key={page.page_no} onSelect={addWorkshopPlugin} onClose={()=>setPluginPickerOpen(false)}/>}
   </div>;
 }

@@ -16,9 +16,11 @@ from uuid import uuid4
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from ..accounts import bind_workspace_session, resolve_auth_session
 from ..db.models import SessionRecord
 from ..schemas.api_models import SessionInfo
 from ..schemas.common import iso_after, to_iso, utc_now
+from ..schemas.errors import ApiError
 from ..settings import get_settings
 from . import API_PREFIX, DBDep, SessionDep, ok
 
@@ -36,16 +38,32 @@ def create_session(request: Request, db: DBDep) -> JSONResponse:
     """
 
     settings = get_settings()
-    now = utc_now()
-    session = SessionRecord(
-        id=f"ses_{uuid4().hex}",
-        csrf_token=secrets.token_urlsafe(32),
-        created_at=to_iso(now),
-        expires_at=iso_after(settings.session_ttl_hours, base=now),
-        retention_hours=settings.material_retention_hours,
-    )
-    db.add(session)
-    db.commit()
+    raw_auth = request.cookies.get(settings.auth_cookie_name)
+    auth_user_id: str | None = None
+    if raw_auth:
+        try:
+            auth_user_id = resolve_auth_session(db, raw_auth, touch=False).user_id
+        except ApiError:
+            auth_user_id = None
+
+    if auth_user_id:
+        session = bind_workspace_session(
+            db,
+            user_id=auth_user_id,
+            visitor_session_id=request.cookies.get(settings.session_cookie_name),
+        )
+    else:
+        now = utc_now()
+        session = SessionRecord(
+            id=f"ses_{uuid4().hex}",
+            user_id=None,
+            csrf_token=secrets.token_urlsafe(32),
+            created_at=to_iso(now),
+            expires_at=iso_after(settings.session_ttl_hours, base=now),
+            retention_hours=settings.material_retention_hours,
+        )
+        db.add(session)
+        db.commit()
 
     response = ok(
         request,

@@ -1,5 +1,5 @@
 /**
- * mockClient.ts —— 离线 mock 实现（`VITE_API_BASE` 为空时启用）
+ * mockClient.ts —— 离线 mock 实现（仅当 `VITE_USE_MOCK=true` 时启用）
  *
  * 数据加载方案（对应任务书第 4 项要求）：
  *  1. 运行时优先读仓库根的 fixtures：
@@ -1771,14 +1771,25 @@ export function createMockClient(options: MockClientOptions): ApiClient {
       return { material_id: materialId, job_id: jobId };
     },
 
-    async listMaterials(limit) {
+    async listMaterials(limit, offset) {
       await ensureFixturesLoaded();
       const max = normalizeLimit(limit);
-      const items = [...materials.values()]
+      const safeOffset = offset !== undefined && Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+      const all = [...materials.values()]
         .map((record) => summarizeRecord(record))
-        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-        .slice(0, max);
-      return { items, retention_expires_at: nowIso(24 * HOUR_MS) };
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      const total = all.length;
+      const totalSlides = all.reduce((sum, item) => sum + Math.max(0, item.page_count), 0);
+      const items = all.slice(safeOffset, safeOffset + max);
+      return {
+        items,
+        retention_expires_at: nowIso(24 * HOUR_MS),
+        total,
+        total_slides: totalSlides,
+        offset: safeOffset,
+        limit: max,
+        has_more: safeOffset + items.length < total,
+      };
     },
 
     async getMaterial(materialId) {

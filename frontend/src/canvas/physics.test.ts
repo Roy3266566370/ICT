@@ -299,7 +299,24 @@ test('非有限输入与负 t 不抛异常，全部返回有限数', () => {
   allFinite(inclineBodyAt(bad, bad, bad, bad, bad, bad));
   allFinite(collision1DAt(bad, bad, bad, bad, bad, bad));
   allFinite(forcedSpringAt(bad, bad, bad, bad, bad, bad));
-  allFinite(forcedSpringAt(10, 1, 0, 1, Math.sqrt(10), 0));
+  const secular0 = forcedSpringAt(10, 1, 0, 1, Math.sqrt(10), 0);
+  assert.equal(secular0.resonant, true);
+  assert.equal(secular0.amplitude, Number.POSITIVE_INFINITY);
+  allFinite({ x: secular0.x, v: secular0.v, ke: secular0.ke, pe: secular0.pe, drive: secular0.drive });
+
+  const w0 = Math.sqrt(10);
+  const tSec = 1.4;
+  const secularT = forcedSpringAt(10, 1, 0, 1, w0, tSec);
+  assert.equal(secularT.resonant, true);
+  assert.equal(secularT.amplitude, Number.POSITIVE_INFINITY);
+  const expectedX = (1 / (2 * w0)) * tSec * Math.sin(w0 * tSec);
+  const expectedV = (1 / (2 * w0)) * (Math.sin(w0 * tSec) + w0 * tSec * Math.cos(w0 * tSec));
+  close(secularT.x, expectedX, 1e-12);
+  close(secularT.v, expectedV, 1e-12);
+  close(secularT.ke, 0.5 * expectedV * expectedV, 1e-12);
+  close(secularT.pe, 0.5 * 10 * expectedX * expectedX, 1e-12);
+
+  for (const p of resonanceCurve(10, 1, 0, 1)) allFinite(p);
   for (const p of resonanceCurve(bad, bad, bad, bad)) allFinite(p);
   for (const v of waveSamples(bad, bad, bad, 'travel', bad)) assert.ok(Number.isFinite(v));
   for (const v of waveSamples(1, 1, 1, 'standing', -1, 8)) assert.ok(Number.isFinite(v));

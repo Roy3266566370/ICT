@@ -264,14 +264,23 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
       const draft = await drafts.read({sourceKey: document.source_key ?? '', revision: document.revision});
       if (!alive) return;
       active = new DocumentController(document, {
-        save: (revision, operation, changes) => patchDocument(materialId, revision, operation, changes),
+        save: async (revision, operation, changes) => {
+          const saved = await patchDocument(materialId, revision, operation, changes);
+          if (changes.some((change) => {
+            const kind = change.page_action?.kind;
+            return kind === 'add_page' || kind === 'delete_page' || kind === 'duplicate_page' || kind === 'restore_page';
+          })) {
+            void queryClient.invalidateQueries({ queryKey: keys.materialsRoot() });
+          }
+          return saved;
+        },
         persist: (base, current) => drafts.write(base, current),
       });
       if (draft) active.recoverDraft(draft.base, draft.document);
       setController(active);
     }).catch(error => { if (alive) setLoadError(errorMessage(error)); });
     return () => { alive = false; active?.dispose(); };
-  }, [loadEditor, loadAttempt, materialId, scope]);
+  }, [loadEditor, loadAttempt, materialId, scope, queryClient, keys]);
   useEffect(() => {
     const changed = () => { if (document.fullscreenElement !== wrapper.current) setProjecting(false); };
     document.addEventListener('fullscreenchange', changed);

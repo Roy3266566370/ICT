@@ -368,6 +368,24 @@ class Settings(BaseSettings):
         le=10,
         description="单个验证码允许的错误尝试次数，超过后立即作废",
     )
+    auth_login_window_seconds: int = Field(
+        default=900,
+        ge=10,
+        le=86400,
+        description="登录失败统计滑动窗口（秒），默认 15 分钟",
+    )
+    auth_login_max_ip_failures: int = Field(
+        default=20,
+        ge=1,
+        le=10000,
+        description="窗口期内单客户端 IP 允许的最大登录失败次数",
+    )
+    auth_login_max_identifier_failures: int = Field(
+        default=8,
+        ge=1,
+        le=10000,
+        description="窗口期内单登录标识（用户名/邮箱）允许的最大登录失败次数",
+    )
 
     # --- 账号头像（只允许 JPG / PNG / WebP，服务端统一重编码）---
     avatar_max_bytes: int = Field(

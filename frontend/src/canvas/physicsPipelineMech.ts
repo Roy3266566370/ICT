@@ -1183,6 +1183,7 @@ const oscillationResonance: ScienceStage = {
     const end = (4 * Math.PI) / p.wd;
     const w0 = Math.sqrt(p.k / p.m);
     const steady = forcedSpringAt(p.k, p.m, p.c, p.f0, p.wd, 0);
+    const undamped = p.c <= 1e-12 && p.f0 > 0;
     const curve = resonanceCurve(p.k, p.m, p.c, p.f0);
     const curveMax = Math.max(1e-6, ...curve.map((c) => c.amplitude));
     const wdHi = curve[curve.length - 1]?.wd ?? 1;
@@ -1191,8 +1192,14 @@ const oscillationResonance: ScienceStage = {
     const timePoint = (i: number, x: number): [number, number] => [30 + (i / (FRAMES - 1)) * 160, 130 - (x / xMax) * 80];
     const curvePoint = (wd: number, amplitude: number): [number, number] => [
       230 + ((wd - 0.1) / Math.max(wdHi - 0.1, 1e-6)) * 140,
-      200 - (amplitude / curveMax) * 150,
+      200 - (Math.min(amplitude, curveMax) / curveMax) * 150,
     ];
+    const curveBranches = undamped
+      ? [curve.filter((c) => c.wd < w0 - 1e-6), curve.filter((c) => c.wd > w0 + 1e-6)].filter((seg) => seg.length > 0)
+      : [curve];
+    const markerAmp = steady.resonant || !Number.isFinite(steady.amplitude) ? curveMax : steady.amplitude;
+    const ampLabel = steady.resonant ? '∞（无阻尼共振发散）' : `${fmt(steady.amplitude)} m`;
+    const peakLabel = undamped ? '∞（渐近发散）' : `${fmt(curveMax)} m`;
     const wdX = 230 + ((p.wd - 0.1) / Math.max(wdHi - 0.1, 1e-6)) * 140;
     const frames = samples.map((sample, i) => {
       const trace = samples.slice(0, i + 1).map((s, j) => timePoint(j, s.x));
@@ -1204,27 +1211,27 @@ const oscillationResonance: ScienceStage = {
           pathOf(trace, COLOR.big),
           pathOf(drive, COLOR.grid, true),
           line(230, 200, 380, 200, COLOR.axis),
-          pathOf(curve.map((c) => curvePoint(c.wd, c.amplitude)), COLOR.energy),
+          ...curveBranches.map((seg) => pathOf(seg.map((c) => curvePoint(c.wd, c.amplitude)), COLOR.energy)),
           line(wdX, 40, wdX, 200, COLOR.drag, true),
         ],
         points: [
           dot(...timePoint(i, sample.x), COLOR.big, 4),
-          dot(...curvePoint(p.wd, steady.amplitude), COLOR.drag, 5),
+          dot(...curvePoint(p.wd, markerAmp), COLOR.drag, 5),
         ],
         labels: [
           labelAt(30, 24, 'x–t（灰虚线为驱动力）'),
           labelAt(230, 24, 'A–ωd 幅频谱'),
           labelAt(230, 222, `ω₀ = ${fmt(w0)} rad/s`),
-          labelAt(30, 222, `稳态振幅 A = ${fmt(steady.amplitude)} m`),
+          labelAt(30, 222, steady.resonant ? 'A = ∞（无阻尼共振发散）' : `稳态振幅 A = ${fmt(steady.amplitude)} m`),
         ],
       };
       return frame(`受迫振动 t=${fmt((i / (FRAMES - 1)) * end)}s`, scene, [
         metric('时刻 t', `${fmt((i / (FRAMES - 1)) * end)} s`),
         metric('位移 x', `${fmt(sample.x)} m`),
-        metric('稳态振幅 A', `${fmt(steady.amplitude)} m`, true),
+        metric('稳态振幅 A', ampLabel, true),
         metric('频率比 ωd/ω₀', fmt(p.wd / w0, 3)),
-        metric('相位差 φ', `${fmt(Math.atan2(p.c * p.wd, p.k - p.m * p.wd * p.wd) / DEG, 1)}°`),
-        metric('谱峰振幅', `${fmt(curveMax)} m`),
+        metric('相位差 φ', steady.resonant ? '90°' : `${fmt(Math.atan2(p.c * p.wd, p.k - p.m * p.wd * p.wd) / DEG, 1)}°`),
+        metric('谱峰振幅', peakLabel),
       ]);
     });
     return scienceResult(text, params, frames);

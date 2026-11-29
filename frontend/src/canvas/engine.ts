@@ -13,6 +13,7 @@
  * 行为不变）；求值时把外层输入注入 `boundary` 建一个子 ctx，内部照常回溯。
  * 子 ctx 与父级共享 `visiting`，跨层环同样被截断。
  */
+import { RULE_FRAMES_PORT } from './aiRuleBlock.ts';
 import type { CanvasDoc, CanvasNode, PortValue } from './types.ts';
 import { mul2, paramsM, rot2, IDENT } from './math.ts';
 import { PHYS_TYPES, bodyAt, physCycle, type PhysNodeType } from './physics.ts';
@@ -66,7 +67,12 @@ export function makeCtx(doc: CanvasDoc, live: Map<string, PortValue>): EvalCtx {
 }
 
 /** 求某节点输出端口的当前值；`portId` 缺省 'out'（普通节点唯一输出口） */
-export function evalOutput(ctx: EvalCtx, nodeId: string, portId = 'out'): PortValue | null {
+export function evalOutput(ctx: EvalCtx, nodeId: string, portId?: string): PortValue | null {
+  if (portId === undefined) {
+    const preview = ctx.live.get(`${nodeId}|${RULE_FRAMES_PORT}`);
+    if (preview) return preview;
+    portId = 'out';
+  }
   const key = `${nodeId}|${portId}`;
   if (ctx.cache.has(key)) return ctx.cache.get(key) ?? null;
   if (ctx.visiting.has(key)) return null; // 成环：该路径没有值

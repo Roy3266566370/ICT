@@ -23,6 +23,7 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { AuthUser, ErrorCode, MeResponse, UserProfile } from '@/api/types';
+import { setCustomBlockScope } from '@/canvas/customBlocks';
 import { accountScopeOf, GUEST_SCOPE, type AccountScope } from './accountScope';
 
 export type AccountStatus = 'restoring' | 'authenticated' | 'guest' | 'unavailable';
@@ -142,6 +143,10 @@ export const useAccountSessionStore: UseBoundStore<StoreApi<AccountSessionStore>
 
     clearAccount: () => set(guestSnapshot()),
   }));
+
+useAccountSessionStore.subscribe((state) => {
+  setCustomBlockScope(state.scope);
+});
 
 /** 完整快照（含方法之外的只读字段）。只有确实需要多字段联动的组件才用它。 */
 export function useAccountSession(): AccountSessionSnapshot {

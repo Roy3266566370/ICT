@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { CanvasBoard } from '@/canvas/CanvasBoard.tsx';
-import { NODE_DEFS } from '@/canvas/nodes.tsx';
+import { sanitizeCanvasDoc } from '@/canvas/sanitizeDoc.ts';
 import type { CanvasDoc } from '@/canvas/types.ts';
 import { ForkButton, PlazaCompactActions, usePlazaListing } from '@/components/plaza/SharePlazaBar';
 import { AccountAvatar } from '@/components/account/AccountAvatar';
@@ -39,22 +39,7 @@ export function WorkSharePage(): JSX.Element {
     if (!shareId) return;
     worksApi.getShare(shareId)
       .then((res) => {
-        const d = res.document;
-        d.nodes = d.nodes.filter((n) => NODE_DEFS[n.type] !== undefined).map((n) => {
-          if (!n.sub) return n;
-          const inner = n.sub.nodes.filter((x) => NODE_DEFS[x.type] !== undefined);
-          const innerIds = new Set(inner.map((x) => x.id));
-          return {
-            ...n,
-            sub: {
-              nodes: inner,
-              wires: n.sub.wires.filter((w) => innerIds.has(w.from) && innerIds.has(w.to)),
-              ports: n.sub.ports.filter((p) => innerIds.has(p.id)),
-            },
-          };
-        });
-        const ids = new Set(d.nodes.map((n) => n.id));
-        d.wires = d.wires.filter((w) => ids.has(w.from) && ids.has(w.to));
+        const d = sanitizeCanvasDoc(res.document);
         setDoc(d);
         setAllowFork(res.allow_fork !== false);
         setTitle(res.title || d.title || '未命名作品');

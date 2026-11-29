@@ -275,12 +275,16 @@ function sanitizeFrame(raw: unknown, index: number): PipelineFrame {
       const item = node as Record<string, unknown>;
       const id = graphText(item.id, 48);
       if (!id) return [];
+      const nodeColor = sanitizeColor(item.color ?? item.stroke ?? item.fill);
+      const nodeSelected = Boolean(item.selected || item.inMst || item.inPath || item.visited || item.chosen);
       return [{
         id,
         label: graphText(item.label, 48, id),
         x: Math.max(-20, Math.min(120, finite(item.x))),
         y: Math.max(-20, Math.min(120, finite(item.y))),
         active: Boolean(item.active),
+        ...(nodeSelected ? { selected: true } : {}),
+        ...(nodeColor ? { color: nodeColor } : {}),
       }];
     }) : [],
     edges: Array.isArray(graphRaw.edges) ? graphRaw.edges.slice(0, 300).flatMap((edge) => {
@@ -289,7 +293,18 @@ function sanitizeFrame(raw: unknown, index: number): PipelineFrame {
       const from = graphText(item.from, 48);
       const to = graphText(item.to, 48);
       if (!from || !to) return [];
-      return [{ from, to, active: Boolean(item.active), label: graphText(item.label, 40) }];
+      const edgeColor = sanitizeColor(item.color ?? item.stroke);
+      const edgeSelected = Boolean(item.selected || item.inMst || item.inPath || item.chosen || item.visited);
+      const edgeDashed = Boolean(item.dashed || item.rejected || item.discarded);
+      return [{
+        from,
+        to,
+        active: Boolean(item.active),
+        ...(edgeSelected ? { selected: true } : {}),
+        ...(edgeDashed ? { dashed: true } : {}),
+        ...(edgeColor ? { color: edgeColor } : {}),
+        label: graphText(item.label, 40),
+      }];
     }) : [],
   } : undefined;
   const shapes = sanitizeShapes(frame.shapes);

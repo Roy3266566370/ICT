@@ -721,14 +721,48 @@ function SkeletonArt({ subject }: { subject: Subject }) {
   </svg>;
 }
 
+function DeckCoverArt({ item }: { item: PlazaItem }) {
+  const pid = useId();
+  const color = SUBJECT_COLORS[item.subject] ?? SUBJECT_COLORS.ppt;
+  const pages = item.cover.page_count ?? 1;
+  const darkTheme = item.cover.theme_id === 'midnight' || item.cover.theme_id === 'slate';
+  const slideBg = darkTheme ? '#1e2430' : '#ffffff';
+  const slideStroke = darkTheme ? '#394458' : '#d8d3c4';
+  const textPrimary = darkTheme ? '#e8ecf4' : INK;
+  return <svg {...artProps(pid)}>
+    <PaperBase pid={pid} />
+    <FormulaTag text={`DECK · ${pages}P`} />
+    {/* 叠放幻灯片背页 */}
+    <rect x="64" y="34" width="204" height="128" rx="7" fill="#f3efe4" stroke="#dfd9c8" strokeWidth="1" transform="rotate(2.2 166 98)" />
+    <rect x="58" y="37" width="204" height="128" rx="7" fill="#faf7ef" stroke="#dad4c3" strokeWidth="1" transform="rotate(-1.4 160 101)" />
+    {/* 主幻灯片画幅 */}
+    <rect x="52" y="40" width="204" height="128" rx="7" fill={slideBg} stroke={slideStroke} strokeWidth="1.2" />
+    <rect x="52" y="40" width="204" height="5" rx="2.5" fill={color} opacity="0.88" />
+    {/* 左侧标题与要点骨架 */}
+    <rect x="68" y="58" width="76" height="6" rx="3" fill={textPrimary} opacity="0.78" />
+    <rect x="68" y="72" width="56" height="4" rx="2" fill={FAINT} opacity="0.55" />
+    <rect x="68" y="92" width="64" height="3.5" rx="1.75" fill={FAINT} opacity="0.45" />
+    <rect x="68" y="103" width="58" height="3.5" rx="1.75" fill={FAINT} opacity="0.45" />
+    <rect x="68" y="114" width="48" height="3.5" rx="1.75" fill={FAINT} opacity="0.45" />
+    {/* 右侧内嵌交互插件小窗 */}
+    <rect x="152" y="58" width="88" height="86" rx="5" fill={darkTheme ? '#151a24' : '#fffdf8'} stroke={color} strokeWidth="1" opacity="0.85" />
+    <path d="M162,126 Q182,76 202,108 T230,78" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    <circle cx="202" cy="108" r="2.8" fill={CORAL} />
+    <line x1="162" y1="134" x2="230" y2="134" stroke={FAINT} strokeWidth="1" strokeDasharray="2 2" opacity="0.65" />
+  </svg>;
+}
+
 /**
- * 广场卡封面入口：官方模板插画 → 用户拓扑缩略图 → 骨架兜底。
+ * 广场卡封面入口：官方模板插画 → 通文册幻灯片封面 → 用户拓扑缩略图 → 骨架兜底。
  */
 export function PlazaCoverArt({ item }: { item: PlazaItem }) {
   const template = item.cover.preview_template;
   if (template && OFFICIAL_ART[template]) {
     const Art = OFFICIAL_ART[template];
     return <Art />;
+  }
+  if (item.kind === 'deck') {
+    return <DeckCoverArt item={item} />;
   }
   if (item.cover.topology?.nodes?.length) {
     return <MiniTopologyCover topology={item.cover.topology} subject={item.subject} />;

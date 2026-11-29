@@ -1,6 +1,6 @@
 /** AI 智能计算方块的载荷契约：解析、清洗与默认示例。 */
 
-import type { CanvasDoc, RuleControlSpec, RulePreset, ValueKind } from './types.ts';
+import type { CanvasDoc, PortSpec, RuleControlSpec, RulePreset, ValueKind } from './types.ts';
 
 export type AiRulePreferredView = 'auto' | 'shapes' | 'grid' | 'chart' | 'graph' | 'timeline' | 'table';
 export type RuleSampleProfile = 'limit' | 'differential' | 'quadrature' | 'integralApplications' | 'diskDensity';
@@ -30,6 +30,8 @@ export interface AiRuleBlockPayload {
   inputs?: AiRuleInputPort[];
   /** 可选自定义多输出端口（通过 data.outputs[id] 分流输出） */
   outputs?: AiRuleOutputPort[];
+  /** 新编排可声明 out 的数据类型。旧规则仍将 out 作为实验帧。 */
+  namedOut?: boolean;
   auxiliaryKind?: 'scalar' | 'function2d';
   sampleProfile?: RuleSampleProfile;
   presetSource?: 'text' | { param: string; auxiliaryParam?: string };
@@ -187,6 +189,7 @@ export function normalizeAiRulePayload(value: unknown): AiRuleBlockPayload {
     ...(presets.length ? { presets } : {}),
     ...(inputs.length ? { inputs } : {}),
     ...(outputs.length ? { outputs } : {}),
+    ...(raw.namedOut === true ? { namedOut: true } : {}),
     ...(raw.auxiliaryKind === 'scalar' || raw.auxiliaryKind === 'function2d' ? { auxiliaryKind: raw.auxiliaryKind } : {}),
     ...(raw.sampleProfile === 'limit' || raw.sampleProfile === 'differential'
       || raw.sampleProfile === 'quadrature' || raw.sampleProfile === 'integralApplications' || raw.sampleProfile === 'diskDensity'
@@ -292,3 +295,26 @@ export function defaultAiRulePayload(): AiRuleBlockPayload {
     verificationNote: 'a=1、b=0、c=0 时，x=2 得到 f(x)=4。',
   };
 }
+
+
+/** Canonical ports shared by the canvas runtime and the compose catalog. */
+export function aiRulePorts(payload: AiRuleBlockPayload | null, dir: 'in' | 'out'): PortSpec[] {
+  if (dir === 'in') {
+    if (payload?.inputs?.length) return payload.inputs.map((port) => ({ ...port }));
+    const input: PortSpec[] = [{ id: 'in', label: '上游数据' }];
+    const kind = payload?.auxiliaryKind;
+    if (kind) input.push({ id: 'aux', label: kind === 'scalar' ? '数值' : 'f(x,y)', kind });
+    return input;
+  }
+  if (payload?.namedOut && payload.outputs?.some((port) => port.id === 'out')) return [...payload.outputs];
+  return [
+    { id: 'out', label: '实验数据', kind: 'customFrames' },
+    ...(payload?.outputs?.length ? payload.outputs.filter((port) => port.id !== 'out') : [
+      { id: 'value', label: '主数值', kind: 'scalar' as const },
+      { id: 'series', label: '数据曲线', kind: 'series' as const },
+    ]),
+  ];
+}
+
+// The private live output keeps the rule's own preview independent of its wire contract.
+export const RULE_FRAMES_PORT = ':ruleFrames';

@@ -76,6 +76,10 @@ def test_account_listing_reactions_and_unlist(owner, guest):
     assert owner.patch(listing, headers=owner_auth, json={"allow_fork": False, "pinned": True}).status_code == 200
     assert guest.get(f"/api/v1/creators/{user_id}").json()["data"]["items"][0]["pinned"]
     assert guest.post(f"{share}/fork", headers=_h(guest_session)).status_code == 404
+    # allow_fork=False 时，公开画廊 GET /work-shares 不再向非作者暴露该分享，但作者本人仍可见
+    assert all(i["share_id"] != share_id for i in guest.get("/api/v1/work-shares").json()["data"]["items"])
+    owner_gallery_item = next(i for i in owner.get("/api/v1/work-shares").json()["data"]["items"] if i["share_id"] == share_id)
+    assert owner_gallery_item["allow_fork"] is False and owner_gallery_item["can_delete"] is True
     assert owner.delete(listing, headers=owner_auth).status_code == 204
     assert guest.get(share).status_code == 200
     assert guest.get(f"/api/v1/plaza/shares/{share_id}").status_code == 404
@@ -197,3 +201,30 @@ def test_workshop_listing_cover_topology_and_source_filter(owner, guest):
     creator_decks = guest.get(f"/api/v1/creators/{user_id}?kind=deck").json()["data"]
     assert creator_decks["items"] == []
     assert creator_decks["stats"]["count"] == 0
+
+
+def test_plaza_revoke_listing_share_invalidates_both_plaza_and_share_url(owner, guest):
+    from .test_workshop import _create
+
+    session = _session(owner)
+    _, owner_auth = _account(owner, "plaza_revoker")
+    work_id = _create(owner, session)["work_id"]
+    pub_ws = owner.post(f"/api/v1/works/{work_id}/publish", headers=_h(session), json={"subject": "math"})
+    assert pub_ws.status_code == 201
+    ws_listing_id = pub_ws.json()["data"]["plaza_item_id"]
+    ws_share_id = pub_ws.json()["data"]["share_id"]
+    assert guest.get(f"/api/v1/work-shares/{ws_share_id}").status_code == 200
+    assert owner.delete(f"/api/v1/plaza/items/{ws_listing_id}/share", headers=owner_auth).status_code == 204
+    assert guest.get(f"/api/v1/work-shares/{ws_share_id}").status_code == 404
+    assert guest.get(f"/api/v1/plaza/shares/{ws_share_id}").status_code == 404
+
+    deck = owner.post("/api/v1/materials/blank", headers=_h(session), json={"title": "可撤销课件", "template_id": "lecture"})
+    assert deck.status_code == 201
+    mat_id = deck.json()["data"]["material_id"]
+    pub_deck = owner.post(f"/api/v1/materials/{mat_id}/publish", headers=_h(session), json={"plaza": {"subject": "ppt"}})
+    assert pub_deck.status_code == 201
+    deck_listing_id = pub_deck.json()["data"]["plaza_item_id"]
+    deck_share_id = pub_deck.json()["data"]["share_id"]
+    assert guest.get(f"/api/v1/p/{deck_share_id}").status_code == 200
+    assert owner.delete(f"/api/v1/plaza/items/{deck_listing_id}/share", headers=owner_auth).status_code == 204
+    assert guest.get(f"/api/v1/p/{deck_share_id}").status_code == 404

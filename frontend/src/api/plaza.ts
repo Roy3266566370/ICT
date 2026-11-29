@@ -17,5 +17,6 @@ export const plazaApi = {
   react: (id: string, kind: 'like' | 'bookmark') => accountWrite<PlazaItem>('/plaza/items/' + id + '/react', 'POST', { kind }),
   edit: (id: string, options: Partial<ListingOptions> & { title?: string; pinned?: boolean }) => accountWrite<PlazaItem>('/plaza/items/' + id, 'PATCH', options),
   unlist: (id: string) => accountWrite<void>('/plaza/items/' + id, 'DELETE'),
+  revokeShare: (id: string) => accountWrite<void>('/plaza/items/' + id + '/share', 'DELETE'),
   forkDeck: (shareId: string) => requestJson<{ material_id: string }>(P + '/p/' + encodeURIComponent(shareId) + '/fork', { method: 'POST' }),
 };

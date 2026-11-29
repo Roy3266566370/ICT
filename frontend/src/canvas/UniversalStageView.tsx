@@ -4,7 +4,7 @@ import type { NodeDef } from './nodes.tsx';
 import type { NodeType } from './types.ts';
 import { PipelineFrameDetails } from './Lab408PipelineNode.tsx';
 import { Timeline } from './Lab408SimNodes.tsx';
-import { Notice } from './BlockPrimitives.tsx';
+import { LineChart, Notice } from './BlockPrimitives.tsx';
 import styles from './blocks.module.css';
 
 export function UniversalStageViewBody(props: NodeBodyProps): JSX.Element {
@@ -12,8 +12,11 @@ export function UniversalStageViewBody(props: NodeBodyProps): JSX.Element {
   const input = props.values.in;
   const [raw, setRaw] = useState(0);
   const [playing, setPlaying] = useState(false);
+  if (input?.kind === 'scalar') return <output aria-label="数值读数">{Number(input.v.toPrecision(8))}</output>;
+  if (input?.kind === 'series') return <LineChart labels={input.labels} compact={inCard}
+    series={[{ name: input.title, values: input.values }]} ariaLabel={input.title || '序列曲线'} />;
   if (input?.kind !== 'customFrames') {
-    return <Notice>把「AI 智能计算方块」的实验数据输出接到通用舞台。</Notice>;
+    return <Notice>连接数值、序列曲线或实验数据。</Notice>;
   }
   const frames = input.result.frames;
   const last = Math.max(0, frames.length - 1);
@@ -46,7 +49,7 @@ export function UniversalStageViewBody(props: NodeBodyProps): JSX.Element {
 export const UNIVERSAL_STAGE_DEFS: Partial<Record<NodeType, NodeDef>> = {
   universalStageView: {
     title: '通用多形态舞台', badge: '视图', width: 400,
-    inputs: [{ id: 'in', label: '实验数据', kind: 'customFrames' }],
+    inputs: [{ id: 'in', label: '数值、序列或实验数据', accepts: ['scalar', 'series', 'customFrames'] }],
     Body: UniversalStageViewBody,
   },
 };

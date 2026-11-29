@@ -35,6 +35,7 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
   const [listAttempt, setListAttempt] = useState(0);
   const [openingWork, setOpeningWork] = useState<string>();
   const [detailFailed, setDetailFailed] = useState(false);
+  const [detailErrorMessage, setDetailErrorMessage] = useState('');
   const detailRequest = useRef(0);
   const select = useRef(onSelect);
   select.current = onSelect;
@@ -77,6 +78,7 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
     setGallery(null);
     setListFailed(false);
     setDetailFailed(false);
+    setDetailErrorMessage('');
     setOpeningWork(undefined);
   };
   const close = () => {
@@ -102,18 +104,32 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
   };
 
   const openShare = async (share: ShareSummary) => {
+    if (share.allow_fork === false && !share.can_delete) {
+      setDetailErrorMessage('作者已关闭该作品的复刻与嵌入复用。');
+      setDetailFailed(true);
+      return;
+    }
     const request = ++detailRequest.current;
     setOpeningWork(share.share_id);
     setDetailFailed(false);
+    setDetailErrorMessage('');
     try {
       const data = await worksApi.getShare(share.share_id);
       if (request !== detailRequest.current) return;
+      if (data.allow_fork === false && !share.can_delete) {
+        setDetailErrorMessage('作者已关闭该作品的复刻与嵌入复用。');
+        setDetailFailed(true);
+        return;
+      }
       select.current({
         kind: 'custom-work', name: data.title || share.title || '公开作品', category: '公开画廊',
         work_id: data.work_id, doc: data.document,
       });
     } catch {
-      if (request === detailRequest.current) setDetailFailed(true);
+      if (request === detailRequest.current) {
+        setDetailErrorMessage('');
+        setDetailFailed(true);
+      }
     } finally {
       if (request === detailRequest.current) setOpeningWork(undefined);
     }
@@ -121,7 +137,9 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleWorks = works?.filter(work => work.title.toLowerCase().includes(normalizedQuery));
-  const visibleGallery = gallery?.filter(share => share.title.toLowerCase().includes(normalizedQuery));
+  const visibleGallery = gallery?.filter(
+    share => (share.allow_fork !== false || share.can_delete) && share.title.toLowerCase().includes(normalizedQuery),
+  );
   const filtered = useMemo(() => {
     return WORKSHOP_PLUGIN_CATALOG.filter((item) => {
       if (category !== '全部' && item.category !== category) return false;
@@ -184,7 +202,7 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
                 <strong>{share.title || '未命名作品'}</strong>
                 <p>{openingWork === share.share_id ? '正在载入快照…' : `${share.node_count} 个积木 · 发布快照${share.forks ? ` · 已被改造 ${share.forks} 次` : ''}`}</p>
               </button>)}
-            {detailFailed && <p className={styles.empty} role="alert">暂时无法打开这件公开作品，请重试。</p>}
+            {detailFailed && <p className={styles.empty} role="alert">{detailErrorMessage || '暂时无法打开这件公开作品，请重试。'}</p>}
           </> : showWorks ? <>
             {listFailed ? <div className={styles.empty} role="status">暂时无法读取作品。 <button type="button" onClick={() => {
               setListFailed(false);

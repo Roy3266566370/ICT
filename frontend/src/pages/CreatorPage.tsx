@@ -14,7 +14,7 @@ export default function CreatorPage() {
   const user = useAccountUser();
   const query = useInfiniteQuery({
     queryKey: ['plaza', 'creator', userId, user?.user_id],
-    queryFn: ({ pageParam }) => plazaApi.creator(userId, pageParam, 'workshop'),
+    queryFn: ({ pageParam }) => plazaApi.creator(userId, pageParam),
     initialPageParam: 0,
     getNextPageParam: (page, all) => page.has_more ? all.reduce((sum, value) => sum + value.items.length, 0) : undefined,
     retry: false,

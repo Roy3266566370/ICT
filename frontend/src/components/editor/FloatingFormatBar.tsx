@@ -1,32 +1,80 @@
+import {useLayoutEffect,useRef,type RefObject} from 'react';
 import type {SceneNode,TextStyle} from '@/document/types';
 import type {Box} from './canvasGestures';
+import {ALIGN_ACTIONS,EditorIcon,type EditorIconName} from './EditorIcons';
 import styles from './FreeDeckEditor.module.css';
 
-export function FloatingFormatBar({node,box,scale,pageWidth,onStyle,onAlign,onGroup,onCrop,onReplace,onDelete}:{
-  node:SceneNode|null;box:Box;scale:number;pageWidth:number;onStyle:(style:Partial<TextStyle>)=>void;
-  onAlign:(mode:string)=>void;onGroup:()=>void;onCrop?:()=>void;onReplace?:()=>void;onDelete:()=>void;
-}){
-  const width=260;
-  const left=Math.max(0,Math.min(box.x,pageWidth-width/scale));
-  const top=box.y<36/scale?box.y+box.height+6/scale:box.y-34/scale;
-  return <div className={styles.formatBar} data-editor-control role="toolbar" aria-label="对象快捷格式"
-    onPointerDown={event=>event.stopPropagation()} style={{left,top,transform:`scale(${1/scale})`}}>
-    {node?.type==='text'||node?.type==='shape'?<>
-      <button type="button" aria-label="快捷缩小字号" onClick={()=>onStyle({font_size:Math.max(1,(node.style.font_size??24)-2)})}>A−</button>
-      <button type="button" aria-label="快捷放大字号" onClick={()=>onStyle({font_size:Math.min(500,(node.style.font_size??24)+2)})}>A+</button>
-      {(['bold','italic','underline'] as const).map((key,index)=><button key={key} type="button"
-        aria-label={['快捷加粗','快捷斜体','快捷下划线'][index]} aria-pressed={!!node.style[key]}
-        onClick={()=>onStyle({[key]:!node.style[key]})}>{['B','I','U'][index]}</button>)}
-      <input type="color" aria-label="快捷文字色" value={node.style.color?.startsWith('#')?node.style.color:'#18233d'}
-        onChange={event=>onStyle({color:event.target.value})}/>
-    </>:node?.type==='image'?<>
-      <button type="button" onClick={onCrop}>裁剪</button><button type="button" onClick={onReplace}>替换</button>
-    </>:!node&&<>
-      <button type="button" onClick={()=>onAlign('left')}>左对齐</button>
-      <button type="button" onClick={()=>onAlign('center')}>居中</button>
-      <button type="button" onClick={()=>onAlign('right')}>右对齐</button>
-      <button type="button" onClick={onGroup}>组合</button>
-    </>}
-    <button type="button" aria-label="快捷删除对象" onClick={onDelete}>删除</button>
+interface Props {
+  node:SceneNode|null;box:Box;scale:number;
+  frame:RefObject<HTMLDivElement>;viewport:RefObject<HTMLDivElement>;
+  unlockedCount:number;hasGroup:boolean;canMoveInside:boolean;painterActive:boolean;
+  onStyle:(style:Partial<TextStyle>)=>void;
+  onAlign:(mode:string)=>void;onDistribute:(axis:'h'|'v')=>void;onGroup:(ungroup:boolean)=>void;
+  onCrop?:()=>void;onReplace?:()=>void;onDelete:()=>void;onDuplicate:()=>void;onPainter:(repeat:boolean)=>void;
+}
+
+export function FloatingFormatBar({node,box,scale,frame,viewport,unlockedCount,hasGroup,canMoveInside,painterActive,
+  onStyle,onAlign,onDistribute,onGroup,onCrop,onReplace,onDelete,onDuplicate,onPainter}:Props){
+  const bar=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    const toolbar=bar.current, slide=frame.current, view=viewport.current;
+    if(!toolbar||!slide||!view)return;
+    const position=()=>{
+      const page=slide.getBoundingClientRect(), clip=view.getBoundingClientRect();
+      const left=Math.max(page.left,clip.left)+4, right=Math.min(page.right,clip.right)-4;
+      const top=Math.max(page.top,clip.top)+4, bottom=Math.min(page.bottom,clip.bottom)-4;
+      toolbar.style.maxWidth=`${Math.max(0,right-left)}px`;
+      const height=toolbar.offsetHeight, width=toolbar.offsetWidth;
+      toolbar.style.visibility=right-left>=width&&bottom-top>=height?'visible':'hidden';
+      const above=page.top+box.y*scale-height-9;
+      const desiredY=above>=top?above:page.top+(box.y+box.height)*scale+9;
+      const x=Math.max(left,Math.min(page.left+box.x*scale,right-width));
+      const y=Math.max(top,Math.min(desiredY,bottom-height));
+      toolbar.style.left=`${(x-page.left)/scale}px`;
+      toolbar.style.top=`${(y-page.top)/scale}px`;
+    };
+    const observer=new ResizeObserver(position);
+    observer.observe(view);observer.observe(toolbar);
+    position();
+    view.addEventListener('scroll',position);
+    window.addEventListener('resize',position);
+    return ()=>{observer.disconnect();view.removeEventListener('scroll',position);window.removeEventListener('resize',position);};
+  },[box,scale,frame,viewport]);
+
+  const iconButton=(icon:EditorIconName,label:string,onClick:()=>void)=>
+    <button type="button" key={icon} aria-label={label} title={label} onClick={onClick}><EditorIcon name={icon}/></button>;
+  const text=node&&(node.type==='text'||node.type==='shape'&&!node.whole_group);
+  return <div ref={bar} className={styles.formatBar} data-editor-control role="toolbar" aria-label="对象快捷格式"
+    onPointerDown={event=>event.stopPropagation()} style={{transform:`scale(${1/scale})`}}>
+    <div className={styles.formatGroup}>
+      {text&&node&&<>
+        {iconButton('smaller','快捷缩小字号',()=>onStyle({font_size:Math.max(1,(node.style.font_size??24)-2)}))}
+        {iconButton('larger','快捷放大字号',()=>onStyle({font_size:Math.min(500,(node.style.font_size??24)+2)}))}
+        {(['bold','italic','underline'] as const).map((key,index)=><button key={key} type="button"
+          aria-label={['快捷加粗','快捷斜体','快捷下划线'][index]} title={['加粗','斜体','下划线'][index]}
+          aria-pressed={!!node.style[key]} onClick={()=>onStyle({[key]:!node.style[key]})}><EditorIcon name={key}/></button>)}
+        <input type="color" aria-label="快捷文字色" title="文字颜色" value={node.style.color?.startsWith('#')?node.style.color:'#18233d'}
+          onChange={event=>onStyle({color:event.target.value})}/>
+        <button type="button" aria-label="格式刷" title="格式刷，双击连续套用" aria-pressed={painterActive}
+          onClick={()=>onPainter(false)} onDoubleClick={()=>onPainter(true)}><EditorIcon name="brush"/></button>
+      </>}
+      {node?.type==='image'&&<>
+        {onCrop&&iconButton('crop','裁剪',onCrop)}
+        {onReplace&&iconButton('replace','替换',onReplace)}
+      </>}
+      {node?.type==='shape'&&!text&&<input type="color" title="填充颜色" aria-label="快捷填充色"
+        value={node.style.fill?.startsWith('#')?node.style.fill:'#e9e4ff'} onChange={event=>onStyle({fill:event.target.value})}/>}
+      {unlockedCount>=2&&ALIGN_ACTIONS.slice(0,3).map(([id,label])=>iconButton(id,label,()=>onAlign(id)))}
+      {unlockedCount>=3&&<>
+        {iconButton('distributeH','横向等距',()=>onDistribute('h'))}
+        {iconButton('distributeV','纵向等距',()=>onDistribute('v'))}
+      </>}
+      {(unlockedCount>=2||hasGroup)&&iconButton(hasGroup?'ungroup':'group',hasGroup?'取消组合':'组合',()=>onGroup(hasGroup))}
+      {canMoveInside&&<button type="button" className={styles.insideAction} onClick={()=>onAlign('inside-slide')}><EditorIcon name="inside"/>移入幻灯片</button>}
+    </div>
+    <div className={styles.formatGroup}>
+      {node&&iconButton('copy','快捷复制对象',onDuplicate)}
+      {iconButton('trash','快捷删除对象',onDelete)}
+    </div>
   </div>;
 }

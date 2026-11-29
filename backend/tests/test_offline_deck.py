@@ -56,6 +56,22 @@ def test_offline_output_fits_the_html_reimport_limit(tmp_path, monkeypatch):
     assert error.value.code == ErrorCode.LIMIT_EXCEEDED
 
 
+def test_offline_output_falls_back_to_view_only_when_backup_is_too_large(tmp_path, monkeypatch):
+    from app import project_package
+
+    for filename in ('runtime.js', 'runtime.css'):
+        (tmp_path / filename).write_text('/* runtime */', encoding='utf-8')
+    monkeypatch.setattr(offline, 'ASSETS', tmp_path)
+    monkeypatch.setattr(project_package, 'MAX_PACKAGE_BYTES', 1_200)
+    snapshot = {'title': '离线课件', 'pages': [{'page_no': 1}], 'scene_document': {'pages': []}}
+    exported = offline.render_offline_deck(snapshot, 'material', lambda *_: None)
+    assert '"viewOnly": true' in exported
+    assert 'id="offline-root"' in exported
+    assert 'id="project-backup"' not in exported
+    with pytest.raises(project_package.ProjectPackageError, match='仅供展示'):
+        project_package.import_offline_html(exported.encode('utf-8'), session_id='viewer', db=None)
+
+
 def test_export_preserves_executable_spec_and_slide_geometry():
     spec = {'spec_version':'1.0','object_id':'formula','kind':'parametric',
       'parameters':[{'id':'x','label':'x','default':3,'source':{'page':2,'element_id':'p02_s01','bbox':None,'status':'original','excerpt':'y=x^2'}}],

@@ -13,21 +13,23 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import { plazaApi } from '@/api/plaza';
-import { WORKSHOP_SUBJECTS, SUBJECT_COLORS, type ListingOptions, type PlazaItem } from '@/api/plazaTypes';
+import { SUBJECTS, SUBJECT_COLORS, type ListingOptions } from '@/api/plazaTypes';
 import { worksApi } from '@/api/works';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
 import { PlazaCards } from '@/components/plaza/PlazaCards';
 import { PlazaSpotlight } from '@/components/plaza/PlazaSpotlight';
-import { PlazaSpecimenSection } from '@/components/plaza/PlazaSpecimenSection';
+import { countMatchingSpecimens, PlazaSpecimenSection } from '@/components/plaza/PlazaSpecimenSection';
 import { MoreButton, usePlazaPages } from '@/components/plaza/plazaQueries';
 import { PublishDialog } from '@/components/plaza/PublishDialog';
-import { useAccountUser } from '@/state/accountSession';
+import { useAccountScope, useAccountUser } from '@/state/accountSession';
+import { readSpacePreferences, subjectLabelToCategory } from '@/state/spacePreferences';
 import { ALL_ITEMS, isValidTemplateCategory, type TemplateCategory } from '@/pages/workshop/specimenCatalog';
 import styles from '@/components/plaza/Plaza.module.css';
 
 type PlazaTab = 'all' | 'specimens' | 'community';
 
 const COMMUNITY_SORTS = { featured: '推荐精选', forks: '最多复刻', latest: '最新发布' } as const;
+const COMMUNITY_KINDS = { '': '全部形态', workshop: '定象坊沙盘', deck: '通文册课件' } as const;
 
 /** 「发布我的教具」选器:只拉取并展示定象坊作品,不再混入通文册课件。 */
 function PublishPicker({ close }: { close: () => void }) {
@@ -103,11 +105,13 @@ function writePlazaReturnState(state: PlazaReturnState): void {
 
 export default function PlazaPage() {
   const user = useAccountUser();
+  const scope = useAccountScope();
   const navigate = useNavigate();
   const location = useLocation();
   const navigationType = useNavigationType();
   const [searchParams, setSearchParams] = useSearchParams();
   const savedReturn = useRef<PlazaReturnState | null>(readPlazaReturnState());
+  const restoreScroll = useRef(navigationType === 'POP' || (location.state as { restoreScroll?: boolean } | null)?.restoreScroll === true);
   const hasExplicitParams = searchParams.has('tab') || searchParams.has('subject')
     || searchParams.has('topic') || searchParams.has('q') || searchParams.has('page');
 
@@ -115,13 +119,18 @@ export default function PlazaPage() {
   const tabParam = searchParams.get('tab');
   const tab: PlazaTab = tabParam === 'specimens' || tabParam === 'community' ? tabParam : 'all';
   const subjectParam = searchParams.get('subject');
+  const preferredSpecimenCategory = subjectLabelToCategory(readSpacePreferences(scope).defaultSubject);
   const specimenCategory: TemplateCategory = isValidTemplateCategory(subjectParam)
     ? subjectParam
-    : (!hasExplicitParams && savedReturn.current ? savedReturn.current.subject : 'all');
+    : (!hasExplicitParams && savedReturn.current
+        ? savedReturn.current.subject
+        : (tab === 'specimens' && subjectParam === null ? preferredSpecimenCategory : 'all'));
   const topicFilter = searchParams.get('topic')
     ?? (!hasExplicitParams && savedReturn.current ? savedReturn.current.topic : '');
   const csubject = searchParams.get('csubject')
     ?? (!hasExplicitParams && savedReturn.current ? savedReturn.current.csubject : '');
+  const ckindParam = searchParams.get('ckind');
+  const ckind: '' | 'workshop' | 'deck' = ckindParam === 'workshop' || ckindParam === 'deck' ? ckindParam : '';
   const sortParam = searchParams.get('sort');
   const sort: keyof typeof COMMUNITY_SORTS = sortParam === 'forks' || sortParam === 'latest' ? sortParam
     : (!hasExplicitParams && savedReturn.current && (savedReturn.current.sort === 'forks' || savedReturn.current.sort === 'latest')
@@ -195,11 +204,12 @@ export default function PlazaPage() {
     queryKey: ['plaza', 'spotlight', user?.user_id],
     queryFn: () => plazaApi.list(new URLSearchParams({ kind: 'workshop', source: 'official', sort: 'featured', limit: '8' })),
   });
-  // 社区作品:tab=all 时只取前 6 件精选;tab=community 时全量分页
+  // 社区作品:tab=all 时只取前 6 件精选;tab=community 时全量分页（同时支持定象坊沙盘与通文册课件）
   const inCommunityTab = tab === 'community';
-  const communityQuery = usePlazaPages(['gallery', user?.user_id, tab, csubject, sort, q], offset => {
-    const params = new URLSearchParams({ kind: 'workshop', source: 'community', offset: String(offset) });
+  const communityQuery = usePlazaPages(['gallery', user?.user_id, tab, ckind, csubject, sort, q], offset => {
+    const params = new URLSearchParams({ source: 'community', offset: String(offset) });
     if (inCommunityTab) {
+      if (ckind) params.set('kind', ckind);
       params.set('sort', sort);
       if (csubject) params.set('subject', csubject);
     } else {
@@ -235,7 +245,6 @@ export default function PlazaPage() {
     });
   }, []);
 
-  const restoreScroll = useRef(navigationType === 'POP' || (location.state as { restoreScroll?: boolean } | null)?.restoreScroll === true);
   useEffect(() => {
     const saved = savedReturn.current;
     if (!restoreScroll.current || !saved || saved.scrollY <= 0) return;
@@ -261,7 +270,9 @@ export default function PlazaPage() {
     });
   }, [navigate, saveReturnSnapshot]);
 
-  const communityEmpty = communityQuery.data && !communityItems.length;
+  const communityEmpty = Boolean(communityQuery.data && !communityItems.length);
+  const specimenMatchCount = countMatchingSpecimens(q, specimenCategory, topicFilter);
+  const globalSearchEmpty = Boolean(tab === 'all' && q && communityEmpty && specimenMatchCount === 0);
 
   return <>
     <MainSiteNav current="plaza" />
@@ -305,12 +316,19 @@ export default function PlazaPage() {
             <div className={styles.pillTabs} role="group" aria-label="学科筛选">
               <button type="button" className={styles.pill} aria-pressed={csubject === ''}
                 onClick={() => patchParams((params) => params.delete('csubject'))}>全部</button>
-              {Object.entries(WORKSHOP_SUBJECTS).map(([id, label]) =>
+              {Object.entries(SUBJECTS).map(([id, label]) =>
                 <button type="button" key={id} className={styles.pill} data-subject aria-pressed={csubject === id}
                   style={{ '--subject-color': SUBJECT_COLORS[id as keyof typeof SUBJECT_COLORS] } as CSSProperties}
                   onClick={() => patchParams((params) => params.set('csubject', id))}>{label}</button>)}
             </div>
             <div className={styles.barControls}>
+              <select className={styles.sortSelect} aria-label="作品形态" value={ckind}
+                onChange={event => patchParams((params) => {
+                  const val = event.target.value;
+                  if (val) params.set('ckind', val); else params.delete('ckind');
+                })}>
+                {Object.entries(COMMUNITY_KINDS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
               <select className={styles.sortSelect} aria-label="排序" value={sort}
                 onChange={event => patchParams((params) => params.set('sort', event.target.value))}>
                 {Object.entries(COMMUNITY_SORTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -348,6 +366,7 @@ export default function PlazaPage() {
             category={specimenCategory}
             topicFilter={topicFilter}
             page={page}
+            hideEmptyNotice={globalSearchEmpty}
             onSelectCategory={selectCategory}
             onSelectTopic={selectTopic}
             onSelectPage={selectPage}
@@ -355,7 +374,7 @@ export default function PlazaPage() {
           />
         </section>}
 
-        {tab === 'all' && q && communityEmpty && <div className={styles.emptyPanel}>
+        {globalSearchEmpty && <div className={styles.emptyPanel}>
           <p className={styles.emptyPanelTitle}>广场上没有匹配“{q}”的内容</p>
           <p className={styles.emptyPanelLead}>试试更换关键词,或清空搜索回到完整策展。</p>
           <button type="button" className={styles.linkButton} onClick={() => { setSearch(''); submitSearch(''); }}>清空搜索</button>

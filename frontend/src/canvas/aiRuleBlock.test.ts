@@ -4,6 +4,9 @@ import { ruleAuxiliaryOutputs, serializeUpstreamValue } from './aiRulePorts.ts';
 import { aiRuleInputs, evalOutput, makeCtx } from './engine.ts';
 import type { CanvasDoc, CanvasNode, PortValue } from './types.ts';
 import {
+  aiRulePorts,
+  RULE_FRAMES_PORT,
+  serializeAiRulePayload,
   defaultAiRuleParams,
   defaultAiRulePayload,
   normalizeAiRulePayload,
@@ -98,4 +101,22 @@ test('命名输出和封装内的规则均沿正确端口求值', () => {
   assert.equal(entry?.node.id, 'rule');
   assert.deepEqual(serializeUpstreamValue(entry?.values.in), { kind: 'scalar', v: 5 });
   assert.deepEqual(evalOutput(ctx, composite.id, 'result'), { kind: 'scalar', v: 10 });
+});
+
+
+test('编排可把 out 声明为标量且保留内部实验帧', () => {
+  const output = [{ id: 'out', label: '读数', kind: 'scalar' as const }];
+  const payload = { ...defaultAiRulePayload(), outputs: output, namedOut: true };
+  const decoded = parseAiRulePayload(serializeAiRulePayload(payload));
+  assert.equal(aiRulePorts(decoded, 'out')[0]?.kind, 'scalar');
+  assert.equal(aiRulePorts({ ...payload, namedOut: false }, 'out')[0]?.kind, 'customFrames');
+  const values = ruleAuxiliaryOutputs({ data: { outputs: { out: 4 } }, frames: [] },
+    '读数', output, [], undefined, true);
+  assert.deepEqual(values.out, { kind: 'scalar', v: 4 });
+  const rule: CanvasNode = { id: 'r', type: 'aiRuleBlock', x: 0, y: 0, params: {} };
+  const doc: CanvasDoc = { version: 1, title: '读数', zoom: 1, nodes: [rule], wires: [], strokes: [] };
+  const frames: PortValue = { kind: 'customFrames', title: '帧', result: { data: {}, frames: [] } };
+  const ctx = makeCtx(doc, new Map([['r|out', values.out!], [`r|${RULE_FRAMES_PORT}`, frames]]));
+  assert.equal(evalOutput(ctx, 'r'), frames);
+  assert.deepEqual(evalOutput(ctx, 'r', 'out'), { kind: 'scalar', v: 4 });
 });

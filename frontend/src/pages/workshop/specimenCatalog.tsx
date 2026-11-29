@@ -1137,12 +1137,12 @@ export function isValidTemplateCategory(value: string | null): value is Template
 /* ---------- 定象坊「精选快速起步」:6 张跨领域代表标本卡 ---------- */
 
 export const STARTER_SPECIMEN_KEYS = [
-  'fourier-gibbs',
+  'ch12-series-fourier',
   'la05-eigen-dynamics',
-  'projectile-drag',
-  'graphAlgo',
+  'phy01-mechanics',
+  'ds03-graphs',
   'dl-transformer-attention',
-  'biz-breakeven',
+  'biz01-unit-economics',
 ] as const;
 
 export const STARTER_SPECIMENS: readonly CatalogItem[] = STARTER_SPECIMEN_KEYS.flatMap((key) => {

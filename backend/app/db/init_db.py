@@ -44,6 +44,31 @@ PPT_AI_ADDED_COLUMNS: dict[str, str] = {
 }
 
 
+#: ``sessions`` 追加账号绑定列（可空，兼容匿名访客与老库升级）。
+SESSION_ADDED_COLUMNS: dict[str, str] = {
+    "user_id": "VARCHAR(64)",
+}
+
+
+def ensure_session_columns(engine: Engine) -> None:
+    """幂等补齐 ``sessions`` 的 ``user_id`` 列与索引（老库升级用）。"""
+
+    inspector = inspect(engine)
+    if "sessions" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("sessions")}
+    for name, ddl in SESSION_ADDED_COLUMNS.items():
+        if name in existing:
+            continue
+        with engine.begin() as connection:
+            connection.execute(text(f"ALTER TABLE sessions ADD COLUMN {name} {ddl}"))
+        logger.info("sessions 已补充列：%s", name)
+    indexes = {idx["name"] for idx in inspector.get_indexes("sessions") if idx.get("name")}
+    if "ix_sessions_user_id" not in indexes:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE INDEX ix_sessions_user_id ON sessions (user_id)"))
+
+
 def ensure_profile_columns(engine: Engine) -> None:
     """幂等补齐 ``user_profiles`` 的新增列（老库升级用）。"""
 
@@ -59,6 +84,29 @@ def ensure_profile_columns(engine: Engine) -> None:
                 text(f"ALTER TABLE user_profiles ADD COLUMN {name} {ddl}")
             )
         logger.info("user_profiles 已补充列：%s", name)
+
+
+def ensure_material_page_count(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "edited_page_count" in {column["name"] for column in inspector.get_columns("materials")}:
+        return
+
+    from ..documents.store import read_document
+
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE materials ADD COLUMN edited_page_count INTEGER"))
+        material_ids = connection.execute(text("SELECT id FROM materials")).scalars().all()
+        for material_id in material_ids:
+            try:
+                document = read_document(material_id)
+            except (ValueError, OSError):
+                logger.warning("无法回填课件页数：%s", material_id)
+                continue
+            if document and isinstance(document.get("pages"), list):
+                connection.execute(
+                    text("UPDATE materials SET edited_page_count=:count WHERE id=:id"),
+                    {"count": len(document["pages"]), "id": material_id},
+                )
 
 
 def ensure_ppt_ai_columns(engine: Engine) -> None:
@@ -124,6 +172,8 @@ def init_db(bind: Engine | None = None) -> list[str]:
 
     engine = bind or get_engine()
     Base.metadata.create_all(engine)
+    ensure_session_columns(engine)
+    ensure_material_page_count(engine)
     ensure_profile_columns(engine)
     ensure_ppt_ai_columns(engine)
     existing = sorted(Base.metadata.tables)

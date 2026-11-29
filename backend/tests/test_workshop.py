@@ -504,3 +504,118 @@ def test_blueprints_crud_and_session_isolation(owner: TestClient, guest: TestCli
     # 4) owner 删除成功
     assert owner.delete(f"/api/v1/workshop/blueprints/{bp_id}", headers=_h(session)).status_code == 204
     assert not any(item["id"] == bp_id for item in owner.get("/api/v1/workshop/blueprints").json()["data"]["items"])
+
+
+def test_node_dimensions_and_large_ai_rule_payload_validation(owner: TestClient) -> None:
+    session = _session(owner)
+    large_code = "function run({ params }) {\n" + ("  const step = 1;\n" * 2400) + "  return { data: {}, frames: [{ title: '1', summary: 'ok' }] };\n}"
+    payload_str = json.dumps({
+        "version": 1,
+        "prompt": "大型合法规则载荷测试",
+        "title": "大型规则",
+        "summary": "约 42KB 合法 JSON 不应被静默截断",
+        "controls": [],
+        "preferredView": "chart",
+        "code": large_code,
+    }, ensure_ascii=False)
+    assert 35_000 < len(payload_str) < 65_536
+
+    doc = {
+        "version": 1,
+        "title": "尺寸与大载荷保留",
+        "zoom": 1,
+        "wires": [],
+        "strokes": [],
+        "nodes": [
+            {"id": "sized", "type": "textNote", "x": 20, "y": 30, "w": 420.5, "h": 180.25, "params": {}, "text": "自定义宽高"},
+            {"id": "unsized", "type": "slider", "x": 60, "y": 80, "params": {"v": 1}},
+            {"id": "big_ai", "type": "aiRuleBlock", "x": 120, "y": 140, "params": {}, "payload": payload_str},
+        ],
+    }
+    created = _create(owner, session, doc)["document"]["nodes"]
+    assert created[0]["w"] == 420.5 and created[0]["h"] == 180.25
+    assert "w" not in created[1] and "h" not in created[1]
+    assert json.loads(created[2]["payload"])["title"] == "大型规则"
+
+    # 非法尺寸与损坏/超限 aiRuleBlock 载荷均应显式 422 拒绝
+    bad_dim = dict(DOC, nodes=[{"id": "n1", "type": "textNote", "x": 0, "y": 0, "w": 40, "params": {}}], wires=[])
+    assert owner.post("/api/v1/works", headers=_h(session), json={"document": bad_dim}).status_code == 422
+
+    broken_ai = dict(DOC, nodes=[{"id": "n1", "type": "aiRuleBlock", "x": 0, "y": 0, "params": {}, "payload": "{broken"}], wires=[])
+    assert owner.post("/api/v1/works", headers=_h(session), json={"document": broken_ai}).status_code == 422
+
+    oversized_ai = dict(DOC, nodes=[{"id": "n1", "type": "aiRuleBlock", "x": 0, "y": 0, "params": {}, "payload": json.dumps({"x": "a" * 70_000})}], wires=[])
+    assert owner.post("/api/v1/works", headers=_h(session), json={"document": oversized_ai}).status_code == 422
+
+
+def test_account_switch_isolates_workspace_and_restores_across_devices(app: Any) -> None:
+    from app.accounts import register_account
+    from app.db.session import session_scope
+
+    with session_scope() as db:
+        register_account(db, username="iso_alice", email="iso_alice@example.com", password="Password2026!")
+        register_account(db, username="iso_bob", email="iso_bob@example.com", password="Password2026!")
+
+    with TestClient(app) as shared_browser:
+        # Alice 登录并在自己的工作空间创建作品与蓝图
+        login_a = shared_browser.post("/api/v1/auth/login", json={"identifier": "iso_alice", "password": "Password2026!"})
+        assert login_a.status_code == 200
+        auth_csrf_a = login_a.json()["data"]["csrf_token"]
+        ws_a = shared_browser.get("/api/v1/sessions/current").json()["data"]
+        alice_work = _create(shared_browser, ws_a, dict(DOC, title="Alice 的私密作品"))["work_id"]
+        bp_resp = shared_browser.post("/api/v1/workshop/blueprints", headers=_h(ws_a), json={
+            "kind": "aiRule",
+            "title": "Alice 的蓝图",
+            "summary": "",
+            "blueprint": {
+                "payload": json.dumps({"version": 1, "code": "function run(){ return { data: {}, frames: [] }; }"}),
+                "params": {},
+            },
+        })
+        assert bp_resp.status_code == 201
+        alice_bp = bp_resp.json()["data"]["id"]
+
+        # Alice 退出登录：工作空间 Cookie 一并清除
+        logout_a = shared_browser.post("/api/v1/auth/logout", headers={"X-CSRF-Token": auth_csrf_a})
+        assert logout_a.status_code == 204
+
+        # 同一浏览器切换到 Bob 登录：绝不能看到或越权操作 Alice 的作品/蓝图
+        login_b = shared_browser.post("/api/v1/auth/login", json={"identifier": "iso_bob", "password": "Password2026!"})
+        assert login_b.status_code == 200
+        ws_b = shared_browser.get("/api/v1/sessions/current").json()["data"]
+        assert ws_b["session_id"] != ws_a["session_id"]
+        assert shared_browser.get("/api/v1/works").json()["data"]["works"] == []
+        assert shared_browser.get("/api/v1/workshop/blueprints").json()["data"]["items"] == []
+        assert shared_browser.get(f"/api/v1/works/{alice_work}").status_code == 404
+        assert _patch(shared_browser, ws_b, alice_work, 1, dict(DOC, title="越权覆盖")).status_code == 404
+        assert shared_browser.delete(f"/api/v1/works/{alice_work}", headers=_h(ws_b)).status_code == 404
+        assert shared_browser.delete(f"/api/v1/workshop/blueprints/{alice_bp}", headers=_h(ws_b)).status_code == 404
+
+    # Alice 在另一台新设备登录：可完整找回自己的作品与蓝图
+    with TestClient(app) as second_device:
+        relogin_a = second_device.post("/api/v1/auth/login", json={"identifier": "iso_alice", "password": "Password2026!"})
+        assert relogin_a.status_code == 200
+        works_a = second_device.get("/api/v1/works").json()["data"]["works"]
+        assert any(w["work_id"] == alice_work for w in works_a)
+        bps_a = second_device.get("/api/v1/workshop/blueprints").json()["data"]["items"]
+        assert any(b["id"] == alice_bp for b in bps_a)
+
+
+def test_materials_list_supports_offset_and_totals(owner: TestClient) -> None:
+    session = _session(owner)
+    for idx in range(3):
+        resp = owner.post(
+            "/api/v1/materials/blank",
+            headers=_h(session),
+            json={"title": f"分页测试课件 {idx}", "template_id": "lecture"},
+        )
+        assert resp.status_code == 201, resp.text
+    page1 = owner.get("/api/v1/materials?limit=2&offset=0").json()["data"]
+    assert len(page1["items"]) == 2
+    assert page1["total"] >= 3
+    assert page1["total_slides"] >= 12
+    assert page1["has_more"] is True
+
+    page2 = owner.get("/api/v1/materials?limit=2&offset=2").json()["data"]
+    assert len(page2["items"]) >= 1
+    assert {m["material_id"] for m in page1["items"]}.isdisjoint({m["material_id"] for m in page2["items"]})

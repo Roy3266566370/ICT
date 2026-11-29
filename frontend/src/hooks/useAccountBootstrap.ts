@@ -13,8 +13,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, isApiError } from '@/api/client';
+import { api, isApiError, resetHttpSessionState } from '@/api/client';
 import type { LoginResult, MeResponse } from '@/api/types';
+import { setCustomBlockScope } from '@/canvas/customBlocks';
 import { isPrivateQueryKey } from '@/state/accountScope';
 import { UNAVAILABLE_MESSAGE, useAccountSessionStore } from '@/state/accountSession';
 import { clearDraftsForScope } from '@/state/draftScope';
@@ -119,9 +120,12 @@ export function AccountSessionBootstrap(): JSX.Element | null {
   }, []);
 
   useEffect(() => {
+    setCustomBlockScope(useAccountSessionStore.getState().scope);
     const unsubscribe = useAccountSessionStore.subscribe((state, previous) => {
       // 只有 scope 真正变化才清理；`restoring → guest` 两侧都是 guest，不产生清理
       if (previous.scope === state.scope) return;
+      resetHttpSessionState();
+      setCustomBlockScope(state.scope);
       // 私有键全部移除：新 scope 的页面会按新键重新请求（不得用 invalidate 代替）
       queryClient.removeQueries({ predicate: (query) => isPrivateQueryKey(query.queryKey) });
       // 只删旧 scope 的草稿键：其它账号与访客的草稿保留（D-03 / R5-AC5）

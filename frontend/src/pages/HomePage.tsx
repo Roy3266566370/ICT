@@ -133,7 +133,6 @@ export function HomePage(): JSX.Element {
                       <span>PPTX</span>
                       <span>PDF</span>
                       <span>PNG / JPG</span>
-                      <span>.ZIP 工程包</span>
                     </span>
                     <span className="drop-zone__hint">点击这里上传教学材料，直接进入通文册工作台</span>
                   </button>

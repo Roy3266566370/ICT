@@ -24,6 +24,7 @@ export interface ShareSummary {
   node_count: number;
   forks: number;
   published_at: string;
+  allow_fork?: boolean;
 }
 
 export interface WorkShareDoc {
@@ -46,47 +47,57 @@ export interface BlueprintDto {
 }
 
 export const blueprintsApi = {
-  list: (limit = 200) =>
-    requestJson<{ items: BlueprintDto[] }>(`${P}/workshop/blueprints?limit=${limit}`),
+  list: (limit = 200, accountScope?: string) =>
+    requestJson<{ items: BlueprintDto[] }>(`${P}/workshop/blueprints?limit=${limit}`, undefined, { accountScope }),
   save: (input: {
     id?: string;
     kind: 'composite' | 'aiRule';
     title: string;
     summary?: string;
     blueprint: Record<string, unknown>;
-  }) =>
+  }, accountScope?: string) =>
     requestJson<BlueprintDto>(`${P}/workshop/blueprints`, {
       method: 'POST',
       body: JSON.stringify(input),
-    }),
-  remove: (blueprintId: string) =>
+    }, { accountScope }),
+  remove: (blueprintId: string, accountScope?: string) =>
     requestJson<void>(`${P}/workshop/blueprints/${encodeURIComponent(blueprintId)}`, {
       method: 'DELETE',
-    }),
+    }, { accountScope }),
 };
 
 export const worksApi = {
-  create: (document: CanvasDoc, title?: string) =>
+  create: (document: CanvasDoc, title?: string, accountScope?: string) =>
     requestJson<{ work_id: string; revision: number; document: CanvasDoc }>(`${P}/works`, {
       method: 'POST',
       body: JSON.stringify({ document, title: title ?? document.title }),
-    }),
+    }, { accountScope }),
   list: () => requestJson<{ works: WorkSummary[] }>(`${P}/works`),
-  get: (workId: string) =>
+  get: (workId: string, accountScope?: string) =>
     requestJson<{ work_id: string; revision: number; document: CanvasDoc; forked_from_share: string | null }>(
       `${P}/works/${encodeURIComponent(workId)}`,
+      undefined,
+      { accountScope },
     ),
-  save: (workId: string, revision: number, document: CanvasDoc, title?: string) =>
-    requestJson<{ work_id: string; revision: number; document: CanvasDoc }>(
+  save: (workId: string, revision: number, document: CanvasDoc, title?: string, keepalive?: boolean, accountScope?: string) => {
+    const body = JSON.stringify({ expected_revision: revision, document, title });
+    return requestJson<{ work_id: string; revision: number; document: CanvasDoc }>(
       `${P}/works/${encodeURIComponent(workId)}`,
-      { method: 'PATCH', body: JSON.stringify({ expected_revision: revision, document, title }) },
-    ),
+      {
+        method: 'PATCH',
+        body,
+        ...(keepalive && new TextEncoder().encode(body).byteLength < 60_000 ? { keepalive: true } : {}),
+      },
+      { accountScope },
+    );
+  },
   remove: (workId: string) =>
     requestJson<void>(`${P}/works/${encodeURIComponent(workId)}`, { method: 'DELETE' }),
-  publish: (workId: string, plaza?: ListingOptions) =>
+  publish: (workId: string, plaza?: ListingOptions, accountScope?: string) =>
     requestJson<{ share_id: string; share_url: string; published_at: string }>(
       `${P}/works/${encodeURIComponent(workId)}/publish`,
       { method: 'POST', ...(plaza ? { body: JSON.stringify(plaza) } : {}) },
+      { accountScope },
     ),
   gallery: () => requestJson<{ items: ShareSummary[] }>(`${P}/work-shares`),
   getShare: (shareId: string) =>

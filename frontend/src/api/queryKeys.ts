@@ -72,6 +72,7 @@ export function normalizeLimit(limit: number | undefined): number {
 export interface ScopedQueryKeys {
   readonly materialsRoot: () => readonly unknown[];
   readonly materials: (limit?: number) => readonly unknown[];
+  readonly materialsInfinite: (limit?: number) => readonly unknown[];
   readonly material: (materialId: string) => readonly unknown[];
   readonly materialRegions: (materialId: string) => readonly unknown[];
   readonly materialIspecValues: (materialId: string, objectId: string) => readonly unknown[];
@@ -84,6 +85,7 @@ export interface ScopedQueryKeys {
   readonly checks: (objectId: string) => readonly unknown[];
   readonly labs: () => readonly unknown[];
   readonly works: () => readonly unknown[];
+  readonly blueprints: () => readonly unknown[];
 }
 
 export function scopedQueryKeys(scope: AccountScope): ScopedQueryKeys {
@@ -91,6 +93,8 @@ export function scopedQueryKeys(scope: AccountScope): ScopedQueryKeys {
     materialsRoot: () => [PRIVATE_KEY_TAG, scope, 'materials'] as const,
     materials: (limit?: number) =>
       [PRIVATE_KEY_TAG, scope, 'materials', 'list', normalizeLimit(limit)] as const,
+    materialsInfinite: (limit?: number) =>
+      [PRIVATE_KEY_TAG, scope, 'materials', 'infinite', normalizeLimit(limit)] as const,
     material: (materialId: string) =>
       [PRIVATE_KEY_TAG, scope, 'materials', 'detail', materialId] as const,
     materialRegions: (materialId: string) =>
@@ -113,6 +117,7 @@ export function scopedQueryKeys(scope: AccountScope): ScopedQueryKeys {
     checks: (objectId: string) => [PRIVATE_KEY_TAG, scope, 'checks', objectId, 'list'] as const,
     labs: () => [PRIVATE_KEY_TAG, scope, 'labs', 'list'] as const,
     works: () => [PRIVATE_KEY_TAG, scope, 'works', 'list'] as const,
+    blueprints: () => [PRIVATE_KEY_TAG, scope, 'blueprints', 'list'] as const,
   };
 }
 

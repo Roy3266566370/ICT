@@ -10,6 +10,7 @@ import {
   type SpaceCoverTheme,
   type SpacePreferences,
 } from '@/state/spacePreferences';
+import { IconCheck, IconPlus } from './SpaceIcons';
 import styles from '../SpacePage.module.css';
 
 export const DISPLAY_NAME_MAX = 64;
@@ -349,7 +350,7 @@ export function SpaceSettingsPanel({
                       disabled={form.interests.includes(interest)}
                       onClick={() => addInterest(interest)}
                     >
-                      {form.interests.includes(interest) ? '✓' : '+'} {interest}
+                      {form.interests.includes(interest) ? <IconCheck /> : <IconPlus />} {interest}
                     </button>
                   ))}
                 </div>

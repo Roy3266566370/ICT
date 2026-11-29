@@ -585,17 +585,24 @@ export function ResonanceBody({ node, self, onParams, inCard }: NodeBodyProps): 
 
   const curve = resonanceCurve(k, m, c, f0);
   const maxA = Math.max(curve.reduce((mx, p) => Math.max(mx, p.amplitude), 0), 1e-9);
-  const A = forcedSpringAt(k, m, c, f0, wd, 0).amplitude;
+  const steady = forcedSpringAt(k, m, c, f0, wd, 0);
+  const A = steady.amplitude;
   const w0 = Math.sqrt(k / m);
+  const undamped = c <= 1e-12 && f0 > 0;
   const wdMin = curve.reduce((min, p) => Math.min(min, p.wd), Number.POSITIVE_INFINITY);
   const wdMax = curve.reduce((max, p) => Math.max(max, p.wd), Number.NEGATIVE_INFINITY);
   const W = 320, H = 118, L = 26, R = W - 12, T = 10, B = H - 26;
   const X = (w: number): number => L + ((w - wdMin) / Math.max(wdMax - wdMin, 1e-9)) * (R - L);
-  const Y = (amp: number): number => B - (amp / maxA) * (B - T);
-  const pts = curve.map((p) => `${fmt(X(p.wd), 1)},${fmt(Y(p.amplitude), 1)}`).join(' ');
+  const Y = (amp: number): number => B - (Math.min(amp, maxA) / maxA) * (B - T);
+  const curveSegments = undamped
+    ? [curve.filter((p) => p.wd < w0 - 1e-6), curve.filter((p) => p.wd > w0 + 1e-6)].filter((seg) => seg.length > 0)
+    : [curve];
   const mx = X(Math.min(wdMax, Math.max(wdMin, wd)));
-  const my = Y(A);
-  const offset = b ? Math.max(-1, Math.min(1, b.x / Math.max(A, 1e-6))) : 0;
+  const my = steady.resonant || !Number.isFinite(A) ? T : Y(A);
+  const refAmp = steady.resonant
+    ? Math.max((f0 / (2 * m * w0)) * physCycle('resonanceLab', node.params), 1e-6)
+    : Math.max(Math.min(A, maxA), 1e-6);
+  const offset = b ? Math.max(-1, Math.min(1, b.x / refAmp)) : 0;
 
   return (
     <div className={styles.body}>
@@ -603,7 +610,16 @@ export function ResonanceBody({ node, self, onParams, inCard }: NodeBodyProps): 
         <line x1={L} y1={B} x2={R} y2={B} stroke="#d5ccb9" />
         <line x1={L} y1={T} x2={L} y2={B} stroke="#d5ccb9" />
         <line x1={X(w0)} y1={T} x2={X(w0)} y2={B} stroke="#ede7da" strokeDasharray="3 3" />
-        <polyline points={pts} fill="none" stroke={BLUE} strokeWidth={1.8} strokeLinejoin="round" />
+        {curveSegments.map((seg, idx) => (
+          <polyline
+            key={idx}
+            points={seg.map((p) => `${fmt(X(p.wd), 1)},${fmt(Y(p.amplitude), 1)}`).join(' ')}
+            fill="none"
+            stroke={BLUE}
+            strokeWidth={1.8}
+            strokeLinejoin="round"
+          />
+        ))}
         <circle cx={mx} cy={my} r={3.6} fill={ORANGE} stroke="#fff" strokeWidth="1.2" />
         <text x={X(w0) + 4} y={T + 10}>ω₀ = {fmt(w0)}</text>
         <text x={L + 4} y={T + 10}>A/…</text>
@@ -615,9 +631,9 @@ export function ResonanceBody({ node, self, onParams, inCard }: NodeBodyProps): 
       </div>
       <div className={styles.readout}>
         <span>ω_d <b>{fmt(wd)}</b></span>
-        <span>A <b>{fmt(A)}</b></span>
-        <span>峰值 <b>{fmt(maxA)}</b></span>
-        <span>放大 <b>{fmt(A / Math.max(f0 / k, 1e-9), 1)}</b>×</span>
+        <span>A <b>{steady.resonant ? '∞（无阻尼共振发散）' : fmt(A)}</b></span>
+        <span>峰值 <b>{undamped ? '∞' : fmt(maxA)}</b></span>
+        <span>放大 <b>{steady.resonant ? '∞' : `${fmt(A / Math.max(f0 / k, 1e-9), 1)}×`}</b></span>
       </div>
       {!inCard && <>
         <Row label="k N/m" value={k} min={1} max={40} step={0.5} onChange={(v) => onParams?.({ k: v })} />

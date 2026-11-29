@@ -29,12 +29,13 @@ COPY fixtures/materials /fixtures/materials
 COPY frontend/ ./
 
 # VITE_API_BASE 在构建期固化到静态产物：
-#   - 空字符串 = mock 模式（读 /fixtures/**）
-#   - origin   = 真实 API（客户端自行拼接 /api/v1）
-# nginx 将 /api/ 反代到 backend:8000，浏览器侧 Origin 是宿主机地址，
-# 所以默认取 compose 暴露的 http://localhost:8080；生产请改为实际域名。
-ARG VITE_API_BASE=http://localhost:8080
+#   - 空字符串（默认）= 同源相对路径 /api/v1（由 nginx 反代到 backend:8000）
+#   - 显式 origin      = 跨域真实 API（客户端自行拼接 /api/v1）
+# 离线示例模式仅在显式注入 VITE_USE_MOCK=true 时启用。
+ARG VITE_API_BASE=
+ARG VITE_USE_MOCK=false
 ENV VITE_API_BASE=${VITE_API_BASE}
+ENV VITE_USE_MOCK=${VITE_USE_MOCK}
 
 RUN npm run build
 

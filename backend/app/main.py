@@ -65,10 +65,14 @@ def _error_response(
     status_code: int | None = None,
 ) -> JSONResponse:
     rid = _request_id(request)
+    headers: dict[str, str] = {REQUEST_ID_HEADER: rid}
+    retry_after = (error.details or {}).get("retry_after_seconds")
+    if error.code == ErrorCode.RATE_LIMITED and isinstance(retry_after, int) and retry_after > 0:
+        headers["Retry-After"] = str(retry_after)
     return JSONResponse(
         status_code=status_code or error.status_code,
         content=error.to_body(rid),
-        headers={REQUEST_ID_HEADER: rid},
+        headers=headers,
     )
 
 

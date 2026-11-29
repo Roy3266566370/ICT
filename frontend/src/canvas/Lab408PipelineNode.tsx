@@ -61,16 +61,29 @@ function FrameGraph({ graph }: { graph: NonNullable<PipelineFrame['graph']> }): 
         const from = positions.get(edge.from);
         const to = positions.get(edge.to);
         if (!from || !to) return null;
+        const stroke = edge.color ?? (edge.active ? colors[1] : edge.selected ? colors[2] : '#aebbd0');
+        const strokeWidth = edge.active ? 3.2 : edge.selected ? 2.9 : 1.6;
         return <g key={index}>
-          <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={edge.active ? colors[1] : '#aebbd0'} strokeWidth={edge.active ? 3 : 1.6} />
+          <line
+            x1={from.x}
+            y1={from.y}
+            x2={to.x}
+            y2={to.y}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            strokeDasharray={edge.dashed ? '5 4' : undefined}
+            strokeOpacity={edge.dashed && !edge.active ? 0.55 : 1}
+          />
           {edge.label && <text x={(from.x + to.x) / 2 + 4} y={(from.y + to.y) / 2 - 4}
             className={styles.edgeLabel}>{edge.label}</text>}
         </g>;
       })}
       {graph.nodes.map((node) => {
         const pos = positions.get(node.id)!;
+        const stroke = node.color ?? (node.active ? colors[1] : node.selected ? colors[2] : colors[0]);
+        const fill = node.active ? '#f9d7b9' : node.selected ? '#dff5ee' : '#edf4ff';
         return <g key={node.id} transform={`translate(${pos.x}, ${pos.y})`}>
-          <circle r="13" fill={node.active ? '#f9d7b9' : '#edf4ff'} stroke={node.active ? colors[1] : colors[0]} />
+          <circle r="13" fill={fill} stroke={stroke} strokeWidth={node.active || node.selected ? 2 : 1.4} />
           <text textAnchor="middle" dominantBaseline="central">{node.label}</text>
         </g>;
       })}

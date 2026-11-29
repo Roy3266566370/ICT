@@ -1,6 +1,8 @@
 import { VectorControls } from './VectorLine';
 import {DynamicStyleControls} from './DynamicStyleControls';
-import {useState} from 'react';
+import {useId,useState} from 'react';
+import {resizeVector} from '@/document/vectorGeometry';
+import {ALIGN_ACTIONS,EditorIcon} from './EditorIcons';
 import type {DeckTheme,SceneNode,NodePatch,TextStyle,PageMetadata} from '@/document/types';
 import {SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
 import {WORKSHOP_PLUGIN_CATALOG,workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
@@ -23,7 +25,10 @@ interface Props {
   onReplaceImage?:()=>void;
   onPatchPage?:(patch:PageMetadata)=>void;
   onApplyTransition?:()=>void;
-  onInsertPlugin?:()=>void;
+  pageTab:'page'|'master';onPageTab:(tab:'page'|'master')=>void;
+  onAlign:(mode:string)=>void;onDistribute:(axis:'h'|'v')=>void;
+  onLayer:(front:boolean)=>void;onLayerStep:(direction:-1|1)=>void;onGroup:(ungroup:boolean)=>void;
+  canMoveInside:boolean;hasGroup:boolean;unlockedCount:number;
 }
 const BACKGROUND_GRADIENTS=[
   ['晨雾','#eef2ff','#ffffff'],['暖纸','#f6e5cb','#fbf8f0'],['深海','#161c38','#233f68'],['黑板','#193830','#356454'],
@@ -35,17 +40,62 @@ const SHADOW_PRESETS=[
   ['强立体',{x:4,y:10,blur:18,color:'#18233D',opacity:.34}],
 ] as const;
 
-function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,onInsertPlugin,theme,onThemeChange,onApplyLayout,onBackgroundImage,onApplyBackground,onSmartRelayout}:{
-  disabled:boolean;pageMeta?:Props['pageMeta'];onPatchPage?:(patch:PageMetadata)=>void;
-  onApplyTransition?:()=>void;
-  theme?:DeckTheme;onThemeChange?:Props['onThemeChange'];onApplyLayout?:Props['onApplyLayout'];
-  onBackgroundImage?:Props['onBackgroundImage'];onApplyBackground?:Props['onApplyBackground'];
-  onSmartRelayout?:()=>void;
-  onInsertPlugin?:()=>void}){
+function InspectorTabs<T extends string>({id,label,items,active,onChange}:{
+  id:string;label:string;items:readonly (readonly [T,string])[];active:T;onChange:(tab:T)=>void;
+}){
+  return <div className={styles.inspectorTabs} role="tablist" aria-label={label}>
+    {items.map(([key,title],index)=><button key={key} type="button" role="tab"
+      id={`${id}-${key}-tab`} aria-controls={`${id}-${key}`} aria-selected={active===key} tabIndex={active===key?0:-1}
+      onClick={()=>onChange(key)} onKeyDown={event=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+        event.preventDefault();event.stopPropagation();
+        const next=event.key==='Home'?0:event.key==='End'?items.length-1:
+          (index+items.length+(event.key==='ArrowRight'?1:-1))%items.length;
+        onChange(items[next]![0]);
+        event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+      }}>{title}</button>)}
+  </div>;
+}
+
+function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,theme,onThemeChange,onApplyLayout,
+  onBackgroundImage,onApplyBackground,onSmartRelayout,pageTab,onPageTab}:Props){
+  const id=useId();
+  const active=theme?pageTab:'page';
   return <>
-    <div className={styles.propertyTitle}><h2>页面属性</h2><span>未选中对象</span></div>
-    <p className={styles.hint}>点击画布中的对象可调整位置与样式；双击文字直接输入。以下是本页的整体设置。</p>
-    {pageMeta&&<fieldset disabled={disabled}>
+    <div className={styles.propertyTitle}><h2>页面设置</h2></div>
+    <InspectorTabs id={id} label="页面设置" active={active} onChange={onPageTab}
+      items={theme?[['page','本页'],['master','母版']]:[['page','本页']]}/>
+    {pageMeta&&<div role="tabpanel" hidden={active!=='page'} id={`${id}-page`} aria-labelledby={`${id}-page-tab`}>
+      <fieldset disabled={disabled}>
+      <section><h3>页面背景</h3>
+        <div className={styles.numberGrid}>
+          <label>背景色<input type="color" aria-label="页面背景色" value={pageMeta.backgroundColor}
+            onChange={e=>onPatchPage?.({background_color:e.target.value,background:null})}/></label>
+        </div>
+        <div className={styles.gradientSwatches}>{BACKGROUND_GRADIENTS.map(([name,first,last])=><button type="button" key={name}
+          aria-label={name} title={name} style={{background:`linear-gradient(125deg, ${first}, ${last})`}}
+          aria-pressed={pageMeta.background?.kind==='gradient'&&pageMeta.background.gradient.stops[0]?.color===first&&pageMeta.background.gradient.stops.at(-1)?.color===last}
+          onClick={()=>onPatchPage?.({background:{kind:'gradient',gradient:{angle:125,stops:[{position:0,color:first},{position:1,color:last}]}}})}>
+        </button>)}</div>
+        <label>背景图片<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event=>{
+          const file=event.target.files?.[0];if(file)onBackgroundImage?.(file);event.target.value='';
+        }}/></label>
+        {pageMeta.background?.kind==='image'&&<>
+          <label>遮罩底色<input type="color" value={pageMeta.background.overlay_color??pageMeta.backgroundColor}
+            onChange={event=>{
+              if(pageMeta.background?.kind==='image')onPatchPage?.({background:{...pageMeta.background,overlay_color:event.target.value}});
+            }}/></label>
+          <label>背景图片透明度<input type="range" min={0} max={1} step={.05}
+          value={pageMeta.background.image_opacity??1} onChange={event=>{
+            if(pageMeta.background?.kind==='image')onPatchPage?.({background:{...pageMeta.background,image_opacity:Number(event.target.value)}});
+          }}/></label>
+        </>}
+        <div className={styles.objectButtons}>
+          <button type="button" onClick={onApplyBackground}>应用到全部页面</button>
+          <button type="button" disabled={!pageMeta.backgroundModified&&!pageMeta.background}
+            onClick={()=>onPatchPage?.({background_color:null,background:null})}>清除背景</button>
+        </div>
+      </section>
       <section><h3>页面版式</h3>
         <select aria-label="套用本页版式" value="" onChange={event=>{
           if(event.target.value)onApplyLayout?.(event.target.value as SlideLayout);
@@ -55,11 +105,11 @@ function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,onInsertP
         </select>
         <button type="button" onClick={onSmartRelayout}>智能重排</button>
       </section>
-      <section><h3>演讲者备注</h3>
+      <details className={styles.inspectorFold} open={!!pageMeta.notes}><summary><EditorIcon name="chevron"/>演讲者备注</summary>
         <textarea aria-label="演讲者备注" rows={4} maxLength={20000} value={pageMeta.notes}
           onChange={e=>onPatchPage?.({notes:e.target.value})} placeholder="放映时仅供演讲者查看的提示…"/>
-      </section>
-      <section><h3>换页动画</h3>
+      </details>
+      <details className={styles.inspectorFold}><summary><EditorIcon name="chevron"/>换页动画</summary>
         <label>切换效果<select aria-label="切换效果" value={pageMeta.transition?.kind??'none'} onChange={event=>{
           const kind=event.target.value as NonNullable<PageMetadata['transition']>['kind'];
           onPatchPage?.({transition:kind==='none'?null:{kind,duration_ms:pageMeta.transition?.duration_ms??320}});
@@ -68,8 +118,13 @@ function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,onInsertP
           <option value="push">推入</option><option value="zoom">轻缩放</option>
         </select></label>
         <button type="button" onClick={onApplyTransition}>应用到全部页面</button>
-      </section>
-      {theme&&<section><h3>主题母版</h3>
+      </details>
+      </fieldset>
+    </div>}
+    {pageMeta&&theme&&<div role="tabpanel" hidden={active!=='master'} id={`${id}-master`} aria-labelledby={`${id}-master-tab`}>
+      <fieldset disabled={disabled}>
+      <section><h3>主题母版</h3>
+        <p className={styles.hint}>母版设置会作用于整本课件，可按页单独隐藏。</p>
         <label><input type="checkbox" checked={pageMeta.hideMaster}
           onChange={event=>onPatchPage?.({hide_master:event.target.checked})}/> 本页隐藏母版</label>
         <label><input type="checkbox" checked={!!theme.master?.show_page_number}
@@ -89,86 +144,29 @@ function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,onInsertP
               onChange={event=>onThemeChange?.({...theme,palette:{...theme.palette,[key]:event.target.value}})}/>
           </label>)}
         </div>
-        <FontFamilyField family={theme.fonts.heading} onChange={heading=>onThemeChange?.({...theme,fonts:{...theme.fonts,heading}})}/>
-        <FontFamilyField family={theme.fonts.body} onChange={body=>onThemeChange?.({...theme,fonts:{...theme.fonts,body}})}/>
-      </section>}
-      <section><h3>页面背景</h3>
-        <div className={styles.numberGrid}>
-          <label>背景色<input type="color" aria-label="页面背景色" value={pageMeta.backgroundColor}
-            onChange={e=>onPatchPage?.({background_color:e.target.value,background:null})}/></label>
-        </div>
-        <div className={styles.objectButtons}>{BACKGROUND_GRADIENTS.map(([name,first,last])=><button type="button" key={name}
-          onClick={()=>onPatchPage?.({background:{kind:'gradient',gradient:{angle:125,stops:[{position:0,color:first},{position:1,color:last}]}}})}>
-          {name}
-        </button>)}</div>
-        <label>背景图片<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event=>{
-          const file=event.target.files?.[0];if(file)onBackgroundImage?.(file);event.target.value='';
-        }}/></label>
-        {pageMeta.background?.kind==='image'&&<>
-          <label>遮罩底色<input type="color" value={pageMeta.background.overlay_color??pageMeta.backgroundColor}
-            onChange={event=>{
-              if(pageMeta.background?.kind==='image')onPatchPage?.({background:{...pageMeta.background,overlay_color:event.target.value}});
-            }}/></label>
-          <label>背景图片透明度<input type="range" min={0} max={1} step={.05}
-          value={pageMeta.background.image_opacity??1} onChange={event=>{
-            if(pageMeta.background?.kind==='image')onPatchPage?.({background:{...pageMeta.background,image_opacity:Number(event.target.value)}});
-          }}/></label>
-        </>}
-        {(pageMeta.backgroundModified||pageMeta.background)&&<button type="button" onClick={()=>onPatchPage?.({background_color:null,background:null})}>清除背景设置</button>}
-        <button type="button" onClick={onApplyBackground}>应用此背景到全部页面</button>
+        <FontFamilyField label="标题字体" family={theme.fonts.heading} onChange={heading=>onThemeChange?.({...theme,fonts:{...theme.fonts,heading}})}/>
+        <FontFamilyField label="正文字体" family={theme.fonts.body} onChange={body=>onThemeChange?.({...theme,fonts:{...theme.fonts,body}})}/>
       </section>
-    </fieldset>}
-    {onInsertPlugin&&<section><h3>让这页变活</h3>
-      <div className={styles.objectButtons}>
-        {onInsertPlugin&&<button type="button" className={styles.applyButton} onClick={onInsertPlugin}>🎛️ 插入定象坊插件</button>}
-      </div>
-      <p className={styles.hint}>插入定象坊沙盘或自建积木，可在放映与离线网页中操作。</p>
-    </section>}
+      </fieldset>
+    </div>}
   </>;
 }
-function VectorProperties({node,disabled,onPatch,onDuplicate,onDelete}:{node:SceneNode;disabled:boolean;
-  onPatch:(patch:NodePatch,key?:string)=>void;onDuplicate:()=>void;onDelete:()=>void}){
-  return <>
-    <div className={styles.propertyTitle}><h2>线条属性</h2><span>{node.name}</span></div>
-    <fieldset disabled={disabled || node.locked}>
-      <section><h3>外观与动态</h3><div className={styles.numberGrid}><VectorControls node={node} onPatch={onPatch} full/></div></section>
-    </fieldset>
-    <fieldset disabled={disabled}>
-      <section><h3>对象操作</h3><div className={styles.objectButtons}>
-        <button type="button" onClick={onDuplicate}>复制对象</button>
-        <button type="button" onClick={()=>onPatch({locked:!node.locked})}>{node.locked?'解锁对象':'锁定对象'}</button>
-        <button type="button" onClick={()=>onPatch({hidden:!node.hidden})}>{node.hidden?'显示对象':'隐藏对象'}</button>
-        <button type="button" className={styles.danger} onClick={onDelete}>删除对象</button>
-      </div></section>
-    </fieldset>
-  </>;
-}
-function InlineSystemProperties({node,disabled,onPatch,onDuplicate,onDelete,onDiagramBuild,generating}:Props&{node:SceneNode}){
+function DiagramStyle({node,disabled,onPatch,onDiagramBuild,generating}:Props&{node:SceneNode}){
   const [text,setText]=useState(()=>node.diagram?.edges.map(edge=>{
     const label=(id:string)=>node.diagram?.nodes.find(n=>n.id===id)?.label??id;
     return `${edge.from}[${label(edge.from)}] --> ${edge.to}[${label(edge.to)}]`;
   }).join('\n')??'');
-  return <><h2>原位流程图</h2>
-    <fieldset disabled={disabled||node.locked||generating}>
-      <section><h3>图框位置与大小</h3><div className={styles.numberGrid}>{(['x','y','width','height','rotation'] as const).map((key,i)=><label key={key}>
-        {['横坐标','纵坐标','框宽','框高','旋转角度'][i]}<input type="number" aria-label={['横坐标','纵坐标','框宽','框高','旋转角度'][i]} value={Number(node[key].toFixed(2))} step="1"
-          onChange={e=>{const value=e.currentTarget.valueAsNumber;if(Number.isFinite(value)&&Math.abs(value)<=20000&&(!['width','height'].includes(key)||value>=80))onPatch({[key]:value},`frame.${key}`);}}/></label>)}</div></section>
+  return <fieldset disabled={disabled||node.locked||generating}>
         <section><h3>从文字生成流程图</h3><textarea aria-label="流程图描述" rows={7} value={text} onChange={e=>setText(e.target.value)} placeholder="输入 → 处理 → 输出，换行添加分支"/>
           <div className={styles.objectButtons}><button type="button" onClick={()=>void onDiagramBuild?.(text,false)}>应用流程文字</button>
             <button type="button" onClick={()=>void onDiagramBuild?.(text,true)}>AI 根据本页生成流程图</button></div></section>
         <section><h3>外观与流动</h3><div className={styles.numberGrid}><DynamicStyleControls node={node} onPatch={onPatch} author/></div></section>
-    </fieldset>
-    <fieldset disabled={disabled}><section><div className={styles.objectButtons}><button onClick={onDuplicate}>复制对象</button>
-      <button onClick={()=>onPatch({locked:!node.locked})}>{node.locked?'解锁对象':'锁定对象'}</button>
-      <button onClick={()=>onPatch({hidden:!node.hidden})}>{node.hidden?'显示对象':'隐藏对象'}</button><button onClick={onDelete}>删除对象</button></div></section></fieldset>
-  </>;
+  </fieldset>;
 }
-function WorkshopPluginProperties({node,disabled,onPatch,onDuplicate,onDelete}:{node:SceneNode;disabled:boolean;
-  onPatch:(patch:NodePatch,key?:string)=>void;onDuplicate:()=>void;onDelete:()=>void}){
+
+function PluginStyle({node,disabled,onPatch}:Props&{node:SceneNode}){
   const current=node.workshop_plugin;
-  return <>
-    <div className={styles.propertyTitle}><h2>定象坊插件</h2><span>{node.workshop_plugin?.category ?? '交互仪器'}</span></div>
-    <fieldset disabled={disabled||node.locked}>
+  return <fieldset disabled={disabled||node.locked}>
       <section><h3>选择插件模板</h3>
         <select aria-label="切换定象坊插件模板" value={node.workshop_plugin?.template_kind ?? 'taylor-error'} onChange={e=>{
           const item=WORKSHOP_PLUGIN_CATALOG.find(t=>t.kind===e.target.value);
@@ -180,49 +178,109 @@ function WorkshopPluginProperties({node,disabled,onPatch,onDuplicate,onDelete}:{
         </select>
         <p className={styles.hint}>原生前端确定性交互插件，支持离线单文件导出并保留完整调参与时间轴播放。</p>
       </section>
-      <section><h3>图框位置与大小</h3><div className={styles.numberGrid}>{(['x','y','width','height'] as const).map((key,i)=><label key={key}>
-        {['横坐标','纵坐标','框宽','框高'][i]}<input type="number" aria-label={['横坐标','纵坐标','框宽','框高'][i]} value={Number(node[key].toFixed(2))} step="10"
-          onChange={e=>{const value=e.currentTarget.valueAsNumber;if(Number.isFinite(value)&&Math.abs(value)<=20000&&(!['width','height'].includes(key)||value>=240))onPatch({[key]:value},`frame.${key}`);}}/></label>)}</div></section>
       <section><label><input type="checkbox" checked={node.viewer_editable!==false} onChange={e=>onPatch({viewer_editable:e.target.checked})}/>允许演示与分享页观众操作参数</label></section>
       {node.workshop_plugin&&<WorkshopPluginSettings key={node.id+':'+node.workshop_plugin.template_kind}
         nodeId={node.id} plugin={node.workshop_plugin} onPatch={onPatch}/>}
-    </fieldset>
-    <fieldset disabled={disabled}><section><div className={styles.objectButtons}>
-      <button type="button" onClick={onDuplicate}>复制插件</button>
-      <button type="button" onClick={()=>onPatch({locked:!node.locked})}>{node.locked?'解锁对象':'锁定对象'}</button>
-      <button type="button" onClick={()=>onPatch({hidden:!node.hidden})}>{node.hidden?'显示对象':'隐藏对象'}</button>
-      <button type="button" className={styles.danger} onClick={onDelete}>删除插件</button>
-    </div></section></fieldset>
+  </fieldset>;
+}
+
+const NODE_LABELS:Partial<Record<SceneNode['type'],string>>={
+  text:'文字',image:'图片',shape:'图形',chart:'图表',table:'表格',vector:'线条',diagram:'原位流程图',
+  workshop_plugin:'定象坊插件',demo:'独立演示',
+};
+
+export function NodeProperties(props:Props){
+  return <aside className={styles.properties} aria-label="对象属性" onPointerDown={e=>e.stopPropagation()}>
+    {props.node?<ObjectInspector key={props.node.id} {...props} node={props.node}/>:<PageOverview {...props}/>}
+  </aside>;
+}
+
+function ObjectInspector(props:Props&{node:SceneNode}){
+  const {node,count,disabled,onPatch}=props;
+  const id=useId();
+  const [tab,setTab]=useState<'style'|'layout'>('style');
+  return <>
+    <div className={styles.propertyTitle}><h2>{count>1?`已选择 ${count} 个对象`:node.type==='diagram'||node.type==='workshop_plugin'?NODE_LABELS[node.type]:`${NODE_LABELS[node.type]??'对象'}属性`}</h2>
+      <span>{node.whole_group?'组合图形（整体操作）':node.name}</span></div>
+    <InspectorTabs id={id} label="对象设置" items={ [['style','样式'],['layout','排布']] } active={tab} onChange={setTab}/>
+    <div role="tabpanel" id={`${id}-style`} aria-labelledby={`${id}-style-tab`} hidden={tab!=='style'}>
+      {node.type==='vector'?<fieldset disabled={disabled||node.locked}>
+        <section><h3>外观与动态</h3><div className={styles.numberGrid}><VectorControls node={node} onPatch={onPatch} full/></div></section>
+      </fieldset>:node.type==='diagram'?<DiagramStyle {...props}/>:node.type==='workshop_plugin'?<PluginStyle {...props}/>:<NodeStyle {...props}/>}
+    </div>
+    <div role="tabpanel" id={`${id}-layout`} aria-labelledby={`${id}-layout-tab`} hidden={tab!=='layout'}>
+      <ObjectLayout {...props}/>
+    </div>
   </>;
 }
-export function NodeProperties(props:Props) {
-  const {node,disabled,onPatch,onDuplicate,onDelete,pageMeta,onPatchPage,onApplyTransition,onInsertPlugin,theme,onThemeChange,onApplyLayout,onBackgroundImage,onApplyBackground,onSmartRelayout}=props;
-  const actions={disabled,onPatch,onDuplicate,onDelete};
-  return <aside className={styles.properties} aria-label="对象属性" onPointerDown={e=>e.stopPropagation()}>
-    {!node ? <PageOverview disabled={disabled} pageMeta={pageMeta} onPatchPage={onPatchPage}
-      onApplyTransition={onApplyTransition} onInsertPlugin={onInsertPlugin}
-      theme={theme} onThemeChange={onThemeChange} onApplyLayout={onApplyLayout}
-      onBackgroundImage={onBackgroundImage} onApplyBackground={onApplyBackground} onSmartRelayout={onSmartRelayout}/> :
-      node.type==='vector' ? <VectorProperties node={node} {...actions}/> :
-      node.type==='diagram' ? <InlineSystemProperties key={node.id} {...props} node={node}/> :
-      node.type==='workshop_plugin' ? <WorkshopPluginProperties node={node} {...actions}/> :
-      <NodePropertiesInner key={node.id} {...props} node={node}/>}
-    {node&&node.type!=='vector'&&<fieldset disabled={disabled||node.locked}>
+
+function ObjectLayout({node,disabled,onPatch,onDuplicate,onDelete,onAlign,onDistribute,onLayer,onLayerStep,onGroup,
+  canMoveInside,hasGroup,unlockedCount}:Props&{node:SceneNode}){
+  const framed=node.type==='diagram'||node.type==='workshop_plugin';
+  const minSize=node.type==='diagram'?80:node.type==='workshop_plugin'?240:.1;
+  const fields=['x','y','width','height','rotation'] as const;
+  const fieldNames=framed?['横坐标','纵坐标','框宽','框高','旋转角度']:['对象 X','对象 Y','对象宽度','对象高度','对象旋转'];
+  const labels=['X','Y','宽度','高度','旋转 °'];
+  const updateGeometry=(key:typeof fields[number],value:number)=>{
+    if(!Number.isFinite(value)||(framed&&Math.abs(value)>20000))return;
+    if((key==='width'||key==='height')&&value<minSize)return;
+    if(node.type==='vector'&&(key==='width'||key==='rotation')){
+      if(key==='width'?value>20000:Math.abs(value)>360)return;
+      const patch=resizeVector(node,key==='width'?value:node.width,key==='rotation'?value:node.rotation);
+      if(patch)onPatch(patch,`geometry.${key}`);
+      return;
+    }
+    onPatch({[key]:value},`geometry.${key}`);
+  };
+  return <>
+    <fieldset disabled={disabled||!unlockedCount}>
+      <section><h3>位置与大小 <span>pt</span></h3><div className={styles.geometryGrid}>
+        {fields.map((key,index)=><label key={key}>{labels[index]}<input type="number" step={key==='rotation'?1:.1}
+          aria-label={fieldNames[index]} disabled={node.locked||(node.type==='vector'&&key==='height')}
+          value={Number(node[key].toFixed(2))} onChange={event=>updateGeometry(key,event.currentTarget.valueAsNumber)}/></label>)}
+        <label>不透明度 %<input type="number" min={0} max={100} aria-label="对象不透明度" value={Math.round(node.opacity*100)}
+          disabled={node.locked} onChange={e=>onPatch({opacity:Math.max(0,Math.min(100,Number(e.target.value)))/100},'opacity')}/></label>
+      </div></section>
+      <section><h3>层级与编排</h3>
+        <div className={styles.geometryGrid}>
+          <button type="button" onClick={()=>onLayer(true)}><EditorIcon name="front"/>置顶</button>
+          <button type="button" onClick={()=>onLayerStep(1)}><EditorIcon name="up"/>上移一层</button>
+          <button type="button" onClick={()=>onLayerStep(-1)}><EditorIcon name="down"/>下移一层</button>
+          <button type="button" onClick={()=>onLayer(false)}><EditorIcon name="back"/>置底</button>
+        </div>
+        <div className={styles.alignGrid}>{ALIGN_ACTIONS.map(([mode,label])=>
+          <button key={mode} type="button" onClick={()=>onAlign(mode)}><EditorIcon name={mode}/>{label}</button>)}</div>
+        {canMoveInside&&<button type="button" className={styles.insideAction} onClick={()=>onAlign('inside-slide')}><EditorIcon name="inside"/>移入幻灯片</button>}
+        {(unlockedCount>=2||hasGroup)&&<div className={styles.objectButtons}>
+          {unlockedCount>=3&&<>
+            <button type="button" onClick={()=>onDistribute('h')}><EditorIcon name="distributeH"/>横向等距</button>
+            <button type="button" onClick={()=>onDistribute('v')}><EditorIcon name="distributeV"/>纵向等距</button>
+          </>}
+          {unlockedCount>=2&&<button type="button" onClick={()=>onGroup(false)}><EditorIcon name="group"/>组合</button>}
+          {hasGroup&&<button type="button" onClick={()=>onGroup(true)}><EditorIcon name="ungroup"/>取消组合</button>}
+        </div>}
+      </section>
       <section><h3>放映步序</h3>
-        <label>出现时机<select aria-label="对象出现步序" value={node.style.anim_step??0}
+        <label>出现时机<select aria-label="对象出现步序" value={node.style.anim_step??0} disabled={node.locked}
           onChange={event=>onPatch({style:{anim_step:Number(event.target.value)}},'style.anim_step')}>
           <option value={0}>随页显示</option>
           {Array.from({length:8},(_,index)=><option key={index} value={index+1}>第 {index+1} 步</option>)}
         </select></label>
       </section>
-    </fieldset>}
-  </aside>;
+    </fieldset>
+    <fieldset disabled={disabled}><section><h3>对象操作</h3><div className={styles.objectButtons}>
+      <button type="button" onClick={onDuplicate}><EditorIcon name="copy"/>复制对象</button>
+      <button type="button" onClick={()=>onPatch({locked:!node.locked})}><EditorIcon name={node.locked?'unlock':'lock'}/>{node.locked?'解锁对象':'锁定对象'}</button>
+      <button type="button" onClick={()=>onPatch({hidden:!node.hidden})}><EditorIcon name={node.hidden?'show':'hide'}/>{node.hidden?'显示对象':'隐藏对象'}</button>
+      <button type="button" className={styles.danger} disabled={!unlockedCount} onClick={onDelete}><EditorIcon name="trash"/>删除对象</button>
+    </div></section></fieldset>
+  </>;
 }
-function FontFamilyField({family,onChange}:{family:string;onChange:(value:string)=>void}){
+function FontFamilyField({family,onChange,label:fieldLabel='字体'}:{family:string;onChange:(value:string)=>void;label?:string}){
   const [custom,setCustom]=useState(false);
   const label=fontFamilyLabel(family);
   const currentIsPreset=FONT_FAMILIES.includes(family);
-  return <label className={styles.fullField}>字体{custom?
+  return <label className={styles.fullField}>{fieldLabel}{custom?
     <input aria-label="自定义字体名称" autoFocus defaultValue={label} maxLength={100} placeholder="输入字体名称"
       onBlur={event=>{
         const name=event.currentTarget.value.trim();
@@ -233,7 +291,7 @@ function FontFamilyField({family,onChange}:{family:string;onChange:(value:string
         if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}
         if(event.key==='Escape'){event.stopPropagation();setCustom(false);}
       }}/>:
-    <select aria-label="字体" value={family} onChange={event=>{
+    <select aria-label={fieldLabel} value={family} onChange={event=>{
       if(event.target.value==='')setCustom(true);
       else onChange(event.target.value);
     }}>
@@ -244,38 +302,10 @@ function FontFamilyField({family,onChange}:{family:string;onChange:(value:string
   </label>;
 }
 
-function NodePropertiesInner({node,count,disabled,onPatch,onDuplicate,onDelete,onCropImage,onReplaceImage}:Props&{node:SceneNode}){
+function NodeStyle({node,disabled,onPatch,onCropImage,onReplaceImage}:Props&{node:SceneNode}){
   const setStyle=(style:Partial<TextStyle>)=>onPatch({style},`style.${Object.keys(style)[0]}`);
   const text=node.type==='text';
-  return <>
-    <div className={styles.propertyTitle}><h2>{count>1?`已选择 ${count} 个对象`:text?'文字属性':node.type==='image'?'图片属性':node.type==='chart'?'图表属性':node.type==='table'?'表格属性':'图形属性'}</h2>
-      <span>{node.whole_group?'组合图形（整体操作）':node.name}</span></div>
-    <fieldset disabled={disabled||node.locked}>
-      <section><h3>位置与大小 <span>pt</span></h3><div className={styles.numberGrid}>
-        {(['x','y','width','height','rotation'] as const).map((key,i)=><label key={key}>{['X','Y','宽度','高度','旋转 °'][i]}
-          <input type="number" step={key==='rotation'?1:.1} aria-label={['对象 X','对象 Y','对象宽度','对象高度','对象旋转'][i]}
-            value={Number(node[key].toFixed(2))} onChange={e=>{const n=Number(e.target.value);if(Number.isFinite(n)&&(!['width','height'].includes(key)||n>0))onPatch({[key]:n},`geometry.${key}`);}}/>
-        </label>)}
-        <label>不透明度 %<input type="number" min={0} max={100} aria-label="对象不透明度" value={Math.round(node.opacity*100)}
-          onChange={e=>onPatch({opacity:Math.max(0,Math.min(100,Number(e.target.value)))/100},'opacity')}/></label>
-      </div></section>
-      {(text||node.type==='shape'&&!node.whole_group)&&<section><h3>文字</h3>
-        <textarea aria-label="编辑文字内容" rows={4} value={node.text} onChange={e=>onPatch({text:e.target.value},'text')}/>
-        <FontFamilyField family={node.style.font_family??''} onChange={font_family=>setStyle({font_family})}/>
-        <div className={styles.numberGrid}><label>字号<input type="number" min={1} max={500} aria-label="文字字号" value={node.style.font_size}
-          onChange={e=>{const v=Number(e.target.value);if(v>=1&&v<=500)setStyle({font_size:v});}}/></label>
-          <label>颜色<input type="color" aria-label="文字颜色" value={node.style.color==='transparent'?'#18233d':node.style.color} onChange={e=>setStyle({color:e.target.value})}/></label>
-          <label>行距<input type="number" min={.5} max={5} step={.05} aria-label="文字行距" value={node.style.line_height??1.15}
-            onChange={e=>{const v=Number(e.target.value);if(v>=.5&&v<=5)setStyle({line_height:v});}}/></label>
-          <label>对齐<select aria-label="文字对齐" value={node.style.align??'left'} onChange={e=>setStyle({align:e.target.value as TextStyle['align']})}>
-            <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option><option value="justify">两端对齐</option></select></label>
-        </div>
-        <div className={styles.styleButtons}>{(['bold','italic','underline'] as const).map((key,i)=><button key={key} aria-label={['文字加粗','文字斜体','文字下划线'][i]}
-          aria-pressed={!!node.style[key]} onClick={()=>setStyle({[key]:!node.style[key]})}>{['B','I','U'][i]}</button>)}
-          <select aria-label="文字垂直对齐" value={node.style.vertical_align??'top'} onChange={e=>setStyle({vertical_align:e.target.value as TextStyle['vertical_align']})}>
-            <option value="top">顶端</option><option value="middle">垂直居中</option><option value="bottom">底端</option></select></div>
-        <p className={styles.hint}>样式应用于整个文本框。文字输入、位置和大小会即时显示。</p>
-      </section>}
+  return <fieldset disabled={disabled||node.locked}>
       {node.type==='shape'&&<section><h3>图形外观</h3><div className={styles.numberGrid}>
         <label>填充<input type="color" aria-label="图形填充" value={node.style.fill?.startsWith('#')?node.style.fill:'#e9e4ff'} onChange={e=>setStyle({fill:e.target.value})}/></label>
         <label>描边<input type="color" aria-label="图形描边" value={node.style.stroke?.startsWith('#')?node.style.stroke:'#7966ce'} onChange={e=>setStyle({stroke:e.target.value,stroke_width:node.style.stroke_width??1})}/></label>
@@ -286,16 +316,20 @@ function NodePropertiesInner({node,count,disabled,onPatch,onDuplicate,onDelete,o
         {(!node.shape||node.shape==='rect'||node.shape==='roundRect')&&<label>圆角
           <input type="number" min={0} max={500} value={node.style.border_radius??0}
             onChange={event=>setStyle({border_radius:Math.min(500,Math.max(0,Number(event.target.value)))})}/></label>}
-        <label>投影<select value={node.style.shadow?String(SHADOW_PRESETS.findIndex(([,value])=>
+      </div></section>}
+      {node.type==='shape'&&<section><h3>阴影与渐变</h3>
+      <div className={styles.effectBlock}>
+        <label><input type="checkbox" checked={!!node.style.shadow}
+          onChange={event=>setStyle({shadow:event.target.checked?SHADOW_PRESETS[0][1]:null})}/> 启用阴影</label>
+        {node.style.shadow&&<div className={styles.numberGrid}>
+        <label>阴影预设<select value={node.style.shadow?String(SHADOW_PRESETS.findIndex(([,value])=>
           JSON.stringify(value)===JSON.stringify(node.style.shadow))):'none'} onChange={event=>{
           const preset=SHADOW_PRESETS[Number(event.target.value)];
           setStyle({shadow:event.target.value==='none'?null:preset?.[1]??{x:0,y:5,blur:8,color:'#18233D',opacity:.25}});
         }}>
-          <option value="none">无阴影</option>
           {SHADOW_PRESETS.map(([name],i)=><option key={name} value={i}>{name}</option>)}
           <option value={-1}>自定义</option>
         </select></label>
-        {node.style.shadow&&<>
           {(['x','y','blur','opacity'] as const).map((key,index)=><label key={key}>{['水平偏移','垂直偏移','模糊','阴影透明度'][index]}
             <input type="number" min={key==='opacity'||key==='blur'?0:-200} max={key==='opacity'?1:200}
               step={key==='opacity' ? .05 : 1} value={node.style.shadow?.[key]} onChange={event=>{
@@ -304,13 +338,15 @@ function NodePropertiesInner({node,count,disabled,onPatch,onDuplicate,onDelete,o
               }}/></label>)}
           <label>阴影颜色<input type="color" value={node.style.shadow.color}
             onChange={event=>setStyle({shadow:{...node.style.shadow!,color:event.target.value}})}/></label>
-        </>}
+        </div>}
+      </div>
+      <div className={styles.effectBlock}>
         <label><input type="checkbox" checked={!!node.style.linear_gradient}
           onChange={event=>setStyle({linear_gradient:event.target.checked?{angle:105,stops:[
             {position:0,color:node.style.fill?.startsWith('#')?node.style.fill:'#e9e4ff'},
             {position:1,color:'#ffffff'},
           ]}:null})}/> 线性渐变</label>
-        {node.style.linear_gradient&&<>
+        {node.style.linear_gradient&&<div className={styles.numberGrid}>
           <label>渐变预设<select value="" onChange={event=>{
             if(!event.target.value)return;
             const preset=BACKGROUND_GRADIENTS[Number(event.target.value)];
@@ -329,15 +365,28 @@ function NodePropertiesInner({node,count,disabled,onPatch,onDuplicate,onDelete,o
             const [first,last]=gradient.stops;
             setStyle({linear_gradient:{...gradient,stops:[first!,{position:(first!.position+last!.position)/2,color:'#b5c2df'},last!]}});
           }}>添加中间色标</button>}
-        </>}
+        </div>}
       </div></section>}
-      {node.type==='image'&&<section><h3>图片裁剪 <span>%</span></h3><div className={styles.numberGrid}>
-        {(['left','right','top','bottom'] as const).map((side,i)=><label key={side}>{['左','右','上','下'][i]}<input type="number" min={0} max={90} step={1}
-          aria-label={`裁剪${['左','右','上','下'][i]}`} value={Math.round((node.crop?.[side]??0)*100)} onChange={e=>{
-            const crop={left:0,right:0,top:0,bottom:0,...node.crop,[side]:Math.max(0,Math.min(.9,Number(e.target.value)/100))};
-            if(crop.left+crop.right<.98&&crop.top+crop.bottom<.98)onPatch({crop},`crop.${side}`);
-          }}/></label>)}
-        </div><div className={styles.objectButtons}>
+      {(text||node.type==='shape'&&!node.whole_group)&&<section><h3>{text?'字体排版':'图形内文字'}</h3>
+        <FontFamilyField family={node.style.font_family??''} onChange={font_family=>setStyle({font_family})}/>
+        <div className={styles.numberGrid}><label>字号<input type="number" min={1} max={500} aria-label="文字字号" value={node.style.font_size}
+          onChange={e=>{const v=Number(e.target.value);if(v>=1&&v<=500)setStyle({font_size:v});}}/></label>
+          <label>颜色<input type="color" aria-label="文字颜色" value={node.style.color==='transparent'?'#18233d':node.style.color} onChange={e=>setStyle({color:e.target.value})}/></label>
+          <label>行距<input type="number" min={.5} max={5} step={.05} aria-label="文字行距" value={node.style.line_height??1.15}
+            onChange={e=>{const v=Number(e.target.value);if(v>=.5&&v<=5)setStyle({line_height:v});}}/></label>
+          <label>对齐<select aria-label="文字对齐" value={node.style.align??'left'} onChange={e=>setStyle({align:e.target.value as TextStyle['align']})}>
+            <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option><option value="justify">两端对齐</option></select></label>
+        </div>
+        <div className={styles.styleButtons}>{(['bold','italic','underline'] as const).map((key,i)=><button key={key} aria-label={['文字加粗','文字斜体','文字下划线'][i]}
+          aria-pressed={!!node.style[key]} onClick={()=>setStyle({[key]:!node.style[key]})}>{['B','I','U'][i]}</button>)}
+          <select aria-label="文字垂直对齐" value={node.style.vertical_align??'top'} onChange={e=>setStyle({vertical_align:e.target.value as TextStyle['vertical_align']})}>
+            <option value="top">顶端</option><option value="middle">垂直居中</option><option value="bottom">底端</option></select></div>
+        </section>}
+      {(text||node.type==='shape'&&!node.whole_group)&&<section><h3>文本内容</h3>
+        <textarea aria-label="编辑文字内容" rows={4} value={node.text} onChange={e=>onPatch({text:e.target.value},'text')}/>
+        <p className={styles.hint}>画布中双击文字也可直接编辑。</p>
+      </section>}
+      {node.type==='image'&&<section><h3>图片操作</h3><div className={styles.objectButtons}>
           <button type="button" onClick={onCropImage}>在画布裁剪</button>
           <button type="button" onClick={onReplaceImage}>替换图片</button>
           <button onClick={()=>onPatch({crop:{left:0,right:0,top:0,bottom:0}})}>重置裁剪</button>
@@ -347,6 +396,16 @@ function NodePropertiesInner({node,count,disabled,onPatch,onDuplicate,onDelete,o
           <label><input type="checkbox" checked={!!node.style.shadow}
             onChange={event=>setStyle({shadow:event.target.checked?{x:0,y:4,blur:8,color:'#18233D',opacity:.25}:null})}/> 投影</label>
         </div></section>}
+      {node.type==='image'&&<details className={styles.inspectorFold}>
+        <summary><EditorIcon name="chevron"/>精确裁剪百分比</summary>
+        <div className={styles.numberGrid}>
+        {(['left','right','top','bottom'] as const).map((side,i)=><label key={side}>{['左','右','上','下'][i]}<input type="number" min={0} max={90} step={1}
+          aria-label={`裁剪${['左','右','上','下'][i]}`} value={Math.round((node.crop?.[side]??0)*100)} onChange={e=>{
+            const crop={left:0,right:0,top:0,bottom:0,...node.crop,[side]:Math.max(0,Math.min(.9,Number(e.target.value)/100))};
+            if(crop.left+crop.right<.98&&crop.top+crop.bottom<.98)onPatch({crop},`crop.${side}`);
+          }}/></label>)}
+        </div>
+      </details>}
       {node.type==='table'&&<section><h3>表格数据</h3><div className={styles.dataGrid}><table><tbody>{node.table?.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>
         <input aria-label={`表格第 ${i+1} 行第 ${j+1} 列`} value={cell} onChange={e=>onPatch({table:node.table?.map((r,a)=>a===i?r.map((v,b)=>b===j?e.target.value:v):r)},'table')}/>
       </td>)}</tr>)}</tbody></table></div>
@@ -379,12 +438,5 @@ function NodePropertiesInner({node,count,disabled,onPatch,onDuplicate,onDelete,o
           {node.chart!.series.map((s,j)=><td key={j}><input type="number" step="any" aria-label={`图表系列 ${j+1} 第 ${i+1} 行`} value={s.values[i]??0} onChange={e=>{
             const v=Number(e.target.value);if(Number.isFinite(v))onPatch({chart:{...node.chart!,series:node.chart!.series.map((s,a)=>a===j?{...s,values:s.values.map((n,b)=>b===i?v:n)}:s)}},'chart');
           }}/></td>)}</tr>)}</tbody></table></div></section>}
-    </fieldset>
-    <fieldset disabled={disabled}>
-      <section><h3>对象操作</h3><div className={styles.objectButtons}>
-        <button onClick={onDuplicate}>复制对象</button><button onClick={()=>onPatch({locked:!node.locked})}>{node.locked?'解锁对象':'锁定对象'}</button>
-        <button onClick={()=>onPatch({hidden:!node.hidden})}>{node.hidden?'显示对象':'隐藏对象'}</button><button className={styles.danger} onClick={onDelete}>删除对象</button>
-      </div></section>
-    </fieldset>
-  </>;
+  </fieldset>;
 }

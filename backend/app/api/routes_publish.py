@@ -960,7 +960,27 @@ def revoke_material_shares(
 ) -> JSONResponse:
     """把该材料所有未撤销的分享写 ``revoked_at``（幂等；重复调用返回 0）。"""
 
-    material = owned_material(db, ctx, material_id)
+    material = db.get(MaterialRecord, material_id)
+    if material is None:
+        raise resource_unavailable()
+    authorized = material.session_id == ctx.session_id
+    if not authorized:
+        try:
+            auth = require_auth_session(request, db)
+            from ..db.models import PlazaItemRecord
+
+            authorized = db.scalar(
+                select(PlazaItemRecord.id)
+                .join(ShareRecord, ShareRecord.share_id == PlazaItemRecord.share_id)
+                .where(
+                    ShareRecord.material_id == material.id,
+                    PlazaItemRecord.author_user_id == auth.user_id,
+                )
+            ) is not None
+        except ApiError:
+            authorized = False
+    if not authorized:
+        raise resource_unavailable()
     rows = db.scalars(
         select(ShareRecord).where(
             ShareRecord.material_id == material.id,

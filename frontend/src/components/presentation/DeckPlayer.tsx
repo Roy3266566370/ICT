@@ -523,6 +523,21 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
       setMessage('');
     } finally { setBusy(false); }
   };
+  const revokeShares = async () => {
+    if (!materialId || busy) return;
+    if (!window.confirm('撤销后该课件已生成的全部在线分享链接与广场展示都将立即失效，原作不受影响。确定撤销吗？')) return;
+    setBusy(true);
+    try {
+      const res = await api.revokeMaterialPublish(materialId);
+      setShareUrl('');
+      onPlazaPublish?.();
+      setMessage(res.revoked > 0 ? `已撤销 ${res.revoked} 条在线分享链接` : '当前没有生效中的在线分享链接');
+    } catch (error) {
+      setMessage(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   const exportPptx=async()=>{
     if(!materialId||busy)return;
     setBusy(true);setMessage('正在生成标准 PPTX 课件…');
@@ -582,6 +597,7 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
       {!presenter && materialId && <>
         <button type="button" onClick={() => void download()} disabled={busy || state.saving}>下载离线交互课件（.html，可播可导回）</button>
         <button type="button" onClick={() => setPublishOpen(true)} disabled={busy || state.saving}>生成在线分享</button>
+        <button type="button" onClick={() => void revokeShares()} disabled={busy || state.saving}>撤销在线分享</button>
         <button type="button" onClick={() => void exportPptx()} disabled={busy || state.saving}>导出 PPTX</button>
       </>}
       {downloadBackup && <button type="button" onClick={downloadBackup}>导出工程备份</button>}
@@ -635,6 +651,7 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     {shareUrl && <div className={styles.shareNotice} role="status"><span>分享网页已生成</span>
       <a href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a>
       <button onClick={() => void navigator.clipboard?.writeText(shareUrl).then(() => setMessage('分享链接已复制')).catch(() => setMessage('可选中链接手动复制'))}>复制链接</button>
+      <button disabled={busy} onClick={() => void revokeShares()}>撤销此链接</button>
       <button onClick={() => setShareUrl('')} aria-label="关闭分享提示">×</button></div>}
     <div className={styles.workspace}>
       <ThumbnailRail pages={railPages} currentPageNo={page.page_no} interactivePages={interactivePages} collapsed={railCollapsed} onCollapse={() => setRailCollapsed(true)} onSelect={jumpToPage}/>

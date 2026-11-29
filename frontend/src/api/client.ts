@@ -11,6 +11,7 @@
  *  - 默认连接真实 API；`VITE_USE_MOCK=true` 时由 `mockClient.ts` 提供离线示例。
  */
 import type { LearningPublishSelection } from '@/ppt-ai/learning/types';
+import { useAccountSessionStore } from '@/state/accountSession';
 import type {
   ApiErrorBody,
   AuthUser,
@@ -125,8 +126,8 @@ export interface ApiClient {
   cloneExample(exampleId: string): Promise<CloneExampleResponse>;
   /** #5 POST /api/v1/materials（multipart/form-data，字段 file） */
   uploadMaterial(file: File): Promise<UploadMaterialResponse>;
-  /** #6 GET /api/v1/materials?limit? */
-  listMaterials(limit?: number): Promise<MaterialsListResponse>;
+  /** #6 GET /api/v1/materials?limit?&offset? */
+  listMaterials(limit?: number, offset?: number): Promise<MaterialsListResponse>;
   /** #7 GET /api/v1/materials/{material_id} */
   getMaterial(materialId: string): Promise<MaterialDetail>;
   /** P2 追加：GET /api/v1/materials/{material_id}/regions（基线 + 用户覆盖） */
@@ -277,6 +278,12 @@ function newRequestId(): string {
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let sessionRequest: Promise<void> | null = null;
 
+/** 账号切换或退出登录时清空内存中的访客会话缓存，避免沿用旧 CSRF 导致 422。 */
+export function resetHttpSessionState(): void {
+  csrfToken = null;
+  sessionRequest = null;
+}
+
 /** Establish the visitor cookie before any private API request, including uploads. */
 async function ensureHttpSession(): Promise<void> {
   if (sessionRequest === null) {
@@ -363,6 +370,7 @@ export interface RequestJsonOptions {
    * `undefined` → 访客缓存；`string` → 账号 CSRF；`null` → 不带该头。
    */
   csrfOverride?: string | null;
+  accountScope?: string;
 }
 
 export async function requestJson<T>(
@@ -370,21 +378,34 @@ export async function requestJson<T>(
   init?: RequestInit,
   options?: RequestJsonOptions,
 ): Promise<T> {
+  const assertAccountScope = () => {
+    if (options?.accountScope === undefined) return;
+    const { scope, status } = useAccountSessionStore.getState();
+    if (options.accountScope !== scope || status === 'restoring' || status === 'unavailable') {
+      throw new DOMException('账号状态已变更或尚未确认', 'AbortError');
+    }
+  };
+  assertAccountScope();
   // R11-6：`/me` 与其子路径、`/auth/*` 不得为账号请求预先创建访客会话。
   const isAuthOrMePath =
     path === '/api/v1/me' ||
     path.startsWith('/api/v1/me/') ||
     path.startsWith('/api/v1/auth/');
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const isPublicWorkShareRead =
+    method === 'GET' && /^\/api\/v1\/work-shares\/[^/?]+$/.test(path);
   if (
     !isAuthOrMePath &&
     !path.startsWith('/api/v1/sessions') &&
     !(path.startsWith('/api/v1/p/') && !path.endsWith('/fork')) &&
+    !isPublicWorkShareRead &&
     !path.startsWith('/api/v1/plaza') &&
     !path.startsWith('/api/v1/creators/') &&
     !path.startsWith('/api/v1/lab-shares/')
   ) {
     await ensureHttpSession();
   }
+  assertAccountScope();
   const requestId = newRequestId();
   const base = apiBase();
   let response: Response;
@@ -580,8 +601,9 @@ export const httpApi: ApiClient = {
     });
   },
 
-  async listMaterials(limit) {
-    const query = `?limit=${normalizeLimit(limit)}`;
+  async listMaterials(limit, offset) {
+    const safeOffset = offset !== undefined && Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+    const query = `?limit=${normalizeLimit(limit)}${safeOffset > 0 ? `&offset=${safeOffset}` : ''}`;
     return requestJson<MaterialsListResponse>(`${P}/materials${query}`);
   },
 
@@ -785,8 +807,9 @@ export const httpApi: ApiClient = {
     if (result === null) {
       throw contractViolationError('登录响应格式异常，请稍后重试');
     }
-    // 账号 CSRF 走独立缓存，不触碰访客 csrfToken。
+    // 账号 CSRF 走独立缓存；登录同步轮换了服务端工作空间会话，清空旧访客 CSRF 缓存。
     setAuthCsrfToken(result.csrf_token);
+    resetHttpSessionState();
     return result;
   },
 
@@ -799,6 +822,7 @@ export const httpApi: ApiClient = {
     );
     // 204 已在 requestJson 内解包；失败会抛 ApiRequestError，此处不会被执行。
     setAuthCsrfToken(null);
+    resetHttpSessionState();
   },
 
   async getMe() {

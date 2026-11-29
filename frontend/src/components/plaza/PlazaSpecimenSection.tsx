@@ -35,10 +35,28 @@ export interface PlazaSpecimenSectionProps {
   category: TemplateCategory;
   topicFilter: string;
   page: number;
+  hideEmptyNotice?: boolean;
   onSelectCategory: (key: TemplateCategory) => void;
   onSelectTopic: (id: string) => void;
   onSelectPage: (page: number) => void;
   onOpenTemplate: (key: string) => void;
+}
+
+export function countMatchingSpecimens(
+  query: string,
+  category: TemplateCategory = 'all',
+  topicFilter = '',
+): number {
+  const normalizedQuery = query.trim().toLowerCase();
+  const view = getCatalogView(category);
+  const knownTopicIds = new Set(view.topics.map((topic) => topic.id));
+  const searchedItems = view.items.filter((item) => knownTopicIds.has(item.topic) && matchesQuery(item, normalizedQuery));
+  const hideTopicRail = NO_TOPIC_CATEGORIES.has(category);
+  const selectedTopicId = topicFilter && view.topics.some((topic) => topic.id === topicFilter) ? topicFilter : 'all';
+  const activeTopicId = normalizedQuery || hideTopicRail ? 'all' : selectedTopicId;
+  return activeTopicId === 'all'
+    ? searchedItems.length
+    : searchedItems.filter((item) => item.topic === activeTopicId).length;
 }
 
 const CATEGORY_PILLS: readonly (readonly [TemplateCategory, string])[] = [
@@ -66,6 +84,7 @@ export function PlazaSpecimenSection({
   category,
   topicFilter,
   page,
+  hideEmptyNotice = false,
   onSelectCategory,
   onSelectTopic,
   onSelectPage,
@@ -186,7 +205,7 @@ export function PlazaSpecimenSection({
       actionLabel="打开实验 →"
       onCreate={(item) => onOpenTemplate(item.key)}
     />}
-    {!shownItems.length ? <p className={styles.emptyLead} role="status">
+    {!shownItems.length && !hideEmptyNotice ? <p className={styles.emptyLead} role="status">
       {normalizedQuery ? `标本柜中没有匹配“${query.trim()}”的模板;试试清空搜索或切换专题。` : '这个专题暂时没有可打开的模板。'}
     </p> : null}
   </div>;

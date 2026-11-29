@@ -19,6 +19,7 @@ import {
   rebaseDocument,
 } from './model.ts';
 import { applySlideLayout, isImagePlaceholder, layoutNodes } from './layouts.ts';
+import { DocumentController } from './controller.ts';
 import { THEMES, presetTheme } from './themes.ts';
 import type { SceneDocument, SceneNode } from './types.ts';
 
@@ -207,5 +208,37 @@ test('预设主题将卡片、边框、辅助文字和图表色分开', () => {
     assert.notEqual(palette.muted,palette.text);
     assert.notEqual(palette.border,palette.primary);
     assert.equal(new Set([palette.primary,palette.accent,palette.secondary]).size,3);
+  }
+});
+
+test('新建页面支持单独指定颜色与版式，不影响整册主题且自动适配深浅文字色', () => {
+  const lightTheme = presetTheme('academic-paper', '16:9')!;
+  const darkTheme = presetTheme('midnight-tech', '16:9')!;
+  const controller = new DocumentController(
+    { ...doc([]), theme: lightTheme },
+    { save: async (revision) => ({ revision: revision + 1 }), autosaveDelay: 60_000 },
+  );
+  try {
+    const presetPageNo = controller.addPage(1, 'lesson', { theme: darkTheme });
+    const customPageNo = controller.addPage(presetPageNo, 'cover', { backgroundColor: '#102030' });
+    const snapshot = controller.getSnapshot().document;
+
+    assert.equal(snapshot.theme?.id, 'academic-paper', '新建页配色不应改动整册默认主题');
+
+    const presetPage = snapshot.pages.find((item) => item.page_no === presetPageNo)!;
+    assert.equal(presetPage.background_color, darkTheme.palette.background);
+    assert.equal(presetPage.background_modified, true);
+    assert.equal(presetPage.layout_id, 'lesson');
+    assert.equal(presetPage.nodes.find((item) => item.name === '标题')?.style.color, darkTheme.palette.primary);
+
+    const customPage = snapshot.pages.find((item) => item.page_no === customPageNo)!;
+    assert.equal(customPage.background_color, '#102030');
+    assert.equal(customPage.layout_id, 'cover');
+    assert.equal(customPage.nodes.find((item) => item.name === '标题')?.style.color, '#F4F7FF');
+
+    const addedText = newNode({ ...customPage, nodes: [] }, 'u_dark_text', 'text', lightTheme);
+    assert.equal(addedText.style.color, '#F4F7FF', '浅色整册中的深色新页插入文字应使用高对比浅色');
+  } finally {
+    controller.dispose();
   }
 });

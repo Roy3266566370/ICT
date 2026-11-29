@@ -295,6 +295,23 @@ def remove_listing(item_id: str, request: Request, auth: AuthWriteDep, db: DBDep
     return empty(request)
 
 
+@router.delete("/plaza/items/{item_id}/share", status_code=204)
+def revoke_listing_share(item_id: str, request: Request, auth: AuthWriteDep, db: DBDep):
+    item = owned_listing(db, item_id, auth)
+    now = to_iso(utc_now())
+    unlist_shares(db, [item.share_id])
+    if item.kind == "workshop":
+        ws_share = db.get(WorkshopShareRecord, item.share_id)
+        if ws_share is not None and ws_share.revoked_at is None:
+            ws_share.revoked_at = now
+    else:
+        deck_share = db.scalar(select(ShareRecord).where(ShareRecord.share_id == item.share_id))
+        if deck_share is not None and deck_share.revoked_at is None:
+            deck_share.revoked_at = now
+    db.commit()
+    return empty(request)
+
+
 @router.post("/plaza/items/{item_id}/react")
 def react(item_id: str, body: ReactRequest, request: Request, auth: AuthWriteDep, db: DBDep):
     active_account(db, auth.user_id)

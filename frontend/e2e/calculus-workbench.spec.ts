@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { CALCULUS_TEMPLATES, CALCULUS_TOPICS } from '../src/canvas/calculusTemplates';
+import { CALCULUS_TEMPLATES, CALCULUS_TOPICS, VISIBLE_CALCULUS_TEMPLATES } from '../src/canvas/calculusTemplates';
 import type { CanvasDoc } from '../src/canvas/types';
 
 const WIDE = { width: 1440, height: 900 };
+const LEGACY_TEMPLATES = CALCULUS_TEMPLATES.filter((template) => template.legacy);
 const inspector = (page: Page) => page.getByRole('complementary', { name: '结果与参数' });
 
 test.beforeEach(async ({ page }) => {
@@ -11,8 +12,16 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length);
     const method = route.request().method();
-    const reply = (data: unknown) => route.fulfill({ json: { data } });
-    if (path.startsWith('sessions')) return reply({ session_id: 'calculus-e2e', csrf_token: 'calculus-csrf' });
+    const reply = (data: unknown) => route.fulfill({ json: { data, request_id: 'e2e' } });
+    if (path === 'me') {
+      return route.fulfill({
+        status: 401,
+        json: { error: { code: 'AUTH_REQUIRED', message: '请先登录', retryable: false }, request_id: 'e2e' },
+      });
+    }
+    if (path.startsWith('plaza')) return reply({ items: [], has_more: false });
+    if (path === 'workshop/blueprints') return reply({ items: [] });
+    if (path.startsWith('sessions')) return reply({ session_id: 'calculus-e2e', csrf_token: 'calculus-csrf', expires_at: '2099-01-01T00:00:00Z', retention_hours: 24 });
     if (path === 'works' && method === 'GET') return reply({ works: [] });
     if (path === 'work-shares') return reply({ items: [] });
     if (path === 'works' && method === 'POST') {
@@ -41,44 +50,42 @@ test.beforeEach(async ({ page }) => {
 async function openCalculusTemplate(page: Page, kind: string): Promise<void> {
   const template = CALCULUS_TEMPLATES.find((item) => item.kind === kind);
   expect(template, `缺少高数模板 ${kind}`).toBeTruthy();
-  await page.goto(`/workshop?subject=calculus&q=${encodeURIComponent(template!.name)}`);
-  const card = page.locator('[class*="tplCard"]').filter({ has: page.getByText(template!.name, { exact: true }) }).first();
-  await card.click();
-  await expect(page).toHaveURL(/\/canvas\?work=/);
+  await page.goto(`/canvas?template=${encodeURIComponent(kind)}`);
+  await page.getByRole('button', { name: '编辑态', exact: true }).click();
   await expect(page.locator('[data-calculus-module]').first()).toBeVisible();
 }
 
 async function selectCalculusStage(page: Page, stageId: string): Promise<void> {
-  await page.locator(`[data-calculus-module="${stageId}"]`).getByRole('button', { name: /^拖动/ }).press('Enter');
+  const close = inspector(page).getByRole('button', { name: '关闭检查器' });
+  if (await close.isVisible()) await close.click();
+  await page.locator(`[data-calculus-module="${stageId}"]`).getByRole('button', { name: '检查模块' }).click();
   await expect(inspector(page).locator(`[data-calculus-stage="${stageId}"]`)).toBeVisible();
 }
 
-test('calculus catalog renders four topics and fourteen pipeline cards', async ({ page }) => {
-  await page.goto('/workshop?subject=calculus');
+test('calculus catalog renders four topics with 9-per-page specimen pagination in plaza', async ({ page }) => {
+  await page.goto('/plaza?tab=specimens&subject=calculus');
   await expect(page.getByRole('button', { name: /^高等数学/ })).toHaveAttribute('aria-pressed', 'true');
   expect(CALCULUS_TOPICS).toHaveLength(4);
-  expect(CALCULUS_TEMPLATES).toHaveLength(14);
-  await expect(page.locator('[class*="tplCard"]')).toHaveCount(14);
-  for (const topic of CALCULUS_TOPICS) {
-    const expected = CALCULUS_TEMPLATES.filter((template) => template.topic === topic.id);
-    const group = page.getByLabel(topic.name, { exact: true });
-    await expect(group.getByRole('heading', { name: topic.name, exact: true })).toBeVisible();
-    await expect(group.getByText(`${expected.length} 个实验`, { exact: true })).toBeVisible();
-    await expect(group.locator('[class*="tplCard"]')).toHaveCount(expected.length);
-    for (const template of expected) await expect(group.getByText(template.name, { exact: true })).toBeVisible();
-  }
-  await expect(page.getByText('已预设仪器面板 · 可嵌入活页', { exact: true })).toHaveCount(14);
+  expect(VISIBLE_CALCULUS_TEMPLATES.length).toBeGreaterThan(9);
+  await expect(page.locator('[class*="tplCard"]')).toHaveCount(9);
+  await expect(page.getByText(`第 1 / 2 页 · 共 ${VISIBLE_CALCULUS_TEMPLATES.length} 件标本`)).toBeVisible();
+
+  const firstVisible = VISIBLE_CALCULUS_TEMPLATES[0]!;
+  await page.goto(`/plaza?tab=specimens&subject=calculus&q=${encodeURIComponent(firstVisible.name)}`);
+  const card = page.locator('[class*="tplCard"]').filter({ has: page.getByText(firstVisible.name, { exact: true }) }).first();
+  await card.click();
+  await expect(page).toHaveURL(/\/canvas\?template=/);
 });
 
-test('all fourteen calculus pipelines load wired cards and a working inspector', async ({ page }) => {
+test('all fourteen legacy calculus pipelines load wired cards and a working inspector', async ({ page }) => {
   test.setTimeout(240_000);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  for (const template of CALCULUS_TEMPLATES) {
+  for (const template of LEGACY_TEMPLATES) {
     await openCalculusTemplate(page, template.kind);
     expect(await page.locator('[data-calculus-module]').count()).toBeGreaterThanOrEqual(4);
     await expect.poll(() => page.locator('[data-wire]').count()).toBeGreaterThanOrEqual(3);
-    await page.locator('[data-calculus-module]').first().getByRole('button', { name: /^拖动/ }).press('Enter');
+    await page.locator('[data-calculus-module]').first().getByRole('button', { name: '检查模块' }).click();
     await expect(inspector(page).locator('[data-science-subject="calculus"]')).toBeVisible();
     await expect(inspector(page).locator('svg').first()).toBeVisible();
     await expect(inspector(page).locator('[data-timeline="1"]')).toBeVisible();

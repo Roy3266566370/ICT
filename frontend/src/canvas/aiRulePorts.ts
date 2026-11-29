@@ -195,6 +195,7 @@ export function ruleAuxiliaryOutputs(
   declaredOutputs?: readonly AiRuleOutputPort[],
   controls: AiRuleBlockPayload['controls'] = [],
   elapsedMs?: number,
+  namedOut = false,
 ): Record<string, PortValue> {
   const frame = result.frames.at(-1);
   const line = frame?.series?.[0];
@@ -213,7 +214,7 @@ export function ruleAuxiliaryOutputs(
 
   if (declaredOutputs?.length) {
     for (const port of declaredOutputs) {
-      if (port.id === 'out') continue;
+      if (port.id === 'out' && !namedOut) continue;
       const candidate = rawOutputs && Object.hasOwn(rawOutputs, port.id) ? rawOutputs[port.id] : result.data[port.id];
       if (port.kind === 'scalar') {
         if (finiteNumber(candidate)) {
