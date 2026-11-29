@@ -142,6 +142,22 @@ test('定积分自适应收敛检测：拒绝采样点间极点与无界奇点�
   assert.ok(Math.abs(quad.reference - 1 / 3) < 1e-10);
 });
 
+test('Gauss-Kronrod 自适应积分识别二进谐波并区分振荡预算与奇点发散', () => {
+  const harmonic = integrate(fn('sin(64*pi*x)^2'), 0, 1, 20);
+  assert.ok(Math.abs(harmonic.reference - 0.5) < 1e-8, `reference=${harmonic.reference}`);
+
+  const fast = integrate(fn('sin(1000*x)'), 0, 1, 20);
+  const fastWant = (1 - Math.cos(1000)) / 1000;
+  assert.ok(Math.abs(fast.reference - fastWant) < 1e-8, `reference=${fast.reference}, want=${fastWant}`);
+
+  assert.throws(
+    () => integrate(fn('sin(50000*x)'), 0, 1, 20),
+    (cause) => cause instanceof Error
+      && /振荡|精度预算/.test(cause.message)
+      && !/奇点|发散/.test(cause.message),
+  );
+});
+
 test('Simpson 粗细网格在有符号值抵消时仍检查绝对值的收敛', () => {
   const f = fn('exp(-100*(x-0.25)^2)-exp(-100*(x+0.25)^2)');
   const estimate = estimateSimpson(f, -1, 1, 4);

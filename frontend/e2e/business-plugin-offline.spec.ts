@@ -68,7 +68,7 @@ test('办公决策全景插件可在真实课件中保存、放映、断网播�
     await expect(stage.getByRole('tablist', { name: '观察视角' }).getByRole('tab')).toHaveCount(index === 0 ? 3 : 3);
     await setSlider(stage, slider, value);
   }
-  await expect(editor.getByText('已保存到服务端', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   await page.goto(`${deckPath}?page=1`);
   for (const [index, { slider, value }] of templates.entries()) {
     const stage = instrument(previewSlide(page, index + 1));

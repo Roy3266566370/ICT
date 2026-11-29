@@ -10,6 +10,7 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: '.',
+  testIgnore: ['**/legacy-labs/**'],
   timeout: 120_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

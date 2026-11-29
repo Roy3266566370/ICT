@@ -21,7 +21,8 @@ for (const [fixture, file] of [
     await picture.click();
     await expect(editor.getByRole('button', { name: '矢量化此图', exact: true })).toHaveCount(0);
     await expect(canvas.locator('[data-vector-node]')).toHaveCount(0);
-    await editor.getByRole('button', { name: '＋ 箭头', exact: true }).click();
+    await editor.getByRole('button', {name:'图形与线条', exact:true}).click();
+    await page.getByRole('region', {name:'图形与线条'}).getByRole('button', {name:'箭头', exact:true}).click();
     await expect(canvas.locator('[data-vector-node]')).toHaveCount(1);
     await editor.getByRole('button', { name: '撤销编辑' }).click();
     await expect(canvas.locator('[data-vector-node]')).toHaveCount(0);

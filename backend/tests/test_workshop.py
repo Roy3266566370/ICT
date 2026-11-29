@@ -131,6 +131,26 @@ def test_publish_gallery_fork(owner: TestClient, guest: TestClient) -> None:
     assert owner.get(f"/api/v1/works/{wid}").status_code == 200
 
 
+def test_work_share_history_can_be_recovered_and_revoked(owner: TestClient, guest: TestClient) -> None:
+    session = _session(owner)
+    wid = _create(owner, session)["work_id"]
+    pub = owner.post(f"/api/v1/works/{wid}/publish", headers=_h(session))
+    assert pub.status_code == 201, pub.text
+    sid = pub.json()["data"]["share_id"]
+
+    recovered = owner.get(f"/api/v1/works/{wid}/shares")
+    assert recovered.status_code == 200, recovered.text
+    shares = recovered.json()["data"]["shares"]
+    assert len(shares) == 1
+    assert shares[0]["share_id"] == sid
+    assert shares[0]["work_id"] == wid
+
+    _session(guest)
+    assert guest.get(f"/api/v1/works/{wid}/shares").status_code == 404
+    assert owner.delete(f"/api/v1/work-shares/{sid}", headers=_h(session)).status_code == 204
+    assert owner.get(f"/api/v1/works/{wid}/shares").json()["data"]["shares"] == []
+
+
 def test_validation_and_ownership(owner: TestClient, guest: TestClient) -> None:
     session = _session(owner)
     bad = dict(DOC, nodes=[{"id": "x"}], wires=[])

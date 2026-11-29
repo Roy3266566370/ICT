@@ -19,7 +19,8 @@ export interface WorkSummary {
 
 export interface ShareSummary {
   share_id: string;
-  can_delete: boolean;
+  work_id: string;
+  can_delete?: boolean;
   title: string;
   node_count: number;
   forks: number;
@@ -109,4 +110,10 @@ export const worksApi = {
     ),
   unshare: (shareId: string) =>
     requestJson<void>(`${P}/work-shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' }),
+  sharesForWork: (workId: string, accountScope?: string) =>
+    requestJson<{ shares: ShareSummary[] }>(
+      `${P}/works/${encodeURIComponent(workId)}/shares`,
+      undefined,
+      { accountScope },
+    ),
 };

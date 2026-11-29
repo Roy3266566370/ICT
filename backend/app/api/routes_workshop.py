@@ -217,6 +217,21 @@ def delete_work(work_id: str, request: Request, ctx: WriteDep, db: DBDep) -> JSO
 # ---------------------------------------------------------------------------
 
 
+@router.get("/works/{work_id}/shares", summary="查询作品仍未撤销的分享链接")
+def list_shares_for_work(work_id: str, request: Request, ctx: SessionDep, db: DBDep) -> JSONResponse:
+    from ..workshop.store import share_summary
+
+    row = _owned(db, ctx, work_id)
+    shares = list(
+        db.scalars(
+            select(WorkshopShareRecord)
+            .where(WorkshopShareRecord.work_id == row.id, WorkshopShareRecord.revoked_at.is_(None))
+            .order_by(WorkshopShareRecord.created_at.desc())
+        ).all()
+    )
+    return ok(request, {"shares": [share_summary(share) for share in shares]})
+
+
 @router.post("/works/{work_id}/publish", status_code=201, summary="发布作品到画廊")
 def publish_work(work_id: str, request: Request, ctx: WriteDep, db: DBDep,
                  plaza: ListingOptions | None = None) -> JSONResponse:

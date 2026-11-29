@@ -86,7 +86,7 @@ test('原始矩阵PPT自动识别六个重点页并原位交互、保存',async(
   await editor.getByRole('button',{name:'图层',exact:true}).click();
   await editor.getByTitle(maths(6)[0].name,{exact:true}).click();
   await expect(editor.getByLabel('对象属性').getByLabel('A11',{exact:true})).toHaveValue('3');
-  await expect(editor.getByText('已保存到服务端', {exact: true})).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   await page.getByRole('button',{name:'互动预览'}).click();
   await expect(page).toHaveURL(/\/work/,{timeout:60000});
   await page.reload();

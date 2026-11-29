@@ -213,6 +213,23 @@ export interface CompositeSub {
   summary?: string;
 }
 
+export const NODE_MIN_W = 160;
+export const NODE_MAX_W = 2400;
+export const NODE_MIN_H = 80;
+export const NODE_MAX_H = 2400;
+
+export function clampCanvasNodeSize<T extends { w?: number; h?: number }>(node: T): T {
+  if (node.w === undefined && node.h === undefined) return node;
+  const next = { ...node };
+  next.w = typeof node.w === 'number' && Number.isFinite(node.w)
+    ? Math.min(NODE_MAX_W, Math.max(NODE_MIN_W, node.w))
+    : undefined;
+  next.h = typeof node.h === 'number' && Number.isFinite(node.h)
+    ? Math.min(NODE_MAX_H, Math.max(NODE_MIN_H, node.h))
+    : undefined;
+  return next;
+}
+
 export interface CanvasNode {
   id: string;
   type: NodeType;

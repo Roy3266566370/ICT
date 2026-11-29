@@ -72,7 +72,7 @@ test('自定义定象坊作品嵌入课件后保持参数并在缩略图中显�
   await expect(price).toHaveValue('123.45');
   await editor.getByRole('button', { name: '重做编辑' }).click();
   await expect(price).toHaveValue('246.9');
-  await expect(editor.getByText('已保存到服务端', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   const [saved] = await Promise.all([
     page.waitForResponse(response => /\/api\/v1\/materials\/[^/]+\/document$/.test(response.url()) && response.request().method() === 'GET'),
     page.reload(),

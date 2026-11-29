@@ -50,6 +50,94 @@ SESSION_ADDED_COLUMNS: dict[str, str] = {
 }
 
 
+def _merge_duplicate_workspace_sessions(engine: Engine) -> None:
+    """把同一账号的历史重复工作空间并入最早一条，为唯一索引扫清数据。
+
+    重复行本身保留为匿名空壳（``user_id=NULL``）而不是硬删除：这样即便未来新增
+    了未被元数据覆盖的审计/统计引用，也不会因外键或历史报表断链；用户资产统一迁
+    到 ``primary_id`` 后，唯一约束只关心账号绑定列。
+    """
+
+    inspector = inspect(engine)
+    if "sessions" not in inspector.get_table_names():
+        return
+    available_tables = set(inspector.get_table_names())
+    sessions_table = Base.metadata.tables["sessions"]
+    with engine.begin() as connection:
+        rows = connection.execute(
+            sessions_table.select()
+            .where(sessions_table.c.user_id.is_not(None))
+            .order_by(sessions_table.c.user_id, sessions_table.c.created_at, sessions_table.c.id)
+        ).mappings().all()
+        groups: dict[str, list[str]] = {}
+        for row in rows:
+            groups.setdefault(str(row["user_id"]), []).append(str(row["id"]))
+
+        for session_ids in groups.values():
+            if len(session_ids) < 2:
+                continue
+            primary_id, duplicate_ids = session_ids[0], session_ids[1:]
+            for table in Base.metadata.tables.values():
+                if table.name not in available_tables or table.name == "living_progress":
+                    continue
+                column = table.c.get("session_id")
+                if column is not None:
+                    connection.execute(
+                        table.update().where(column.in_(duplicate_ids)).values(session_id=primary_id)
+                    )
+
+            progress = Base.metadata.tables.get("living_progress")
+            if progress is not None and progress.name in available_tables:
+                duplicate_progress = connection.execute(
+                    progress.select()
+                    .where(progress.c.session_id.in_(duplicate_ids))
+                ).mappings().all()
+                share_ids = sorted({str(row["share_id"]) for row in duplicate_progress})
+                for share_id in share_ids:
+                    merged_rows = connection.execute(
+                        progress.select()
+                        .where(
+                            progress.c.share_id == share_id,
+                            progress.c.session_id.in_([primary_id, *duplicate_ids]),
+                        )
+                        .order_by(progress.c.created_at, progress.c.id)
+                    ).mappings().all()
+                    if not merged_rows:
+                        continue
+                    blocks: dict[str, object] = {}
+                    for row in merged_rows:
+                        if isinstance(row["blocks"], dict):
+                            blocks.update(row["blocks"])
+                    keeper = merged_rows[0]
+                    connection.execute(
+                        progress.update()
+                        .where(progress.c.id == keeper["id"])
+                        .values(
+                            session_id=primary_id,
+                            blocks=blocks or keeper["blocks"],
+                            updated_at=max(str(row["updated_at"]) for row in merged_rows),
+                        )
+                    )
+                    obsolete_ids = [str(row["id"]) for row in merged_rows[1:]]
+                    if obsolete_ids:
+                        connection.execute(progress.delete().where(progress.c.id.in_(obsolete_ids)))
+
+            plaza_items = Base.metadata.tables.get("plaza_items")
+            if plaza_items is not None and plaza_items.name in available_tables:
+                connection.execute(
+                    plaza_items.update()
+                    .where(plaza_items.c.author_session_id.in_(duplicate_ids))
+                    .values(author_session_id=primary_id)
+                )
+            connection.execute(
+                sessions_table.update()
+                .where(sessions_table.c.id.in_(duplicate_ids))
+                .values(user_id=None)
+            )
+        if any(len(ids) > 1 for ids in groups.values()):
+            logger.info("已合并 sessions 中同一账号的历史重复工作空间")
+
+
 def ensure_session_columns(engine: Engine) -> None:
     """幂等补齐 ``sessions`` 的 ``user_id`` 列与索引（老库升级用）。"""
 
@@ -63,10 +151,23 @@ def ensure_session_columns(engine: Engine) -> None:
         with engine.begin() as connection:
             connection.execute(text(f"ALTER TABLE sessions ADD COLUMN {name} {ddl}"))
         logger.info("sessions 已补充列：%s", name)
-    indexes = {idx["name"] for idx in inspector.get_indexes("sessions") if idx.get("name")}
-    if "ix_sessions_user_id" not in indexes:
+    _merge_duplicate_workspace_sessions(engine)
+    inspector = inspect(engine)
+    indexes = list(inspector.get_indexes("sessions"))
+    has_unique_user_id = any(
+        idx.get("unique") and list(idx.get("column_names") or []) == ["user_id"]
+        for idx in indexes
+    )
+    legacy_index = next((idx for idx in indexes if idx.get("name") == "ix_sessions_user_id"), None)
+    if legacy_index is not None and not legacy_index.get("unique"):
         with engine.begin() as connection:
-            connection.execute(text("CREATE INDEX ix_sessions_user_id ON sessions (user_id)"))
+            if engine.dialect.name == "mysql":
+                connection.execute(text("DROP INDEX ix_sessions_user_id ON sessions"))
+            else:
+                connection.execute(text("DROP INDEX ix_sessions_user_id"))
+    if not has_unique_user_id:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE UNIQUE INDEX uq_sessions_user_id ON sessions (user_id)"))
 
 
 def ensure_profile_columns(engine: Engine) -> None:

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { presetTheme } from '../src/document/themes';
 
 test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控台同步', async ({ page, context }) => {
   const pages = [
@@ -26,7 +27,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
       text: '输入', base_text: null, style: {font_size: 16}, base_style: {},
     }]},
   ].map(item => ({...item, width: 960, height: 540, modified: true, preparation: {status: 'ready'}}));
-  const document = {schema_version: '1.0', revision: 1, title: '工作台验收', source_key: 'workbench-e2e', pages};
+  const document = {schema_version: '1.0', revision: 1, title: '工作台验收', source_key: 'workbench-e2e', pages, theme: presetTheme('minimal-ink','16:9')};
   const materialId = 'mat_workbench_e2e';
   const path = `/api/v1/materials/${materialId}`;
   const session = {session_id: 'ses_workbench_e2e', csrf_token: 'test-token', expires_at: '2099-01-01T00:00:00Z', retention_hours: 24};
@@ -62,6 +63,39 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   const secondCanvas = editor.getByLabel('可编辑画布第 2 页');
   await expect(secondCanvas.getByText('为什么换个顺序结果就不一样', {exact:true})).toBeVisible();
   await expect(secondCanvas.locator('[data-scene-demo]')).toHaveCount(0);
+  const toolbar = editor.getByRole('toolbar', {name:'编辑与插入'});
+  const initialToolbarBounds = await toolbar.boundingBox();
+  const inspector = editor.getByRole('complementary', {name:'对象属性'});
+  await expect(inspector.getByRole('tab', {name:'本页'})).toHaveAttribute('aria-selected', 'true');
+  await expect(inspector.getByLabel('页面背景色')).toBeVisible();
+  await expect(inspector.getByRole('button', {name:'晨雾', exact:true})).toBeVisible();
+  await inspector.getByRole('tab', {name:'母版'}).click();
+  await expect(inspector.getByLabel('标题字体')).toBeVisible();
+  await expect(inspector.getByLabel('页面背景色')).toBeHidden();
+  await inspector.getByRole('tab', {name:'本页'}).click();
+
+  await toolbar.getByRole('button', {name:'表格与图表'}).click();
+  const dataMenu = page.getByRole('region', {name:'表格与图表'});
+  await expect(dataMenu.getByRole('button', {name:'插入表格'})).toBeVisible();
+  await toolbar.getByRole('button', {name:'插入公式'}).click();
+  await expect(dataMenu).toBeHidden();
+  await expect(page.getByLabel('LaTeX 公式')).toBeFocused();
+  await inspector.getByRole('tab', {name:'本页'}).click();
+  await expect(page.getByLabel('LaTeX 公式')).toBeHidden();
+
+  await toolbar.getByRole('button', {name:'插入定象坊插件', exact:true}).click();
+  const plugins = page.getByRole('dialog', {name:'插入定象坊交互插件'});
+  await expect(plugins).toBeVisible();
+  await plugins.getByRole('button', {name:'关闭插件库'}).click();
+  await editor.getByRole('button', {name:'新建页面', exact:true}).click();
+  const newPage = page.getByRole('dialog', {name:'新建页面'});
+  await expect(newPage).toBeVisible();
+  await newPage.getByRole('button', {name:'关闭', exact:true}).click();
+  await editor.getByRole('button', {name:'快捷键', exact:true}).click();
+  const help = page.getByRole('region', {name:'编辑快捷键'});
+  await expect(help.getByText('Ctrl + 滚轮')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(help).toBeHidden();
   const diagramLabel = secondCanvas.locator('[data-node-id=u_diagram_label]');
   const visibleLabel = await diagramLabel.evaluate(node => {
     const rect = node.getBoundingClientRect();
@@ -69,11 +103,17 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   });
   expect(await diagramLabel.evaluate((node, {x,y}) => node.contains(document.elementFromPoint(x,y)), visibleLabel)).toBe(true);
   await page.mouse.click(visibleLabel.x, visibleLabel.y);
-  await editor.getByRole('combobox', {name:'对齐对象'}).selectOption('inside-slide');
+  expect(await toolbar.boundingBox()).toEqual(initialToolbarBounds);
+  await expect(inspector.getByRole('tab', {name:'样式'})).toHaveAttribute('aria-selected', 'true');
+  await expect(inspector.getByLabel('文字字号')).toBeVisible();
+  const quickFormat = editor.getByRole('toolbar', {name:'对象快捷格式'});
+  await quickFormat.getByRole('button', {name:'移入幻灯片', exact:true}).click();
   await expect(diagramLabel).toHaveCSS('top', '0px');
   await editor.getByRole('button', {name:'撤销编辑'}).click();
   await expect(diagramLabel).toHaveCSS('top', '-9px');
-  await editor.getByRole('combobox', {name:'对齐对象'}).selectOption('inside-slide');
+  await inspector.getByRole('tab', {name:'排布'}).click();
+  await inspector.getByRole('button', {name:'移入幻灯片', exact:true}).click();
+  await expect(inspector.getByLabel('对象出现步序')).toBeVisible();
   await expect(editor.getByRole('button', {name:'独立演示'})).toHaveCount(0);
   await expect(editor.getByRole('button', {name:/AI 演示框|AI 圈选|图示校对|＋ 流程图/})).toHaveCount(0);
   await expect(editor.getByRole('tab', {name:/动态关系/})).toHaveCount(0);
@@ -81,7 +121,11 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   const switchBounds = await modeSwitch.boundingBox();
   const switchElement = await modeSwitch.elementHandle();
   if (!switchElement) throw new Error('Missing workbench mode switch');
-  await editor.getByRole('combobox', {name: '插入教学图形'}).selectOption('ellipse');
+  await toolbar.getByRole('button', {name:'图形与线条'}).click();
+  const shapeMenu = page.getByRole('region', {name:'图形与线条'});
+  await expect(shapeMenu.getByRole('button', {name:'直线', exact:true})).toBeVisible();
+  await shapeMenu.getByRole('button', {name:'椭圆', exact:true}).click();
+  await expect(shapeMenu).toBeHidden();
   await modeSwitch.getByRole('button', {name: '互动预览'}).click();
   await expect(page.getByLabel('幻灯片第 2 页').locator('[data-node-type=shape]')).toBeVisible();
   await expect(page.getByLabel('幻灯片第 2 页').locator('[data-node-id=u_diagram_label]')).toHaveCSS('top', '0px');

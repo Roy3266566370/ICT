@@ -357,3 +357,44 @@ def test_env_example_keeps_sqlite_as_default() -> None:
         if stripped.startswith("DATABASE_URL="):
             pytest.fail(f".env.example 里的 DATABASE_URL 必须保持注释状态：{stripped}")
     assert "# DATABASE_URL=mysql+pymysql://" in content
+
+def test_session_workspace_migration_deduplicates_rows_and_reinstalls_unique_index(tmp_path) -> None:
+    """老库升级：同账号重复空间合并到最早行，资产随迁并恢复唯一约束。"""
+
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.base import Base
+    from app.db.init_db import ensure_session_columns
+    from app.db.models import SessionRecord, WorkshopWorkRecord
+
+    db_path = tmp_path / "legacy.db"
+    engine = create_engine("sqlite:///" + db_path.as_posix(), future=True)
+    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DROP INDEX uq_sessions_user_id"))
+
+    factory = sessionmaker(bind=engine, future=True)
+    with factory() as session:
+        common = {"csrf_token": "csrf", "created_at": "2026-01-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z", "retention_hours": 24}
+        session.add_all([
+            SessionRecord(id="ses_primary", user_id="usr_legacy", **common),
+            SessionRecord(id="ses_duplicate", user_id="usr_legacy", **{**common, "created_at": "2026-01-02T00:00:00Z"}),
+        ])
+        session.flush()
+        session.add(WorkshopWorkRecord(
+            id="wk_legacy", session_id="ses_duplicate", title="legacy", node_count=0, revision=1,
+            document={"version": 1, "nodes": [], "wires": [], "strokes": []},
+            created_at="2026-01-02T00:00:00Z", updated_at="2026-01-02T00:00:00Z", expires_at="2099-01-01T00:00:00Z",
+        ))
+        session.commit()
+
+    ensure_session_columns(engine)
+
+    with factory() as session:
+        assert session.get(SessionRecord, "ses_primary").user_id == "usr_legacy"
+        assert session.get(SessionRecord, "ses_duplicate").user_id is None
+        assert session.get(WorkshopWorkRecord, "wk_legacy").session_id == "ses_primary"
+    indexes = inspect(engine).get_indexes("sessions")
+    assert any(idx.get("unique") and idx.get("column_names") == ["user_id"] for idx in indexes)
+    engine.dispose()

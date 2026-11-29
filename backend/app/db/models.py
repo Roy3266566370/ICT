@@ -32,9 +32,12 @@ class SessionRecord(Base):
     """访客会话（R2-AC1）：未登录时 ``user_id`` 为空，登录后绑定账号专属工作空间会话。"""
 
     __tablename__ = "sessions"
+    __table_args__ = (
+        Index("uq_sessions_user_id", "user_id", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(String(ID_LENGTH), primary_key=True)
-    user_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), nullable=True, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), nullable=True)
     csrf_token: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[str] = mapped_column(String(TIMESTAMP_LENGTH), nullable=False)
     expires_at: Mapped[str] = mapped_column(String(TIMESTAMP_LENGTH), nullable=False, index=True)

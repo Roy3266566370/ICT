@@ -345,7 +345,10 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
   customBlockParamRef.current = customBlockParam;
   const [cloudState, setCloudState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [publishOpen, setPublishOpen] = useState(false);
-  const [share, setShare] = useState<{ shareId: string; url: string; embedUrl?: string } | null>(null);
+  const [activeShares, setActiveShares] = useState<Array<{ shareId: string; url: string; publishedAt?: string; forks?: number }>>([]);
+  const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
+  const [shareBarOpen, setShareBarOpen] = useState(false);
+  const shareRecoveryVersion = useRef(0);
   const [revokingShare, setRevokingShare] = useState(false);
   const [embedCopied, setEmbedCopied] = useState(false);
   const [inkReview, setInkReview] = useState<InkReviewState | null>(null);
@@ -509,6 +512,34 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     }
     return () => { cancelled = true; };
   }, [customBlockParam, workIdParam, writeDoc, setParams]);
+
+  /* 历史分享恢复：重新打开已保存作品时查询全部仍未撤销的分享链接，避免刷新后失去管理与撤销入口。 */
+  useEffect(() => {
+    const wid = workId ?? workIdParam;
+    if (!wid) {
+      setActiveShares([]);
+      setSelectedShareId(null);
+      setShareBarOpen(false);
+      return;
+    }
+    let dead = false;
+    const version = shareRecoveryVersion.current;
+    worksApi.sharesForWork(wid, scope)
+      .then((res) => {
+        if (dead || version !== shareRecoveryVersion.current || useAccountSessionStore.getState().scope !== scope) return;
+        const recovered = res.shares.map((item) => ({
+          shareId: item.share_id,
+          url: `${window.location.origin}/work-shares/${item.share_id}`,
+          publishedAt: item.published_at,
+          forks: item.forks,
+        }));
+        setActiveShares(recovered);
+        setSelectedShareId(recovered[0]?.shareId ?? null);
+        setShareBarOpen(recovered.length > 0);
+      })
+      .catch(() => { /* 分享恢复失败不影响画布编辑 */ });
+    return () => { dead = true; };
+  }, [workId, workIdParam, scope]);
 
   /* 指定模板（?template=<kind>）：客户端直接构造，不向「我的作品」自动建档 */
   useEffect(() => {
@@ -817,7 +848,9 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     if (!window.confirm('新建空白画布？这会替换当前本地草稿。')) return;
     spawn.current = 0;
     setWorkId(null);
-    setShare(null);
+    setActiveShares([]);
+    setSelectedShareId(null);
+    setShareBarOpen(false);
     hist.current = { past: [], future: [], lastPush: 0 };
     remote.current = undefined;
     setHistInfo({ undo: 0, redo: 0 });
@@ -895,29 +928,47 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     if (useAccountSessionStore.getState().scope !== targetScope) return;
     if (options) void queryClient.invalidateQueries({ queryKey: ['plaza'] });
     const url = `${window.location.origin}${pub.share_url}`;
-    const embedUrl = doc.panel ? new URL(url) : undefined;
-    embedUrl?.searchParams.set('embed', '1');
-    setShare({ shareId: pub.share_id, url, embedUrl: embedUrl?.href });
+    shareRecoveryVersion.current += 1;
+    const created = { shareId: pub.share_id, url, publishedAt: pub.published_at, forks: 0 };
+    setActiveShares((prev) => [created, ...prev.filter((item) => item.shareId !== pub.share_id)]);
+    setSelectedShareId(pub.share_id);
+    setShareBarOpen(true);
     setEmbedCopied(false);
     try { await navigator.clipboard.writeText(url); } catch { /* 剪贴板不可用时展示链接即可 */ }
   }, [confirmWorkRecovery, doc, keys, navigate, saveExisting, workId, queryClient]);
 
+  const activeShare = activeShares.find((item) => item.shareId === selectedShareId) ?? activeShares[0] ?? null;
+  const activeEmbedUrl = activeShare && doc.panel ? (() => {
+    const embed = new URL(activeShare.url);
+    embed.searchParams.set('embed', '1');
+    return embed.href;
+  })() : undefined;
+
   const revokeCurrentShare = useCallback(async () => {
-    if (!share || revokingShare) return;
+    if (!activeShare || revokingShare) return;
     if (!window.confirm('撤销后该分享链接与关联广场展示将立即失效，画布原作不受影响。确定撤销吗？')) return;
     setRevokingShare(true);
     try {
-      await worksApi.unshare(share.shareId);
+      await worksApi.unshare(activeShare.shareId);
       void queryClient.invalidateQueries({ queryKey: ['plaza'] });
-      setShare(null);
-      setCustomBlockNotice('已撤销该分享链接。');
-      window.setTimeout(() => setCustomBlockNotice((cur) => (cur === '已撤销该分享链接。' ? '' : cur)), 2500);
+      shareRecoveryVersion.current += 1;
+      const remaining = activeShares.filter((item) => item.shareId !== activeShare.shareId);
+      setActiveShares(remaining);
+      setSelectedShareId(remaining[0]?.shareId ?? null);
+      if (remaining.length === 0) setShareBarOpen(false);
+      setEmbedCopied(false);
+      setCustomBlockNotice(
+        remaining.length > 0
+          ? `已撤销该分享链接，该作品还有 ${remaining.length} 条历史有效链接。`
+          : '已撤销该分享链接。',
+      );
+      window.setTimeout(() => setCustomBlockNotice((cur) => (cur.startsWith('已撤销该分享链接') ? '' : cur)), 2800);
     } catch (cause) {
       window.alert(`撤销分享链接失败：${errorMessage(cause)}`);
     } finally {
       setRevokingShare(false);
     }
-  }, [queryClient, revokingShare, share]);
+  }, [activeShare, activeShares, queryClient, revokingShare]);
 
   const recognizeInk = useCallback(async (strokes: InkStroke[]): Promise<boolean> => {
     try {
@@ -1119,6 +1170,11 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
           <details className={styles.menu}>
             <summary className={styles.tbtn} aria-label="更多操作">···</summary>
             <div className={styles.menuItems} onClick={(e) => { if ((e.target as HTMLElement).closest('button')) e.currentTarget.closest('details')?.removeAttribute('open'); }}>
+              {activeShares.length > 0 ? (
+                <button type="button" onClick={() => setShareBarOpen(true)}>
+                  管理已发布链接（{activeShares.length}）
+                </button>
+              ) : null}
               <button type="button" onClick={exportJson}>导出 JSON</button>
               <button type="button" onClick={newCanvas}>新建空白画布</button>
               <button type="button" onClick={() => {
@@ -1131,14 +1187,32 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
       </header>
 
       {publishOpen && <PublishDialog onClose={() => setPublishOpen(false)} onPublish={publish} />}
-      {share && (
+      {shareBarOpen && activeShare && (
         <div className={styles.sharebar} role="status">
-          画布已发布
-          <a href={share.url} target="_blank" rel="noreferrer">打开分享</a>
-          {share.embedUrl && <>
-            <a href={share.embedUrl} target="_blank" rel="noreferrer">预览嵌入</a>
+          <span>{activeShares.length > 1 ? `已发布（共 ${activeShares.length} 条有效链接）` : '画布已发布'}</span>
+          {activeShares.length > 1 ? (
+            <select
+              aria-label="选择已发布的分享链接"
+              className={styles.tbtn}
+              value={activeShare.shareId}
+              onChange={(e) => {
+                setSelectedShareId(e.target.value);
+                setEmbedCopied(false);
+              }}
+            >
+              {activeShares.map((item, idx) => (
+                <option key={item.shareId} value={item.shareId}>
+                  {idx === 0 ? '最新 · ' : `历史 #${idx + 1} · `}
+                  {item.publishedAt ? new Date(item.publishedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : item.shareId.slice(0, 10)}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <a href={activeShare.url} target="_blank" rel="noreferrer">打开分享</a>
+          {activeEmbedUrl && <>
+            <a href={activeEmbedUrl} target="_blank" rel="noreferrer">预览嵌入</a>
             <button type="button" className={styles.tbtn} onClick={async () => {
-              const markup = '<iframe title="定象坊交互仪器" src="' + share.embedUrl + '" width="100%" height="720" loading="lazy"></iframe>';
+              const markup = '<iframe title="定象坊交互仪器" src="' + activeEmbedUrl + '" width="100%" height="720" loading="lazy"></iframe>';
               try { await navigator.clipboard.writeText(markup); setEmbedCopied(true); }
               catch { window.prompt('复制嵌入代码', markup); }
             }}>{embedCopied ? '嵌入代码已复制' : '复制嵌入代码'}</button>
@@ -1146,7 +1220,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
           <button type="button" className={styles.tbtn} disabled={revokingShare} onClick={() => void revokeCurrentShare()}>
             {revokingShare ? '撤销中…' : '撤销此链接'}
           </button>
-          <button type="button" className={styles.tbtn} onClick={() => setShare(null)}>关闭</button>
+          <button type="button" className={styles.tbtn} onClick={() => setShareBarOpen(false)}>关闭</button>
         </div>
       )}
 

@@ -37,6 +37,7 @@ def summary(row: Any) -> dict[str, Any]:
 def share_summary(row: Any, *, allow_fork: bool = True) -> dict[str, Any]:
     return {
         "share_id": row.share_id,
+        "work_id": row.work_id,
         "title": row.title,
         "node_count": row.node_count,
         "forks": row.forks,

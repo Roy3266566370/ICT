@@ -37,7 +37,7 @@ test('真实矩阵课件的数学图可编辑、保存、放映与重置',async(
   await page.mouse.move(beforeMove.x+45,beforeMove.y+35,{steps:6});
   await page.mouse.up();
   await expect(math).not.toHaveCSS('left',oldLeft);
-  await expect(editor.getByText('已保存到服务端', {exact: true})).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   await page.getByRole('button',{name:'互动预览'}).click();
   await expect(page).toHaveURL(/\/work/,{timeout:60000});
   await page.reload();
@@ -74,7 +74,7 @@ test('真实矩阵课件的数学图可编辑、保存、放映与重置',async(
   await page.getByRole('button',{name:'编辑课件'}).click();
   await editor.getByLabel('可编辑画布第 1 页',{exact:true}).locator('[data-math-scene]').click();
   await editor.getByLabel('对象属性').getByLabel('允许观众编辑',{exact:true}).uncheck();
-  await expect(editor.getByText('已保存到服务端', {exact: true})).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   await page.getByRole('button',{name:'互动预览'}).click();
   await expect(page).toHaveURL(/\/work/,{timeout:60000});
   await expect(slide.getByLabel('放映数学图控制').locator('input')).toHaveCount(0);
@@ -92,6 +92,8 @@ test('真实矩阵课件的数学图可编辑、保存、放映与重置',async(
   await expect(properties.getByRole('button',{name:'暂停变换',exact:true})).toHaveCount(0);
   await expect(properties.getByLabel('变换进度',{exact:true})).toHaveValue('0');
   await properties.getByRole('button',{name:'播放变换',exact:true}).click();
+  await properties.getByRole('tab',{name:'排布',exact:true}).click();
   await properties.getByRole('button',{name:'锁定对象',exact:true}).click();
+  await properties.getByRole('tab',{name:'样式',exact:true}).click();
   await expect(properties.getByRole('button',{name:'播放变换',exact:true})).toBeDisabled();
 });

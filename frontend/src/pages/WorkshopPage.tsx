@@ -4,13 +4,15 @@
  * § 01 创作门面与万物积木台，§ 02 我的作品，§ 03 从一件标本开始。
  * 旧标本筛选链接继续重定向到广场标本柜。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
 import { prefetchRouteWhenIdle, routePrefetchHandlers } from '@/components/navigation/routePrefetch';
 import { WorkshopIntroBanner } from '@/components/intros/WorkshopIntroBanner';
-import { worksApi, type WorkSummary } from '@/api/works';
+import { worksApi } from '@/api/works';
 import { useAccountScope } from '@/state/accountSession';
+import { useScopedQueryKeys } from '@/api/queryKeys';
 import { readSpacePreferences, subjectLabelToCategory } from '@/state/spacePreferences';
 import {
   ALL_ITEMS, STARTER_SPECIMENS, CatalogCard, isValidTemplateCategory,
@@ -51,14 +53,11 @@ export function WorkshopPage(): JSX.Element {
   const preferredCategory = subjectLabelToCategory(preferredSubjectLabel);
   const preferredPlazaHref = `/plaza?tab=specimens&subject=${preferredCategory}`;
   const [searchParams] = useSearchParams();
-  const [works, setWorks] = useState<WorkSummary[] | null>(null);
-  const [loadError, setLoadError] = useState('');
-
-  const loadWorks = useCallback((): void => {
-    setLoadError('');
-    worksApi.list().then((r) => setWorks(r.works)).catch(() => setLoadError('作品列表加载失败,请重试。'));
-  }, []);
-  useEffect(loadWorks, [loadWorks]);
+  const keys = useScopedQueryKeys();
+  const queryClient = useQueryClient();
+  const worksQuery = useQuery({ queryKey: keys.works(), queryFn: worksApi.list, refetchOnMount: 'always' });
+  const works = worksQuery.data?.works ?? null;
+  const loadError = worksQuery.isError ? '作品列表加载失败,请重试。' : '';
   useEffect(() => prefetchRouteWhenIdle('canvas'), []);
 
   const openWork = useCallback((wid: string) => {
@@ -83,11 +82,13 @@ export function WorkshopPage(): JSX.Element {
     if (!window.confirm('删除这个作品?已发布的分享链接会一并失效。')) return;
     try {
       await worksApi.remove(wid);
-      setWorks((w) => (w ?? []).filter((x) => x.work_id !== wid));
+      type WorksResponse = Awaited<ReturnType<typeof worksApi.list>>;
+      queryClient.setQueryData<WorksResponse>(keys.works(), (data) =>
+        data ? { ...data, works: data.works.filter((x) => x.work_id !== wid) } : data);
     } catch {
       window.alert('删除失败。');
     }
-  }, []);
+  }, [keys, queryClient]);
 
   /* ---------- 旧链接平滑重定向:标本柜相关参数统一迁往广场 ---------- */
   const legacySubject = searchParams.get('subject');
@@ -190,7 +191,7 @@ export function WorkshopPage(): JSX.Element {
             </div>
             <span className={styles.countPill}>{works === null ? '载入中' : `${works.length} 件`}</span>
           </div>
-          {loadError ? <p className={styles.loadError} role="status">{loadError} <button type="button" onClick={loadWorks}>重试</button></p> : null}
+          {loadError ? <p className={styles.loadError} role="status">{loadError} <button type="button" onClick={() => void worksQuery.refetch()}>重试</button></p> : null}
           {works === null && !loadError ? <SkeletonRows /> : null}
           {works && works.length === 0 ? (
             <div className={styles.empty}>

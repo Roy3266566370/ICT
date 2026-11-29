@@ -19,6 +19,7 @@ import { findBusinessStage } from './businessPipeline.ts';
 import { findDeepStage } from './deepPipeline.ts';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasDoc, CanvasNode, CanvasTool, CompositeSub, ExposedParam, InkStroke, NodeType, PortValue, ValueKind, Wire } from './types.ts';
+import { NODE_MAX_H, NODE_MAX_W, NODE_MIN_H, NODE_MIN_W } from './types.ts';
 import { nextId, clamp } from './math.ts';
 import { saveCustomBlock, type CustomBlockRecord } from './customBlocks.ts';
 import { isStudyStage } from './studyStages';
@@ -838,8 +839,8 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
       if (!moved && dx * dx + dy * dy < 9) return;
       moved = true;
       patchNode(node.id, {
-        w: Math.round(Math.max(160, ow + dx / safeX)),
-        h: Math.round(Math.max(80, oh + dy / safeY)),
+        w: Math.round(Math.min(NODE_MAX_W, Math.max(NODE_MIN_W, ow + dx / safeX))),
+        h: Math.round(Math.min(NODE_MAX_H, Math.max(NODE_MIN_H, oh + dy / safeY))),
       });
     };
     const up = (): void => {

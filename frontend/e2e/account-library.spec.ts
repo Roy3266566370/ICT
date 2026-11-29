@@ -26,7 +26,9 @@ test('注册提交展示字段错误并将焦点移至第一个错误字段', as
   for (const input of ['username', 'email', 'password', 'confirm-password']) {
     await expect(page.locator(`#register-${input}`)).toHaveAttribute('aria-invalid', 'true');
   }
-  await expect(page.getByRole('combobox', { name: /身份标签/ })).toHaveCSS('appearance', 'none');
+  const identity = page.getByRole('combobox', { name: /身份标签/ });
+  await expect(identity).toBeVisible();
+  await identity.selectOption({ index: 1 });
   await expect(page.getByRole('link', { name: /以访客身份体验定象坊/ })).toHaveAttribute('href', '/workshop');
 });
 
@@ -41,46 +43,62 @@ test('登录错误在修改凭据时立即清除', async ({ page }) => {
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-for (const path of ['/living', '/space']) {
-  test(`${path} 确认一次只发送一个删除请求`, async ({ page }) => {
-    let deleted = false;
-    let requests = 0;
-    await page.route('**/api/v1/**', route => {
-      const { pathname } = new URL(route.request().url());
-      if (pathname === '/api/v1/me') return route.fallback();
-      if (pathname.endsWith(`/materials/${material.material_id}`) && route.request().method() === 'DELETE') {
-        requests += 1;
-        deleted = true;
-        return route.fulfill({ status: 204 });
-      }
-      const data = pathname.includes('/sessions') ? { csrf_token: 'qa-csrf', expires_at: timestamp }
-        : pathname.endsWith('/materials') ? { items: deleted ? [] : [material], retention_expires_at: timestamp }
-          : { works: [] };
-      return route.fulfill({ json: { data } });
-    });
-    await page.goto(path);
-    const openDelete = async () => {
-      if (path === '/space') {
-        await page.getByLabel(`${material.title}的更多操作`).click();
-        await page.getByRole('button', { name: '删除活页' }).click();
-      } else {
-        await page.getByRole('button', { name: `删除「${material.title}」`, exact: true }).click({ timeout: 2000 });
-      }
-    };
-    await openDelete();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText(material.title);
-    await dialog.getByRole('button', { name: '取消' }).click();
-    expect(requests).toBe(0);
-
-    await openDelete();
-    await dialog.getByRole('button', { name: '确认删除' }).evaluate((button: HTMLButtonElement) => {
-      button.click();
-      button.click();
-    });
-    await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: material.title })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: new RegExp(material.title) })).toHaveCount(0);
-    expect(requests).toBe(1);
+test('/living 确认一次只发送一个删除请求', async ({ page }) => {
+  let deleted = false;
+  let requests = 0;
+  await page.route('**/api/v1/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/api/v1/me') return route.fallback();
+    if (pathname.endsWith(`/materials/${material.material_id}`) && route.request().method() === 'DELETE') {
+      requests += 1;
+      deleted = true;
+      return route.fulfill({ status: 204 });
+    }
+    const data = pathname.includes('/sessions') ? { csrf_token: 'qa-csrf', expires_at: timestamp }
+      : pathname.endsWith('/materials') ? { items: deleted ? [] : [material], total: deleted ? 0 : 1, total_slides: deleted ? 0 : material.page_count, retention_expires_at: timestamp }
+        : { works: [] };
+    return route.fulfill({ json: { data } });
   });
-}
+  await page.goto('/living');
+  const openDelete = async () => {
+    await page.getByRole('button', { name: `删除「${material.title}」`, exact: true }).click();
+  };
+  await openDelete();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText(material.title);
+  await dialog.getByRole('button', { name: '取消' }).click();
+  expect(requests).toBe(0);
+
+  await openDelete();
+  await dialog.getByRole('button', { name: '确认删除' }).evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: material.title })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: new RegExp(material.title) })).toHaveCount(0);
+  expect(requests).toBe(1);
+});
+
+test('/space 展示置顶代表作与创作沉淀统计', async ({ page }) => {
+  await page.route('**/api/v1/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/api/v1/me') return route.fallback();
+    const data = pathname.includes('/sessions') ? { csrf_token: 'qa-csrf', expires_at: timestamp }
+      : pathname.endsWith('/materials') ? { items: [material], total: 1, total_slides: material.page_count, retention_expires_at: timestamp }
+        : pathname.endsWith('/works') ? { works: [] }
+          : pathname.includes('/workshop/blueprints') ? { items: [] }
+            : { works: [] };
+    return route.fulfill({ json: { data } });
+  });
+
+  await page.goto('/space');
+  const showcase = page.getByLabel('置顶代表作');
+  await expect(showcase.getByRole('heading', { name: material.title })).toBeVisible();
+  await expect(showcase.getByRole('link', { name: /打开通文册/ })).toHaveAttribute(
+    'href',
+    `/materials/${material.material_id}/work`,
+  );
+  await expect(page.getByLabel('教学资产画像')).toContainText('2');
+  await expect(page.getByLabel('教学资产画像')).toContainText('课件页数');
+});

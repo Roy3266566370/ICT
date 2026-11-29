@@ -91,13 +91,56 @@ export interface IntegralResult {
   rectangles: { x: number; y: number; width: number }[];
 }
 
-const ADAPTIVE_BASE_PANELS = 16;
+const ADAPTIVE_BASE_PANELS = 13;
 const ADAPTIVE_MAX_DEPTH = 16;
-const ADAPTIVE_MAX_EVALS = 10_000;
+const ADAPTIVE_MAX_EVALS = 24_000;
+const SINGULAR_INTEGRAL_ERROR = '积分区间内存在奇点或积分发散，无法计算有限定积分参考值';
+const OSCILLATION_INTEGRAL_ERROR = '被积函数在区间内剧烈振荡或变化过快，超出当前数值积分精度预算，请缩小积分区间';
+const ABS_CONVERGENCE_TOLERANCE_RATIO = 1e-4;
+
+/* 7/15 点 Gauss-Kronrod（正半轴节点；第 8 项为中点）。无理数节点避免二进网格混叠。 */
+const GK15_X = [
+  0.9914553711208126,
+  0.9491079123427585,
+  0.8648644233597691,
+  0.7415311855993945,
+  0.5860872354676911,
+  0.4058451513773972,
+  0.20778495500789847,
+  0,
+] as const;
+const GK15_W = [
+  0.022935322010529225,
+  0.06309209262997855,
+  0.10479001032225018,
+  0.14065325971552592,
+  0.1690047266392679,
+  0.19035057806478542,
+  0.2044329400752989,
+  0.20948214108472782,
+] as const;
+/* G7 使用 GK15 的第 2/4/6/8 个节点（下标 1/3/5/7）。 */
+const G7_W = [
+  0.1294849661688697,
+  0.27970539148927667,
+  0.3818300505051189,
+  0.4179591836734694,
+] as const;
+
+type QuadraturePanel = {
+  fG: number;
+  fK: number;
+  absG: number;
+  absK: number;
+  peak: number;
+};
+
+class IntegrationBudgetExceeded extends Error { }
 
 /**
- * 自适应复合 Simpson 积分核：同步检验 f(x) 与 |f(x)| 的收敛性，
- * 拒绝采样点间的奇阶/偶阶极点（不把柯西主值冒充定积分）与无界反常奇点。
+ * 自适应 Gauss-Kronrod 积分核：同步检验 f(x) 与 |f(x)| 的收敛性，
+ * 拒绝采样点间的奇阶/偶阶极点（不把柯西主值冒充定积分）与无界反常奇点；
+ * 预算耗尽时区分「奇点发散」与「有界但振荡/变化过快」。
  */
 function adaptiveRiemannIntegral(f: (x: number) => number, lo: number, hi: number): number {
   if (lo === hi) {
@@ -105,27 +148,59 @@ function adaptiveRiemannIntegral(f: (x: number) => number, lo: number, hi: numbe
     return 0;
   }
   let evals = 0;
+  let sawSingularityEvidence = false;
   const evalAt = (x: number): number => {
     evals += 1;
-    if (evals > ADAPTIVE_MAX_EVALS) {
-      throw new Error('积分区间内存在奇点或积分发散，无法计算有限定积分参考值');
+    if (evals > ADAPTIVE_MAX_EVALS) throw new IntegrationBudgetExceeded();
+    try {
+      return f(x);
+    } catch (cause) {
+      if (cause instanceof IntegrationBudgetExceeded) throw cause;
+      throw new Error(SINGULAR_INTEGRAL_ERROR);
     }
-    return f(x);
+  };
+
+  const evaluatePanel = (a: number, b: number): QuadraturePanel => {
+    const half = (b - a) / 2;
+    const center = (a + b) / 2;
+    const centerValue = evalAt(center);
+    const centerAbs = Math.abs(centerValue);
+    let fG = G7_W[3]! * centerValue;
+    let fK = GK15_W[7]! * centerValue;
+    let absG = G7_W[3]! * centerAbs;
+    let absK = GK15_W[7]! * centerAbs;
+    let peak = centerAbs;
+
+    for (let i = 0; i < 7; i += 1) {
+      const offset = half * GK15_X[i]!;
+      const left = evalAt(center - offset);
+      const right = evalAt(center + offset);
+      const leftAbs = Math.abs(left);
+      const rightAbs = Math.abs(right);
+      peak = Math.max(peak, leftAbs, rightAbs);
+
+      const sum = left + right;
+      const absSum = leftAbs + rightAbs;
+      fK += GK15_W[i]! * sum;
+      absK += GK15_W[i]! * absSum;
+      if (i % 2 === 1) {
+        const weight = G7_W[(i - 1) / 2]!;
+        fG += weight * sum;
+        absG += weight * absSum;
+      }
+    }
+    return { fG: fG * half, fK: fK * half, absG: absG * half, absK: absK * half, peak };
   };
 
   const width = (hi - lo) / ADAPTIVE_BASE_PANELS;
-  const xs = Array.from({ length: ADAPTIVE_BASE_PANELS + 1 }, (_, i) => (i === ADAPTIVE_BASE_PANELS ? hi : lo + i * width));
-  const ys = xs.map(evalAt);
-  const mids = Array.from({ length: ADAPTIVE_BASE_PANELS }, (_, i) => evalAt((xs[i]! + xs[i + 1]!) / 2));
+  const initial = Array.from({ length: ADAPTIVE_BASE_PANELS }, (_, i) => {
+    const a = lo + i * width;
+    const b = i === ADAPTIVE_BASE_PANELS - 1 ? hi : lo + (i + 1) * width;
+    return { a, b, panel: evaluatePanel(a, b) };
+  });
 
-  let coarseAbsIntegral = 0;
-  let coarsePeak = 0;
-  for (let i = 0; i < ADAPTIVE_BASE_PANELS; i += 1) {
-    const a = xs[i]!, b = xs[i + 1]!;
-    const fa = ys[i]!, fm = mids[i]!, fb = ys[i + 1]!;
-    coarseAbsIntegral += ((b - a) / 6) * (Math.abs(fa) + 4 * Math.abs(fm) + Math.abs(fb));
-    coarsePeak = Math.max(coarsePeak, Math.abs(fa), Math.abs(fm), Math.abs(fb));
-  }
+  const coarseAbsIntegral = initial.reduce((total, item) => total + item.panel.absK, 0);
+  const coarsePeak = initial.reduce((peak, item) => Math.max(peak, item.panel.peak), 0);
   const globalScale = Math.max(1, coarseAbsIntegral);
   const baseTol = 1e-8 * globalScale;
   const leafMaxResidual = 1e-7 * globalScale;
@@ -133,56 +208,46 @@ function adaptiveRiemannIntegral(f: (x: number) => number, lo: number, hi: numbe
   const recurse = (
     a: number,
     b: number,
-    fa: number,
-    fm: number,
-    fb: number,
+    panel: QuadraturePanel,
     tol: number,
     depth: number,
+    parentPeak: number,
     growthStreak: number,
   ): number => {
-    const m = (a + b) / 2;
-    const lm = (a + m) / 2;
-    const rm = (m + b) / 2;
-    const flm = evalAt(lm);
-    const frm = evalAt(rm);
+    const errF = Math.abs(panel.fK - panel.fG);
+    const errAbs = Math.abs(panel.absK - panel.absG);
+    const fastGrowth = panel.peak > Math.max(1e4, coarsePeak * 64);
+    const growing = panel.peak > parentPeak * 1.15 && panel.peak > Math.max(10, coarsePeak * 8);
+    const nextStreak = growing ? growthStreak + 1 : 0;
+    if (fastGrowth || nextStreak >= 5) sawSingularityEvidence = true;
 
-    const h = b - a;
-    const s1 = (h / 6) * (fa + 4 * fm + fb);
-    const sLeft = (h / 12) * (fa + 4 * flm + fm);
-    const sRight = (h / 12) * (fm + 4 * frm + fb);
-    const s2 = sLeft + sRight;
-
-    const abs1 = (h / 6) * (Math.abs(fa) + 4 * Math.abs(fm) + Math.abs(fb));
-    const absLeft = (h / 12) * (Math.abs(fa) + 4 * Math.abs(flm) + Math.abs(fm));
-    const absRight = (h / 12) * (Math.abs(fm) + 4 * Math.abs(frm) + Math.abs(fb));
-    const abs2 = absLeft + absRight;
-
-    const errF = Math.abs(s2 - s1) / 15;
-    const errAbs = Math.abs(abs2 - abs1) / 15;
-    const parentPeak = Math.max(Math.abs(fa), Math.abs(fm), Math.abs(fb));
-    const childPeak = Math.max(Math.abs(flm), Math.abs(frm));
-    const nextStreak = childPeak > parentPeak * 1.15 && childPeak > Math.max(1, coarsePeak) * 4 ? growthStreak + 1 : 0;
-
-    if (errF <= tol && errAbs <= tol && nextStreak < 6) {
-      return s2 + (s2 - s1) / 15;
-    }
+    const absTol = Math.max(tol, ABS_CONVERGENCE_TOLERANCE_RATIO * globalScale);
+    if (errF <= tol && errAbs <= absTol && nextStreak < 5 && !fastGrowth) return panel.fK;
     if (depth >= ADAPTIVE_MAX_DEPTH) {
-      if (Math.max(errF, errAbs) > leafMaxResidual || nextStreak >= 6 || childPeak > Math.max(1, coarsePeak) * 64) {
-        throw new Error('积分区间内存在奇点或积分发散，无法计算有限定积分参考值');
-      }
-      return s2 + (s2 - s1) / 15;
+      if (sawSingularityEvidence) throw new Error(SINGULAR_INTEGRAL_ERROR);
+      if (Math.max(errF, errAbs) > leafMaxResidual) throw new Error(OSCILLATION_INTEGRAL_ERROR);
+      return panel.fK;
     }
+
+    const m = (a + b) / 2;
     return (
-      recurse(a, m, fa, flm, fm, tol / 2, depth + 1, nextStreak) +
-      recurse(m, b, fm, frm, fb, tol / 2, depth + 1, nextStreak)
+      recurse(a, m, evaluatePanel(a, m), tol / 2, depth + 1, panel.peak, nextStreak) +
+      recurse(m, b, evaluatePanel(m, b), tol / 2, depth + 1, panel.peak, nextStreak)
     );
   };
 
-  let total = 0;
-  for (let i = 0; i < ADAPTIVE_BASE_PANELS; i += 1) {
-    total += recurse(xs[i]!, xs[i + 1]!, ys[i]!, mids[i]!, ys[i + 1]!, baseTol / ADAPTIVE_BASE_PANELS, 0, 0);
+  try {
+    let total = 0;
+    for (const { a, b, panel } of initial) {
+      total += recurse(a, b, panel, baseTol / ADAPTIVE_BASE_PANELS, 0, panel.peak, 0);
+    }
+    return total;
+  } catch (cause) {
+    if (cause instanceof IntegrationBudgetExceeded) {
+      throw new Error(sawSingularityEvidence ? SINGULAR_INTEGRAL_ERROR : OSCILLATION_INTEGRAL_ERROR);
+    }
+    throw cause;
   }
-  return total;
 }
 
 export function integrate(f: RealFunction, lower: number, upper: number, count: number, method = 1, area = false): IntegralResult {
@@ -192,7 +257,7 @@ export function integrate(f: RealFunction, lower: number, upper: number, count: 
   const sign = area || upper >= lower ? 1 : -1;
   const dx = (hi - lo) / n;
   const value = (x: number) => { const y = finiteAt(f, x); return area ? Math.abs(y) : y; };
-  // 自适应复合 Simpson + (f, |f|) 双收敛检验：碰到区间内极点或无界奇点显式拒绝计算。
+  // 自适应 Gauss-Kronrod + (f, |f|) 双收敛检验：碰到区间内极点或无界奇点显式拒绝计算。
   const reference = sign * adaptiveRiemannIntegral(value, lo, hi);
   const rectangles = Array.from({ length: n }, (_, i) => {
     const x = lo + i * dx;

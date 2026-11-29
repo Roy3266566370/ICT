@@ -731,3 +731,55 @@ def test_accounts_package_exports_contract_symbols() -> None:
         "find_username_identity",
     }
     assert required <= set(accounts_pkg.__all__)
+
+def test_bind_workspace_session_is_unique_and_idempotent_under_parallel_first_login(db: Session) -> None:
+    """同一账号首次并发绑定只能胜出一条工作空间会话（唯一约束兜底）。"""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.accounts.sessions import bind_workspace_session
+    from app.db.models import SessionRecord
+
+    user = _make_user(db)
+    engine = db.get_bind()
+    factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+    def bind_once() -> str:
+        with factory() as session:
+            return bind_workspace_session(session, user_id=user.id).id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ids = list(pool.map(lambda _index: bind_once(), range(2)))
+
+    assert len(set(ids)) == 1
+    assert db.execute(
+        select(func.count()).select_from(SessionRecord).where(SessionRecord.user_id == user.id)
+    ).scalar_one() == 1
+    assert bind_workspace_session(db, user_id=user.id).id == ids[0]
+
+
+def test_bind_workspace_session_atomically_claims_visitor_without_stealing(db: Session) -> None:
+    """匿名会话只能被第一个账号认领；另一个账号并发登录改走自己的空间。"""
+
+    from app.accounts.sessions import bind_workspace_session
+    from app.db.models import SessionRecord
+    from app.schemas.common import iso_after
+
+    first = _make_user(db, display_name="甲")
+    second = _make_user(db, display_name="乙")
+    visitor = SessionRecord(
+        id="ses_visitor_claim",
+        user_id=None,
+        csrf_token="visitor-csrf",
+        created_at=iso_after(0),
+        expires_at=iso_after(24),
+        retention_hours=24,
+    )
+    db.add(visitor)
+    db.commit()
+
+    claimed = bind_workspace_session(db, user_id=first.id, visitor_session_id=visitor.id)
+    assert claimed.id == visitor.id
+    other = bind_workspace_session(db, user_id=second.id, visitor_session_id=visitor.id)
+    assert other.id != visitor.id
+    assert db.get(SessionRecord, visitor.id).user_id == first.id

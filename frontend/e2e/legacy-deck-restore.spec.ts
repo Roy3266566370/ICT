@@ -27,7 +27,7 @@ for (const entry of ['首页', '活页'] as const) {
     await editor.getByRole('combobox', { name: '图形交互模板' }).selectOption('basis_change');
     await editor.getByRole('button', { name: '应用交互' }).click();
     await expect(editor.getByRole('tab', { name: '交互 ·已配置' })).toBeVisible();
-    await expect(editor.getByText('已保存到服务端', {exact: true})).toBeVisible();
+    await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
     await page.getByRole('button', { name: '互动预览' }).click();
     await expect(page).toHaveURL(/\/work/, { timeout: 60_000 });
     await expect(page.getByText('矩阵空间 · 编辑验收', { exact: true }).and(page.locator('p:visible')).first()).toBeVisible({ timeout: 60_000 });

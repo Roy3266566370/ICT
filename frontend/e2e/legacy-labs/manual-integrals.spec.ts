@@ -35,7 +35,7 @@ test('定积分从填写、重确认到过程展示，保存重开并恢复原�
   await page.getByRole('spinbutton', { name: '积分上限 b 数值', exact: true }).fill('3');
   await expect(page.getByRole('region', { name: '原题计算结果与过程' })).toContainText('当前图形为修改后的实验');
   await page.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(page.getByText('已保存到服务端', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   await page.reload();
   await expect(page.getByRole('spinbutton', { name: '积分上限 b 数值', exact: true })).toHaveValue('3');
   await page.getByRole('button', { name: '恢复原题', exact: true }).click();

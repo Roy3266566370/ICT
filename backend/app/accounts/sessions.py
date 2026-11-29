@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import case, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db.account_models import AuthSessionRecord, new_auth_session_id, utc_now
@@ -196,48 +197,76 @@ def bind_workspace_session(
     visitor_session_id: str | None = None,
     min_ttl_hours: int | None = None,
 ) -> SessionRecord:
-    """为已登录账号获取或创建专属工作空间会话（禁止跨账号抢占已有绑定会话）。"""
+    """为已登录账号获取或创建专属工作空间会话（并发下保持同一账号唯一）。
+
+    首次登录的「读取 → 创建」不是串行临界区；数据库唯一约束是最终防线。
+    这里先原子认领匿名会话，再把唯一约束冲突回退为读取胜出的工作空间，
+    避免同一账号跨设备并发登录裂成两份作品空间。
+    """
 
     settings = get_settings()
     now = common_utc_now()
     ttl_hours = max(settings.session_ttl_hours, min_ttl_hours or 0)
     next_expires = iso_after(ttl_hours, base=now)
 
-    bound = (
-        db.execute(
-            select(SessionRecord)
-            .where(SessionRecord.user_id == user_id)
-            .order_by(SessionRecord.created_at.asc())
+    def find_bound() -> SessionRecord | None:
+        return (
+            db.execute(
+                select(SessionRecord)
+                .where(SessionRecord.user_id == user_id)
+                .order_by(SessionRecord.created_at.asc())
+            )
+            .scalars()
+            .first()
         )
-        .scalars()
-        .first()
-    )
+
+    bound = find_bound()
     if bound is not None:
         if bound.expires_at < next_expires:
             bound.expires_at = next_expires
             db.commit()
         return bound
 
-    if visitor_session_id:
-        visitor = db.get(SessionRecord, visitor_session_id)
-        if visitor is not None and visitor.user_id is None:
-            visitor.user_id = user_id
-            if visitor.expires_at < next_expires:
-                visitor.expires_at = next_expires
-            db.commit()
-            return visitor
+    try:
+        if visitor_session_id:
+            claimed = db.execute(
+                update(SessionRecord)
+                .where(SessionRecord.id == visitor_session_id, SessionRecord.user_id.is_(None))
+                .values(
+                    user_id=user_id,
+                    expires_at=case(
+                        (SessionRecord.expires_at < next_expires, next_expires),
+                        else_=SessionRecord.expires_at,
+                    ),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if claimed.rowcount:
+                db.commit()
+                visitor = db.get(SessionRecord, visitor_session_id, populate_existing=True)
+                if visitor is not None:
+                    return visitor
 
-    session = SessionRecord(
-        id=f"ses_{uuid4().hex}",
-        user_id=user_id,
-        csrf_token=secrets.token_urlsafe(32),
-        created_at=to_iso(now),
-        expires_at=next_expires,
-        retention_hours=settings.material_retention_hours,
-    )
-    db.add(session)
-    db.commit()
-    return session
+        session = SessionRecord(
+            id=f"ses_{uuid4().hex}",
+            user_id=user_id,
+            csrf_token=secrets.token_urlsafe(32),
+            created_at=to_iso(now),
+            expires_at=next_expires,
+            retention_hours=settings.material_retention_hours,
+        )
+        db.add(session)
+        db.commit()
+        return session
+    except IntegrityError:
+        db.rollback()
+        winner = find_bound()
+        if winner is not None:
+            if winner.expires_at < next_expires:
+                winner.expires_at = next_expires
+                db.commit()
+            return winner
+        raise
 
 
 __all__ = [

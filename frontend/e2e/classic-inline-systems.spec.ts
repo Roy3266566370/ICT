@@ -31,7 +31,9 @@ test('样例 P02、P23 原位流程图编辑与放映',async({page,context},info
   await editor.getByRole('button',{name:'图层',exact:true}).click();
   await editor.getByTitle(node.text||node.name,{exact:true}).first().click();
    await expect(props.getByRole('heading',{name:'原位流程图',exact:true})).toBeVisible();
+   await props.getByRole('tab',{name:'排布',exact:true}).click();
    for(const [label,value] of [['横坐标','30'],['纵坐标','100'],['框宽','435'],['框高','400']])await props.getByLabel(label,{exact:true}).fill(value);
+    await props.getByRole('tab',{name:'样式',exact:true}).click();
     await props.getByLabel('流程图描述').fill(no===2?'空间的语言 → 拆开一个变化 → 度量一个变化 → 撤销与坐标':'等价 → 相似 → 合同');
     await props.getByRole('button',{name:'应用流程文字',exact:true}).click();
     await expect(diagram.getByLabel('节点 '+(no===2?'空间的语言':'等价'),{exact:true})).toBeVisible();
@@ -49,7 +51,7 @@ test('样例 P02、P23 原位流程图编辑与放映',async({page,context},info
     await props.getByLabel('流动动画',{exact:true}).check();
     await expect(diagram.getByLabel('流程图画布')).toHaveAttribute('data-flow','true');
  }
- await expect(editor.getByText('已保存到服务端', {exact: true})).toBeVisible();
+ await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
  await page.getByRole('button',{name:'互动预览',exact:true}).click();
  await expect(page).toHaveURL(/\/work/);await page.reload();
  for(const no of [2,23]){

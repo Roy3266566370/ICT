@@ -25,10 +25,13 @@ test('真实矩阵课件的线条保存与放映可操作', async ({ page }, inf
   await expect(edit).toBeVisible({ timeout: 150_000 });
   await edit.click();
   const editor = page.locator('[data-free-editor]');
-  const addArrow = editor.getByRole('button', { name: '＋ 箭头' });
-  await expect(addArrow).toBeEnabled({ timeout: 180_000 });
-  await editor.getByRole('button', { name: '＋ 线条', exact: true }).click();
-  await addArrow.click();
+  const shapes = editor.getByRole('button', {name:'图形与线条', exact:true});
+  await expect(shapes).toBeEnabled({timeout:180_000});
+  await shapes.click();
+  const shapeMenu = page.getByRole('region', {name:'图形与线条'});
+  await shapeMenu.getByRole('button', {name:'直线', exact:true}).click();
+  await shapes.click();
+  await shapeMenu.getByRole('button', {name:'箭头', exact:true}).click();
   const arrow = editor.locator('[data-vector-node]').last();
   const line = arrow.locator('[data-vector-stroke]');
   const originalX = await line.getAttribute('x2');
@@ -44,7 +47,7 @@ test('真实矩阵课件的线条保存与放映可操作', async ({ page }, inf
   await inline.getByLabel('流速', {exact:true}).fill('2');
   await expect(line).toHaveAttribute('stroke', '#ee3300');
   await expect(line).toHaveAttribute('stroke-dasharray', '9 6');
-  await expect(editor.getByText('已保存到服务端', {exact: true})).toBeVisible();
+  await expect(page.getByRole('status', {name:'已保存', exact:true})).toBeVisible();
   await page.getByRole('button', { name: '互动预览' }).click();
   await expect(page).toHaveURL(/\/work/, { timeout: 60000 });
   await page.reload();

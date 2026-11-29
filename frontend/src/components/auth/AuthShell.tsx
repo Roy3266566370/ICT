@@ -224,7 +224,7 @@ export function AuthShell({
           <div className={styles.deskFoot}>
             <p className={styles.boundaryNote}>
               <i aria-hidden="true" />
-              课件和画布作品随当前浏览器会话保留。课件可在通文册工作台导出留存。
+              登录后课件、画布作品与云端积木自动归属你的账号空间，换设备登录可找回；访客体验数据仅随当前浏览器会话暂存。
             </p>
             <Link className={styles.guestLink} to="/workshop">
               以访客身份体验定象坊 <span aria-hidden="true">→</span>
@@ -316,7 +316,7 @@ export function AuthShell({
                     </li>
                     <li>
                       <span>02</span>
-                      <div><b>课件和画布作品</b><p>随当前浏览器会话保留。课件可在通文册工作台导出留存。</p></div>
+                      <div><b>课件和画布作品</b><p>登录后绑定你的账号专属空间，跨设备登录可继续编辑；访客作品仅在当前浏览器会话保留。</p></div>
                     </li>
                     <li>
                       <span>03</span>
@@ -358,8 +358,8 @@ export function AuthShell({
           <p className={styles.quote}>登记不是门槛，<br />是给好奇心留一个座位。</p>
 
           <div className={styles.accessFoot}>
-            <span><i aria-hidden="true" />材料与实验仍按浏览器会话保存</span>
-            <span>跨设备同步尚未开放</span>
+            <span><i aria-hidden="true" />登录后作品与蓝图归属账号专属空间</span>
+            <span>支持跨设备登录找回</span>
           </div>
         </aside>
       </main>
