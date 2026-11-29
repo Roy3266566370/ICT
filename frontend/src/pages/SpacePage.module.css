@@ -38,7 +38,7 @@
   outline-offset: 2px;
 }
 
-.main button { font: inherit; cursor: pointer; }
+.main :where(button) { font-family: inherit; cursor: pointer; }
 .main button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .kicker {
@@ -69,31 +69,37 @@
 }
 .schemeTabs {
   display: inline-flex;
-  padding: 4px;
-  border-radius: 11px;
-  background: var(--space-subtle);
-  border: 1px solid var(--space-line);
-  gap: 4px;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(236, 230, 217, 0.72);
+  border: 1px solid rgba(24, 28, 25, 0.08);
+  box-shadow: inset 0 1px 2px rgba(24, 22, 16, 0.06);
+  gap: 3px;
 }
 .schemeTabs button {
   border: 0;
   background: transparent;
-  padding: 7px 15px;
-  border-radius: 8px;
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
   color: var(--space-muted);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: all 0.16s ease;
+  transition: color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
 }
-.schemeTabs button:hover { color: var(--space-ink-950); }
-.schemeTabs .tabActive {
-  background: var(--space-pure);
+.schemeTabs button:hover {
   color: var(--space-ink-950);
-  box-shadow: 0 1px 3px rgba(24, 22, 16, 0.08);
 }
+.schemeTabs :is(.tabActive, [aria-pressed="true"]) {
+  background: #fffefb;
+  color: var(--space-ink-950);
+  box-shadow: 0 2px 8px rgba(24, 22, 16, 0.09), 0 1px 2px rgba(24, 22, 16, 0.05);
+}
+.schemeTabsSm button { height: 28px; padding-inline: 13px; font-size: 12px; }
 .dirtyDot {
   width: 7px;
   height: 7px;
@@ -110,39 +116,143 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 9px;
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
   border: 1px solid transparent;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
-  transition: all 0.16s ease;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
   white-space: nowrap;
   text-decoration: none;
   box-sizing: border-box;
 }
-.btnSm { height: 30px; padding: 0 11px; font-size: 12px; border-radius: 7px; }
-.btnPrimary { background: var(--space-ink-950); color: #fffdf8; }
-.btnPrimary:hover:not(:disabled) { background: #2c3532; color: #fffdf8; }
-.btnAccent { background: var(--space-cinnabar); color: #fff; }
-.btnAccent:hover:not(:disabled) { background: #9e371a; color: #fff; }
-.btnGhost { background: var(--space-card); border-color: var(--space-line-strong); color: var(--space-ink); }
-.btnGhost:hover:not(:disabled) { background: var(--space-subtle); color: var(--space-ink); }
-.btnSoft { background: var(--space-subtle); color: var(--space-ink); }
-.btnSoft:hover:not(:disabled) { background: var(--space-warm); color: var(--space-ink); }
-.btnDangerGhost { background: transparent; border-color: rgba(184, 68, 35, 0.3); color: #a33219; }
-.btnDangerGhost:hover:not(:disabled) { background: var(--space-cinnabar-soft); }
+.btnIcon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+.btnSm {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  gap: 5px;
+}
+
+@property --space-primary-top {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: #1f2523;
+}
+@property --space-primary-bottom {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: #121614;
+}
+
+.btnPrimary {
+  --space-primary-top: #1f2523;
+  --space-primary-bottom: #121614;
+  background: linear-gradient(180deg, var(--space-primary-top), var(--space-primary-bottom));
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease,
+    --space-primary-top 0.16s ease, --space-primary-bottom 0.16s ease;
+  color: #fffdf8;
+  border-color: rgba(18, 22, 20, 0.9);
+  box-shadow: 0 4px 12px rgba(18, 22, 20, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.btnPrimary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  --space-primary-top: #1d2e7d;
+  --space-primary-bottom: #111b5e;
+  border-color: #111b5e;
+  color: #fffdf8;
+  box-shadow: 0 6px 16px rgba(17, 27, 94, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.btnAccent {
+  background: linear-gradient(180deg, #c74f2b 0%, #a63a1b 100%);
+  color: #fffdf8;
+  border-color: #9e3518;
+  box-shadow: 0 4px 12px rgba(184, 68, 35, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.btnAccent:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(180deg, #d35630 0%, #b13f1e 100%);
+  color: #fffdf8;
+  box-shadow: 0 6px 16px rgba(184, 68, 35, 0.3);
+}
+
+.btnGhost {
+  background: linear-gradient(180deg, #fffefb 0%, #faf6ee 100%);
+  border-color: rgba(24, 28, 25, 0.14);
+  color: var(--space-ink-950);
+  box-shadow: 0 1px 3px rgba(24, 22, 16, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+.btnGhost:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: #ffffff;
+  border-color: rgba(24, 28, 25, 0.28);
+  color: var(--space-ink-950);
+  box-shadow: 0 4px 12px rgba(24, 22, 16, 0.08);
+}
+
+.btnSoft {
+  background: rgba(244, 239, 229, 0.78);
+  border-color: rgba(24, 28, 25, 0.09);
+  color: var(--space-ink-700);
+}
+.btnSoft:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: #fffefb;
+  border-color: rgba(24, 28, 25, 0.2);
+  color: var(--space-ink-950);
+  box-shadow: 0 3px 10px rgba(24, 22, 16, 0.06);
+}
+
+.btnDangerGhost {
+  background: rgba(255, 253, 248, 0.75);
+  border-color: rgba(184, 68, 35, 0.28);
+  color: #a33219;
+}
+.btnDangerGhost:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: #fbeae4;
+  border-color: rgba(184, 68, 35, 0.45);
+  color: #8f2912;
+}
+
+.btnSuccess {
+  background: #e6f5f1;
+  border-color: rgba(17, 111, 104, 0.32);
+  color: #0e5d57;
+}
 
 .textLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 11px;
+  margin-right: -6px;
+  border-radius: 999px;
   color: var(--space-indigo);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   text-decoration: none;
-  background: none;
+  background: transparent;
   border: 0;
-  padding: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
-.textLink:hover { text-decoration: underline; }
+.textLink:hover {
+  background: rgba(28, 46, 203, 0.08);
+  text-decoration: none;
+}
+.btn:active:not(:disabled), .schemeTabs button:active:not(:disabled) { transform: scale(0.98); }
+.copyLink { display: inline-grid; }
+.copyLink > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: inherit; }
+.copyLink > span[aria-hidden="true"] { visibility: hidden; }
 
 .card {
   background: var(--space-card);
@@ -298,7 +408,7 @@
   border: 0;
   padding: 0;
   background: none;
-  border-radius: 50%;
+  border-radius: 999px;
   display: block;
 }
 .avatarMask {
@@ -369,6 +479,7 @@
 }
 .tagRemove {
   border: 0;
+  border-radius: 999px;
   background: none;
   color: var(--space-faint);
   padding: 0 2px;
@@ -479,15 +590,20 @@
 .liveControls strong { font-family: var(--font-family-mono, ui-monospace, monospace); color: #ffd38e; min-width: 22px; text-align: right; }
 .liveToggleBtn {
   border: 0;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
   background: rgba(255, 255, 255, 0.12);
   color: #fff;
   font-size: 12px;
   font-weight: 600;
+  transition: background-color 0.16s ease, transform 0.16s ease;
 }
-.liveToggleBtn:hover { background: rgba(255, 255, 255, 0.2); }
+.liveToggleBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); transform: translateY(-1px); }
+.liveToggleBtn:active:not(:disabled) { transform: scale(0.98); }
 
 .stageCaption {
   display: flex;
@@ -669,7 +785,15 @@
 .assetStatus { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .assetOk { background: var(--space-teal-soft); color: var(--space-teal); }
 .assetWarn { background: var(--space-gold-soft); color: var(--space-gold); }
-.assetActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.assetActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.assetActions .btn {
+  width: 100%;
+  padding-inline: 12px;
+}
 
 /* ================= 复用 SpaceCover 样式 ================= */
 .cardCover {
@@ -797,6 +921,9 @@
 }
 .suggestRow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .suggestBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 1px dashed var(--space-line-strong);
   background: var(--space-subtle);
   color: var(--space-ink-700);
@@ -808,18 +935,23 @@
 
 .themeCardGrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .themePick {
-  border: 1.5px solid var(--space-line);
-  border-radius: 10px;
-  padding: 6px;
-  background: var(--space-pure);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  border: 1px solid var(--space-line);
+  border-radius: 999px;
+  padding: 4px 9px;
+  background: linear-gradient(180deg, #fffefb, #faf6ee);
   text-align: left;
-  transition: all 0.16s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+.themePick:hover:not(:disabled) { border-color: var(--space-line-strong); }
 .themePick[data-active="true"] {
   border-color: var(--space-cinnabar);
   box-shadow: 0 0 0 3px rgba(184, 68, 35, 0.12);
 }
-.themePickPreview { height: 40px; border-radius: 6px; margin-bottom: 6px; }
+.themePickPreview { flex: none; width: 26px; height: 20px; border-radius: 999px; }
 .themePick span { display: block; font-size: 12px; font-weight: 600; color: var(--space-ink); }
 
 .pptThemeGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -828,9 +960,9 @@
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 9px;
-  border: 1.5px solid var(--space-line);
-  background: var(--space-pure);
+  border-radius: 999px;
+  border: 1px solid var(--space-line);
+  background: linear-gradient(180deg, #fffefb, #faf6ee);
   font-size: 12.5px;
   font-weight: 500;
   text-align: left;
@@ -863,16 +995,18 @@
   align-items: center;
   gap: 16px;
   padding: 10px 14px 10px 18px;
-  border-radius: 14px;
+  border-radius: 16px;
   background: #171b19;
   color: #fffdf8;
   box-shadow: 0 12px 34px rgba(15, 18, 16, 0.28);
   max-width: calc(100vw - 24px);
 }
-.saveBarText { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.saveBarText { display: flex; flex-direction: column; gap: 2px; font-size: 13px; overflow-wrap: anywhere; }
 .saveBarError { font-size: 12px; color: #ffaba0; }
 .saveBarReset { background: rgba(255, 255, 255, 0.14); color: #fff; }
-.saveBarReset:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); }
+.saveBarReset:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); transform: translateY(-1px); }
+.saveBarReset:active:not(:disabled) { transform: scale(0.98); }
+.saveBar :where(button):focus-visible { outline-color: #c5d3ff; }
 
 .toast {
   position: fixed;
@@ -936,28 +1070,7 @@
   flex-wrap: wrap;
   gap: 10px;
 }
-.posterModeGroup {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(24, 28, 25, 0.06);
-  gap: 2px;
-}
-.posterModeGroup button {
-  border: 0;
-  background: transparent;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--space-muted);
-  transition: all 0.14s ease;
-}
-.posterModeGroup button[aria-pressed="true"] {
-  background: var(--space-pure);
-  color: var(--space-ink-950);
-  box-shadow: 0 1px 2px rgba(20, 24, 22, 0.1);
-}
+.posterModeGroup { flex-shrink: 0; }
 .posterRange {
   display: inline-flex;
   align-items: center;
@@ -1034,3 +1147,15 @@
 }
 
 .customCardCover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* 共享广场卡片在个人主页内采用同一按钮轮廓。 */
+.bentoPublicWorks :is(div, form) > button:not(.btn, [role="tab"]),
+.main [role="dialog"] button { border-radius: 999px; }
+@media (max-width: 420px) {
+  .saveBar { width: max-content; flex-wrap: wrap; gap: 8px; }
+  .saveBarText { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn, .schemeTabs button, .textLink, .liveToggleBtn, .themePick { transition: none; }
+  .main :is(.btn, .liveToggleBtn):is(:hover, :active), .main .schemeTabs button:active { transform: none; }
+}

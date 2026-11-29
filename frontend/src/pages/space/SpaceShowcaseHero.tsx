@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SpaceCover } from './SpaceCard';
 import { relativeAssetTime, SPACE_KIND_LABEL, spaceItemHref, type SpaceItem } from './spaceItems';
+import { IconArrowUpRight, IconPin, IconPlayback, IconPlus } from './SpaceIcons';
 import styles from '../SpacePage.module.css';
 
 interface Props {
@@ -122,7 +123,7 @@ function LiveFourierMini({ reducedMotion }: { reducedMotion: boolean }): JSX.Ele
           className={styles.liveToggleBtn}
           onClick={() => setPlaying((v) => !v)}
         >
-          {playing ? '⏸ 暂停波形' : '▶ 播放波形'}
+          <IconPlayback playing={playing} /> {playing ? '暂停波形' : '播放波形'}
         </button>
       </div>
     </div>
@@ -158,10 +159,10 @@ export function SpaceShowcaseHero({
             </div>
             <div className={styles.inlineRow}>
               <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnPrimary}`} onClick={onCreateDeck}>
-                ＋ 新建课件
+                <IconPlus /> 新建课件
               </button>
               <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`} onClick={onCreateCanvas}>
-                ＋ 新建沙盘画布
+                <IconPlus /> 新建沙盘画布
               </button>
             </div>
           </div>
@@ -170,7 +171,7 @@ export function SpaceShowcaseHero({
     );
   }
 
-  const openLabel = heroItem.kind === 'material' ? '打开通文册 ↗' : heroItem.kind === 'work' ? '打开沙盘 ↗' : '去画布使用 ↗';
+  const openLabel = heroItem.kind === 'material' ? '打开通文册' : heroItem.kind === 'work' ? '打开沙盘' : '去画布使用';
 
   return (
     <section className={`${styles.card} ${styles.bentoHeroPin}`} aria-label="置顶代表作">
@@ -189,8 +190,8 @@ export function SpaceShowcaseHero({
               {tryInstrument ? '查看作品封面' : '试玩互动波形'}
             </button>
             {totalItems > 1 ? (
-              <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnSoft}`} onClick={onManagePins}>
-                管理置顶
+              <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`} onClick={onManagePins}>
+                <IconPin /> 管理置顶
               </button>
             ) : null}
           </div>
@@ -212,7 +213,7 @@ export function SpaceShowcaseHero({
             <p>全部课件与作品可在对应工坊完整管理；此处专注展示你置顶的代表作。</p>
           </div>
           <Link className={`${styles.btn} ${styles.btnSm} ${styles.btnPrimary}`} to={spaceItemHref(heroItem)}>
-            {openLabel}
+            {openLabel} <IconArrowUpRight />
           </Link>
         </div>
       </div>

@@ -43,6 +43,7 @@ import {
   type ProfileFormState,
 } from './space/SpaceSettingsPanel';
 import { SpaceShowcaseHero } from './space/SpaceShowcaseHero';
+import { IconArrowUpRight, IconDownload, IconUpload } from './space/SpaceIcons';
 import styles from './SpacePage.module.css';
 
 const EMPTY_MATERIALS: MaterialsListResponse['items'] = [];
@@ -466,7 +467,7 @@ function SpaceStudio({
           </div>
           {activeTab === 'showcase' ? (
             <button type="button" className={styles.textLink} onClick={() => switchTab('settings')}>
-              修改 →
+              去调整 <IconArrowUpRight />
             </button>
           ) : null}
         </div>
@@ -659,16 +660,18 @@ function SpaceStudio({
                   type="button"
                   className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`}
                   onClick={handleExportBlocks}
+                  title="导出本机自定义积木备份 (.json)"
                 >
-                  ↓ 导出积木备份 (.json)
+                  <IconDownload /> 导出积木
                 </button>
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`}
                   disabled={importing}
                   onClick={() => importInputRef.current?.click()}
+                  title="导入 .xsproj 工程包或 HTML 课件"
                 >
-                  {importing ? '正在导入…' : '↑ 导入工程 / HTML'}
+                  <IconUpload /> {importing ? '正在导入…' : '导入工程'}
                 </button>
               </div>
               {importError ? <p className={styles.fieldError} role="alert" style={{ marginTop: 8 }}>{importError}</p> : null}

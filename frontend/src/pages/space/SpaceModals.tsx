@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SpaceCoverTheme } from '@/state/spacePreferences';
 import { relativeAssetTime, SPACE_KIND_LABEL, type SpaceItem } from './spaceItems';
 import type { ProfileDraftView } from './SpaceCreatorCard';
+import { IconDownload, IconUpload } from './SpaceIcons';
 import styles from '../SpacePage.module.css';
 
 export function spaceItemKey(item: Pick<SpaceItem, 'kind' | 'id'>): string {
@@ -433,7 +434,7 @@ export function CreatorPosterModal({
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
             >
-              {uploading ? '正在处理图片…' : coverImage ? '更换自定义图片' : '↑ 上传自定义图片'}
+              <IconUpload /> {uploading ? '正在处理图片…' : coverImage ? '更换自定义图片' : '上传自定义图片'}
             </button>
             {coverImage ? (
               <button
@@ -449,7 +450,7 @@ export function CreatorPosterModal({
 
           {coverImage ? (
             <div className={styles.posterAdjust}>
-              <div className={styles.posterModeGroup} role="group" aria-label="背景铺设方式">
+              <div className={`${styles.schemeTabs} ${styles.schemeTabsSm} ${styles.posterModeGroup}`} role="group" aria-label="背景铺设方式">
                 <button
                   type="button"
                   aria-pressed={coverMode === 'full'}
@@ -515,7 +516,7 @@ export function CreatorPosterModal({
             onClick={download}
             disabled={!ready || uploading}
           >
-            下载高清 PNG 名片
+            <IconDownload /> 下载高清 PNG 名片
           </button>
         </div>
       </div>
