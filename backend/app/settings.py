@@ -410,6 +410,49 @@ class Settings(BaseSettings):
         description="Alembic 专用连接串；空串表示未配置（回退到 database_url）",
     )
 
+    # --- 华为云 DCS Redis 分布式缓存与限流（可选；留空自动降级为本地模式）---
+    redis_url: str = Field(
+        default="",
+        description="Redis 连接串（可选，优先级高于拆分的 HOST/PORT/PASSWORD）",
+    )
+    redis_host: str = Field(
+        default="",
+        description="华为云 DCS Redis 内网 IP 或域名；留空表示未启用",
+    )
+    redis_port: int = Field(default=6379, ge=1, le=65535)
+    redis_password: str = Field(
+        default="",
+        description="DCS Redis 访问密码；只能由部署环境注入，禁止硬编码",
+    )
+    redis_db: int = Field(default=0, ge=0, le=255)
+    redis_ssl: bool = False
+    redis_connect_timeout_s: float = Field(default=2.0, gt=0, le=30)
+    redis_socket_timeout_s: float = Field(default=2.0, gt=0, le=30)
+    redis_key_prefix: str = Field(default="wanxiang")
+    redis_llm_cache_ttl_s: int = Field(default=86400, ge=0, le=604800)
+    redis_share_cache_ttl_s: int = Field(default=600, ge=0, le=86400)
+
+    # --- 华为云 OBS 对象存储（可选；默认关闭，未配置时仅落本地目录）---
+    obs_enabled: bool = Field(
+        default=False,
+        description="是否开启华为云 OBS 对象同步；开启后同步保存课件原件、场景文档与头像",
+    )
+    obs_endpoint: str = Field(
+        default="https://obs.cn-north-4.myhuaweicloud.com",
+        description="华为云 OBS 区域终端节点（同区走免费内网）",
+    )
+    obs_bucket: str = Field(default="", description="华为云 OBS 私有桶名称")
+    obs_access_key: str = Field(
+        default="",
+        description="华为云 AK；只能由部署环境注入，禁止硬编码",
+    )
+    obs_secret_key: str = Field(
+        default="",
+        description="华为云 SK；只能由部署环境注入，禁止硬编码",
+    )
+    obs_prefix: str = Field(default="wanxiang", description="OBS 对象键前缀")
+    obs_timeout_s: float = Field(default=15.0, gt=0, le=120)
+
     @field_validator('llm_model', mode='before')
     @classmethod
     def _normalize_deepseek_model(cls, value: Any) -> Any:

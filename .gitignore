@@ -1,6 +1,7 @@
 # Local credentials and environment overrides.
 .env
 .env.*
+.deploy.local.env
 !.env.example
 
 # Local inference weights and runtime downloads

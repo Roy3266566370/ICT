@@ -74,6 +74,24 @@ services:
       # 远程 Windows PPT 图层分离服务（可选）
       LAYER_EXPORT_SERVICE_URL: "${LAYER_EXPORT_SERVICE_URL:-}"
       LAYER_EXPORT_SERVICE_TOKEN: "${LAYER_EXPORT_SERVICE_TOKEN:-}"
+      # 华为云 DCS Redis 分布式缓存与限流（可选；留空自动降级）
+      REDIS_URL: "${REDIS_URL:-}"
+      REDIS_HOST: "${REDIS_HOST:-}"
+      REDIS_PORT: "${REDIS_PORT:-6379}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
+      REDIS_DB: "${REDIS_DB:-0}"
+      REDIS_SSL: "${REDIS_SSL:-false}"
+      REDIS_KEY_PREFIX: "${REDIS_KEY_PREFIX:-wanxiang}"
+      REDIS_LLM_CACHE_TTL_S: "${REDIS_LLM_CACHE_TTL_S:-86400}"
+      REDIS_SHARE_CACHE_TTL_S: "${REDIS_SHARE_CACHE_TTL_S:-600}"
+      # 华为云 OBS 对象存储（可选；默认关闭，密钥仅运行时注入）
+      OBS_ENABLED: "${OBS_ENABLED:-false}"
+      OBS_ENDPOINT: "${OBS_ENDPOINT:-https://obs.cn-north-4.myhuaweicloud.com}"
+      OBS_BUCKET: "${OBS_BUCKET:-}"
+      OBS_ACCESS_KEY: "${OBS_ACCESS_KEY:-}"
+      OBS_SECRET_KEY: "${OBS_SECRET_KEY:-}"
+      OBS_PREFIX: "${OBS_PREFIX:-wanxiang}"
+      OBS_TIMEOUT_S: "${OBS_TIMEOUT_S:-15}"
     volumes:
       # SQLite 与上传原件持久化到宿主机；容器重建不丢数据。
       - ../backend/data:/app/data

@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import json,math,os,re,threading
 from uuid import uuid4
+from ..cloud import get_obs_client
 from ..settings import UPLOAD_DIR
 from .workshop_plugin import validate_workshop_plugin
 
@@ -15,15 +16,33 @@ def document_root(material_id:str)->Path:
 
 def read_document(material_id:str)->dict|None:
     path=document_root(material_id)/'document.json'
-    if not path.exists():return None
+    if not path.exists():
+        raw=get_obs_client().get_bytes(f'documents/{material_id}/document.json')
+        if raw is None:return None
+        try:
+            parsed=json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError,ValueError):
+            return None
+        with LOCK:
+            path.parent.mkdir(parents=True,exist_ok=True)
+            temp=path.parent/f'document.{uuid4().hex}.tmp'
+            temp.write_bytes(raw)
+            os.replace(temp,path)
+        return parsed
     with LOCK:return json.loads(path.read_text(encoding='utf-8'))
 
 def write_document(material_id:str,document:dict)->None:
+    payload=json.dumps(document,ensure_ascii=False,allow_nan=False)
     with LOCK:
         root=document_root(material_id);root.mkdir(parents=True,exist_ok=True)
         temp=root/f'document.{uuid4().hex}.tmp'
-        temp.write_text(json.dumps(document,ensure_ascii=False,allow_nan=False),encoding='utf-8')
+        temp.write_text(payload,encoding='utf-8')
         os.replace(temp,root/'document.json')
+    get_obs_client().put_bytes(
+        f'documents/{material_id}/document.json',
+        payload.encode('utf-8'),
+        content_type='application/json; charset=utf-8',
+    )
 
 def _number(value,minimum,maximum):
     if type(value) not in (float,int) or not math.isfinite(value) or not minimum<=value<=maximum:

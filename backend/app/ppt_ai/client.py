@@ -444,8 +444,36 @@ class PPTAIClient:
         from openai import APIConnectionError, BadRequestError
         from pydantic import ValidationError
         from jsonschema.validators import validator_for
+        from ..cloud import DcsRedisClient, get_redis_client
         from ..structured_llm import JsonObject, complete_json
         from .response_models import RESPONSE_MODELS
+
+        dcs = get_redis_client()
+        cache_ttl = int(self.settings.redis_llm_cache_ttl_s)
+        cache_key = ""
+        if dcs.enabled and cache_ttl > 0:
+            cache_key = DcsRedisClient.hash_payload(
+                {
+                    "model": active_model,
+                    "task_type": task_type,
+                    "schema_version": schema_version,
+                    "system": system_prompt,
+                    "user": user_payload,
+                    "images": [DcsRedisClient.hash_payload(u) for u in (image_urls or ())],
+                    "thinking": thinking,
+                }
+            )
+            cached = dcs.get_json("ppt_ai_llm", cache_key)
+            if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
+                return PPTAIResponse(
+                    cached["data"],
+                    str(cached.get("raw") or ""),
+                    0,
+                    0,
+                    0,
+                    "cached",
+                    model=active_model,
+                )
 
         content: Any = json.dumps(user_payload, ensure_ascii=False, allow_nan=False)
         if image_urls:
@@ -552,6 +580,8 @@ class PPTAIClient:
         data = result.model_dump(exclude_unset=True)
         if recovery is not None:
             data['_format_recovery'] = recovery
+        if cache_key and dcs.enabled and cache_ttl > 0:
+            dcs.set_json("ppt_ai_llm", cache_key, {"data": data, "raw": last_content}, ttl_s=cache_ttl)
         return PPTAIResponse(data, last_content, budget.used_calls, usage.prompt_tokens,
                              usage.completion_tokens, last_reason, model=active_model)
 

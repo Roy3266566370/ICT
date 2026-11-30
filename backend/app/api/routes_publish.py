@@ -992,6 +992,11 @@ def revoke_material_shares(
     for row in rows:
         row.revoked_at = revoked_at
     db.commit()
+    from ..cloud import get_redis_client
+
+    dcs = get_redis_client()
+    for row in rows:
+        dcs.delete("public_share", row.share_id)
     logger.info("会话 %s 撤销材料 %s 的 %d 条分享链接", ctx.session_id, material.id, len(rows))
     return ok(request, {"revoked": len(rows), "revoked_at": revoked_at})
 
@@ -1009,8 +1014,18 @@ def _shared_payload_response(
         snapshot = {"title": seed["title"], "scene_document": seed, "page_count": len(seed["pages"]),
                     "pages": [{"page_no": page["page_no"]} for page in seed["pages"]]}
         return ok(request, public_payload(SimpleNamespace(share_id=share_id, snapshot_json=snapshot)))
+    from ..cloud import get_redis_client
+
+    dcs = get_redis_client()
+    cached = dcs.get_json("public_share", share_id)
+    if isinstance(cached, dict):
+        return ok(request, cached)
     share, _material = load_shared(db, share_id)
-    return ok(request, public_payload(share))
+    payload = public_payload(share)
+    ttl = int(get_settings().redis_share_cache_ttl_s)
+    if ttl > 0:
+        dcs.set_json("public_share", share_id, payload, ttl_s=ttl)
+    return ok(request, payload)
 
 
 def _shared_page_response(

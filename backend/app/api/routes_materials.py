@@ -601,6 +601,15 @@ def upload_material(
         shutil.rmtree(target.parent, ignore_errors=True)
         raise
 
+    # 同步备份原件至华为云 OBS（未启用 OBS 时自动空操作，不影响本地流程）。
+    from ..cloud import get_obs_client
+
+    get_obs_client().put_file(
+        f"uploads/{material_id}/{UPLOADED_FILE_NAME}",
+        target,
+        content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    )
+
     db.add(
         MaterialRecord(
             id=material_id,
@@ -1122,6 +1131,11 @@ def delete_material(material_id: str, request: Request, ctx: WriteDep, db: DBDep
     # 原件与预览一并清理；失败不影响 204（离开数据库即不可访问）。
     shutil.rmtree(UPLOAD_DIR / material_id, ignore_errors=True)
     shutil.rmtree(render_dir(material_id), ignore_errors=True)
+    from ..cloud import get_obs_client
+
+    obs = get_obs_client()
+    obs.delete_prefix(f"uploads/{material_id}/")
+    obs.delete_prefix(f"documents/{material_id}/")
     # 区域确认/纠正的覆盖文件（P2 追加端点写入）随材料一起清理，避免孤儿数据。
     (DATA_DIR / "regions" / f"{material_id}.json").unlink(missing_ok=True)
     # 识别层 iSpec 产物随材料一起清理（离开数据库即不可访问）。

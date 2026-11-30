@@ -22,6 +22,8 @@ SQLAlchemy==2.0.23
 # 默认 DATABASE_URL 仍为 SQLite；仅在显式配置 MySQL 连接串时才使用 PyMySQL。
 PyMySQL>=1.1,<2.0
 alembic>=1.12,<2.0
+# 华为云 DCS Redis 客户端（可选；未配置 REDIS_HOST/REDIS_URL 时静默降级）
+redis>=5.0,<6.0
 # 账号密码哈希（Argon2id）；不引入 passlib
 argon2-cffi>=23.1,<24.0
 

@@ -19,6 +19,7 @@ from uuid import uuid4
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
+from ..cloud import get_obs_client
 from ..db.account_models import UserProfileRecord, utc_now
 from ..schemas.errors import invalid_file, limit_exceeded
 from ..settings import AVATAR_DIR, get_settings
@@ -108,6 +109,7 @@ def save_avatar(
     temp_path = target.with_suffix(".jpg.tmp")
     image.save(temp_path, format="JPEG", quality=AVATAR_JPEG_QUALITY, optimize=True)
     os.replace(temp_path, target)
+    get_obs_client().put_file(f"avatars/{user_id}.jpg", target, content_type="image/jpeg")
 
     moment = utc_now()
     profile.avatar_id = uuid4().hex
@@ -122,6 +124,7 @@ def delete_avatar(db: Session, profile: UserProfileRecord, *, user_id: str) -> U
     """恢复默认头像：删除文件并清空标识（文件已不存在也视为成功）。"""
 
     avatar_path(user_id).unlink(missing_ok=True)
+    get_obs_client().delete_object(f"avatars/{user_id}.jpg")
     if profile.avatar_id is not None:
         profile.avatar_id = None
         profile.avatar_updated_at = None
