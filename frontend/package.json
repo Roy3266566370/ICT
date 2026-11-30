@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.0",
   "type": "module",
-  "description": "象生 XiangSheng v0.2 前端（React 18 + TypeScript + Vite）",
+  "description": "万象 v0.2 前端（React 18 + TypeScript + Vite）",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && npm run build:offline",

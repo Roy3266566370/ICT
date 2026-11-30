@@ -449,7 +449,7 @@ class PPTAIClient:
         from .response_models import RESPONSE_MODELS
 
         dcs = get_redis_client()
-        cache_ttl = int(self.settings.redis_llm_cache_ttl_s)
+        cache_ttl = int(getattr(self.settings, "redis_llm_cache_ttl_s", 0))
         cache_key = ""
         if dcs.enabled and cache_ttl > 0:
             cache_key = DcsRedisClient.hash_payload(

@@ -190,17 +190,17 @@ class Settings(BaseSettings):
         le=50,
         description="一次识别最多调用模型的页数；0 表示关闭图片兜底",
     )
-    # --- 活页图示视觉模型（与文本 LLM 解耦的 Provider Profile）---
+    # --- 活页图示视觉模型（与文本 LLM 解耦的 Provider Profile；默认统一使用华为云 ModelArts MaaS）---
     living_figure_vision_provider: str = Field(
-        default="siliconflow",
-        description="活页图示转译供应方：none 关闭；siliconflow / maas 使用下面独立配置",
+        default="maas",
+        description="活页图示转译供应方：none 关闭；maas / siliconflow 使用下面独立配置",
     )
     living_figure_vision_base_url: str = Field(
-        default="https://api.siliconflow.cn/v1",
+        default="https://api.modelarts-maas.com/v2",
         description="OpenAI 兼容端点前缀，不含 /chat/completions",
     )
     living_figure_vision_model: str = Field(
-        default="Qwen/Qwen3-VL-32B-Instruct",
+        default="deepseek-v4.1-flash-1017",
         description="多模态模型 ID；必须支持 image_url 输入",
     )
     living_figure_vision_api_key: str = Field(

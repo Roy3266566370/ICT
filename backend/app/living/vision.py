@@ -87,7 +87,7 @@ class LivingVisionClient:
             if sum(len(item.get('image_url', {}).get('url', '')) for item in content) > 12*1024*1024:
                 raise PPTAIError('request_too_large', '同页裁图总量过大')
         content.append({"type": "text", "text": prompt[:16000]})
-        request_body = {
+        request_body: dict[str, Any] = {
             "model": profile.model,
             "messages": [{
                 "role": "user",
@@ -97,6 +97,12 @@ class LivingVisionClient:
             "max_tokens": int(max_output_tokens),
             "response_format": {"type": "json_object"},
         }
+        disable_thinking = (
+            profile.provider.strip().lower() == "maas"
+            and "deepseek" in profile.model.strip().lower()
+        )
+        if disable_thinking:
+            request_body["thinking"] = {"type": "disabled"}
         url = _endpoint(profile.base_url)
         headers = {
             "Authorization": f"Bearer {profile.api_key}",
@@ -116,11 +122,17 @@ class LivingVisionClient:
                 rejected_format = status == 400 and 'response_format' in json_body
                 return status, raw
             try:
+                complete_kwargs = {
+                    key: value for key, value in request_body.items()
+                    if key not in ("response_format", "thinking")
+                }
+                if disable_thinking:
+                    complete_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
                 result, _ = complete_json(
                     base_url=profile.base_url, api_key=profile.api_key, send=send,
                     response_model=response_model, max_retries=2,
                     retry_error=lambda error: rejected_format and isinstance(error, BadRequestError),
-                    **{key: value for key, value in request_body.items() if key != 'response_format'},
+                    **complete_kwargs,
                 )
             except Exception as error:
                 raise PPTAIError('invalid_json', '视觉图表复核未获得有效结构化响应') from error

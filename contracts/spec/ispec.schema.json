@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:xiangsheng:spec:ispec:1",
   "title": "交互规格 iSpec v1.0",
-  "description": "象生的交互规格层：识别层只产出 iSpec，运行时只消费 iSpec。新增知识类型 = 新增一份 iSpec，不改宿主代码。",
+  "description": "万象的交互规格层：识别层只产出 iSpec，运行时只消费 iSpec。新增知识类型 = 新增一份 iSpec，不改宿主代码。",
   "type": "object",
   "additionalProperties": false,
   "required": [

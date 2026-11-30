@@ -1,4 +1,4 @@
-"""Standalone Windows object-separation service for 象生 free editing.
+"""Standalone Windows object-separation service for 万象 free editing.
 
 Run this on a Windows machine with desktop PowerPoint:
 
@@ -38,7 +38,7 @@ if not TOKEN and not ALLOW_ANONYMOUS:
 BACKEND_DIR = Path(os.environ.get('XIANG_BACKEND_DIR', Path(__file__).resolve().parents[2] / 'backend'))
 MAX_UPLOAD = 200 * 1024 * 1024
 
-app = FastAPI(title='象生 Windows 对象分离服务', version='1.0')
+app = FastAPI(title='万象 Windows 对象分离服务', version='1.0')
 
 
 def _authorized(header: str | None) -> bool:

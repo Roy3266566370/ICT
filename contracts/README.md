@@ -1,4 +1,4 @@
-# contracts —— 象生 v0.2 接口契约实物（T1）
+# contracts —— 万象 v0.2 接口契约实物（T1）
 
 唯一设计源：`.codeartsdoer/plans/xiangsheng-v0.2/plan.md` §2.2（2.2.0–2.2.11）、§3.1 T1。
 本目录由 T1 独占，是前后端共同引用的**唯一共享数据基线**；目录内文件不含业务代码。

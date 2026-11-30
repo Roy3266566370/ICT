@@ -1,4 +1,4 @@
-# 象生 XiangSheng v0.2 —— docker compose 编排（frontend + backend）
+# 万象 v0.2 —— docker compose 编排（frontend + backend）
 #
 # 用法（仓库根）：
 #   cp .env.example .env      # 然后填写 SESSION_SECRET
@@ -52,10 +52,10 @@ services:
       LLM_JSON_SCHEMA: "${LLM_JSON_SCHEMA:-true}"
       LLM_MAX_CALLS: "${LLM_MAX_CALLS:-3}"
       LAB_AI_ENABLED: "${LAB_AI_ENABLED:-false}"
-      # 活页图示视觉模型
-      LIVING_FIGURE_VISION_PROVIDER: "${LIVING_FIGURE_VISION_PROVIDER:-siliconflow}"
-      LIVING_FIGURE_VISION_BASE_URL: "${LIVING_FIGURE_VISION_BASE_URL:-https://api.siliconflow.cn/v1}"
-      LIVING_FIGURE_VISION_MODEL: "${LIVING_FIGURE_VISION_MODEL:-Qwen/Qwen3-VL-32B-Instruct}"
+      # 活页图示视觉模型（默认统一使用华为云 ModelArts MaaS 多模态模型）
+      LIVING_FIGURE_VISION_PROVIDER: "${LIVING_FIGURE_VISION_PROVIDER:-maas}"
+      LIVING_FIGURE_VISION_BASE_URL: "${LIVING_FIGURE_VISION_BASE_URL:-https://api.modelarts-maas.com/v2}"
+      LIVING_FIGURE_VISION_MODEL: "${LIVING_FIGURE_VISION_MODEL:-deepseek-v4.1-flash-1017}"
       LIVING_FIGURE_VISION_API_KEY: "${LIVING_FIGURE_VISION_API_KEY:-}"
       LIVING_FIGURE_VISION_TIMEOUT_S: "${LIVING_FIGURE_VISION_TIMEOUT_S:-90}"
       LIVING_FIGURE_MAX_CALLS: "${LIVING_FIGURE_MAX_CALLS:-12}"
