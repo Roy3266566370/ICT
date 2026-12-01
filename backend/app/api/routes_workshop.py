@@ -11,12 +11,15 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+import logging
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update, or_
+
+logger = logging.getLogger(__name__)
 
 from ..cloud import enforce_ai_rate_limit
 from ..db.models import PlazaItemRecord, WorkshopBlueprintRecord, WorkshopShareRecord, WorkshopWorkRecord
@@ -81,6 +84,20 @@ class SaveBlueprintRequest(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     summary: str = Field(default="", max_length=300)
     blueprint: dict[str, Any]
+
+
+class Lab408EvaluateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    subject: Literal["algorithm", "computer_organization", "operating_system", "computer_network"]
+
+
+class InkStrokeRequest(BaseModel):
+    points: list[list[float]] = Field(min_length=1, max_length=600)
+    width: float = Field(default=2.4, ge=0.5, le=12)
+
+
+class InkExtractRequest(BaseModel):
+    strokes: list[InkStrokeRequest] = Field(min_length=1, max_length=60)
 
 
 def _owned(db: Any, ctx: Any, work_id: str) -> WorkshopWorkRecord:
@@ -602,6 +619,72 @@ def delete_blueprint(blueprint_id: str, request: Request, ctx: WriteDep, db: DBD
     from . import empty
 
     return empty(request)  # type: ignore[return-value]
+
+
+# ---------------------------------------------------------------------------
+# 定象坊内置学科内核端点（从已归档的 routes_labs 迁入，保持接口路径兼容）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/labs/408/evaluate", summary="408 工坊：按原文调用本地确定性内核")
+def evaluate_408_lab(request: Request, ctx: SessionDep, body: Lab408EvaluateRequest) -> JSONResponse:
+    _ = ctx
+    from ..labs.recognize import _attach_solution, build_problem
+
+    try:
+        problem = build_problem(body.text.strip(), subject_hint=body.subject)
+        _attach_solution(problem)
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        raise missing_field("当前题目未能完成计算：" + str(exc)) from exc
+    model = problem.get("model") or {}
+    solution = problem.get("solution") or {}
+    kind = (
+        model.get("ds_kind")
+        or model.get("co_kind")
+        or model.get("os_kind")
+        or model.get("net_kind")
+        or model.get("kind")
+        or model.get("engine")
+    )
+    ambiguities = (problem.get("recognition") or {}).get("ambiguities") or []
+    blocking = [
+        {"id": str(item.get("id") or ""), "question": str(item.get("question") or "")}
+        for item in ambiguities
+        if item.get("severity") == "blocking" and not item.get("resolved")
+    ][:4]
+    steps = [
+        {
+            "id": str(item.get("id") or ""),
+            "title": str(item.get("title") or ""),
+            "detail": str(item.get("detail") or ""),
+        }
+        for item in (solution.get("steps") or [])[:8]
+    ]
+    return ok(
+        request,
+        {
+            "subject": problem.get("subject"),
+            "subject_label": problem.get("subject_label"),
+            "status": problem.get("status"),
+            "kind": kind,
+            "title": problem.get("title"),
+            "answer": solution.get("answer") or "",
+            "answer_value": solution.get("answer_value"),
+            "steps": steps,
+            "limitations": [str(item) for item in (solution.get("limitations") or [])[:6]],
+            "blocking": blocking,
+        },
+    )
+
+
+@router.post("/workshop/ink-to-node", summary="手写公式圈选：本地 OCR → 矩阵/函数/公式积木")
+@router.post("/labs/ink/extract", summary="手写公式圈选：本地 OCR → 公式卡/函数积木")
+def extract_ink(request: Request, ctx: SessionDep, body: InkExtractRequest) -> JSONResponse:
+    from ..labs.ink import ink_to_formula
+
+    payload = [{"points": item.points, "width": item.width} for item in body.strokes]
+    logger.info("手写墨迹识别：session=%s strokes=%d", ctx.session_id, len(payload))
+    return ok(request, ink_to_formula(payload))
 
 
 __all__ = ["router"]

@@ -125,13 +125,10 @@ def test_physics_missing_conditions_block() -> None:
     assert problem['recognition']['ambiguities']
 
 
-def test_physics_attempt_accepts_any_key_result() -> None:
-    from app.labs.assistant import check_attempt
+def test_physics_solution_includes_key_answer_values() -> None:
     problem = _problem('质量 m=1 kg 的小球从高度 h=5 m 处由静止滑下光滑轨道，g=9.8 m/s^2，求到达底端的速度。')
     assert problem['solution']['answer_values']
-    assert check_attempt(problem, {}, answer='9.8995')['correct']
-    assert check_attempt(problem, {}, answer='49')['correct']
-    assert not check_attempt(problem, {}, answer='123')['correct']
+    assert any(abs(float(v) - 9.8995) < 1e-2 for v in problem['solution']['answer_values'])
 
 
 def test_common_high_school_units_are_normalized() -> None:
@@ -173,8 +170,7 @@ def test_second_batch_key_numbers() -> None:
     assert rc_result['scene']['q'] == pytest.approx(1200 * (1 - math.exp(-2)), rel=1e-3)
 
 
-def test_second_batch_induction_thermo_and_attempt() -> None:
-    from app.labs.assistant import check_attempt
+def test_second_batch_induction_and_thermo() -> None:
     from app.labs.physics import evaluate_physics
     faraday = _problem('面积 A=0.2 m² 的线圈处在磁场中，磁感应强度在 Δt=0.5 s 内从 B1=0.1 T 均匀增加到 B2=0.5 T，线圈 N=100 匝，电阻 R=10 Ω，求感应电动势和电流。')
     faraday_result = evaluate_physics(faraday['model'], faraday['model']['defaults'])
@@ -194,7 +190,6 @@ def test_second_batch_induction_thermo_and_attempt() -> None:
     carnot = _problem('卡诺热机高温热源 Th=600 K，低温热源 Tc=300 K，每循环吸热 Qh=1000 J，求效率、做功和放热。')
     carnot_result = evaluate_physics(carnot['model'], carnot['model']['defaults'])
     assert carnot_result['scene']['eta'] == pytest.approx(0.5)
-    assert check_attempt(carnot, {}, answer='50')['correct']
 
 
 def test_third_batch_wave_optics_numbers() -> None:
@@ -274,13 +269,13 @@ def test_third_batch_missing_conditions_block() -> None:
     assert problem['recognition']['ambiguities']
 
 
-def test_third_batch_attempt_accepts_key_results() -> None:
-    from app.labs.assistant import check_attempt
+def test_third_batch_solution_contains_key_results() -> None:
     photoelectric = _problem('用波长 λ=400 nm 的光照射逸出功 W=2.2 eV 的金属，求光电子的最大初动能、遏止电压和截止波长。')
-    assert check_attempt(photoelectric, {}, answer='0.8996')['correct']
+    assert photoelectric['solution']['answer_values']
+    assert any(abs(float(v) - 0.8996) < 1e-2 for v in photoelectric['solution']['answer_values'])
     double = _problem('双缝干涉实验中，双缝间距 d=0.2 mm，双缝到屏的距离 D=1.0 m，入射光波长 λ=600 nm，求相邻明条纹间距。')
-    assert check_attempt(double, {}, answer='0.003')['correct']
-    assert not check_attempt(double, {}, answer='123')['correct']
+    assert double['solution']['answer_values']
+    assert any(abs(float(v) - 0.003) < 1e-4 for v in double['solution']['answer_values'])
 
 
 def test_physics_review_overrides_recompute_and_flags_hidden() -> None:

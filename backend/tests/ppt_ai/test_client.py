@@ -68,15 +68,31 @@ def test_auth_and_rate_limit_are_classified() -> None:
 
 
 def test_model_schema_is_sent_only_when_endpoint_support_is_enabled():
-    from app.labs.model_contract import contract_payload
+    generic_schema = {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}},
+        "required": ["kind"],
+    }
+    payload = {
+        "generic_schema": generic_schema,
+        "response_schema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string"},
+                "model": {"anyOf": [generic_schema, {"type": "null"}]},
+                "answer": {"type": "string"},
+            },
+            "required": ["question", "model", "answer"],
+        },
+    }
     for enabled in (False, True):
         transport = FakeTransport(200, response('{"question":"原题","model":{"kind":"none"},"answer":"概念解释"}'))
         client = PPTAIClient(settings(llm_json_schema=enabled), transport=transport)
-        client.generate_json('lab_model_question', contract_payload(), 'v1', CallBudget(max_calls=1))
+        client.generate_json('lab_model_question', payload, 'v1', CallBudget(max_calls=1))
         fmt = transport.requests[0]['body']['response_format']
         assert fmt['type'] == ('json_schema' if enabled else 'json_object')
         if enabled:
-            assert fmt['json_schema']['schema']['properties']['model']['anyOf'][0] == contract_payload()['generic_schema']
+            assert fmt['json_schema']['schema']['properties']['model']['anyOf'][0] == generic_schema
 
 
 def test_invalid_schema_json_gets_one_budgeted_compatibility_retry():

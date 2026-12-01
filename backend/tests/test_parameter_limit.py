@@ -1,8 +1,6 @@
-import pytest
 from PIL import Image
 
 from app.labs import extract
-from app.labs.ai_solve import compute_plan
 from app.labs.recognize import _attach_solution, build_problem, rebuild_problem
 
 OCR_TEXT = "(1+ ax²)s sinx -1\n11. 若lim =6, 则α=\n：0"
@@ -12,28 +10,6 @@ MATH_TEXT = (
     r"\,a={\frac{\qquad}{\qquad}}\end{array}}"
 )
 MERGED_TEXT = "11. lim_{x→0}((1+a x^2)^ sin x-1)/(x^3)=6\n若lim =6, 则α="
-
-def plan(target=6):
-    return {'kind':'kernel','task':'parameter_limit','conditions':{
-        'expression':'((1+a*x^2)^sin(x)-1)/x^3','variable':'x','point':0,'parameter':'a','target_value':target}}
-
-def test_parameter_limit_is_solved_and_substituted_not_copied_from_target():
-    for target in (6, 3):
-        result=compute_plan(plan(target))
-        assert result['exact']==str(target)
-        assert result['answer']==f'a={target}'
-        assert result['expected']['kind']=='values'
-        assert result['interactive_model']['parameter_value']==str(target)
-
-def test_parameter_limit_solves_a_nonidentity_equation():
-    p=plan(6)
-    p['conditions']['expression']='((1+2*a*x^2)^sin(x)-1)/x^3'
-    assert compute_plan(p)['exact']=='3'
-
-def test_parameter_limit_rejects_disagreeing_sides():
-    p=plan(6)
-    p['conditions']['expression']='a*x/abs(x)'
-    with pytest.raises(ValueError): compute_plan(p)
 
 
 def test_math_ocr_repairs_lim_operator_and_layout_noise():

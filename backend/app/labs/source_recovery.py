@@ -467,8 +467,13 @@ def read_with_source_retry(problem: dict, images: list[dict], read, *, lab_id: s
                   untrusted=bool(issues), requires_review=bool(issues or source_quality['requires_review'] or initial_quality['requires_review']),
                   needs_visual_verification=bool(visual_review))
     if issues:
-        from .ai_contract import source_images
         try:
+            from .ai_contract import source_images
+        except ImportError:
+            source_images = None  # type: ignore[assignment]
+        try:
+            if source_images is None:
+                raise ValueError('原图重识别通道已归档')
             detailed = source_images(lab_id, problem, cloud=cloud, detail=True)
             if not detailed:
                 raise ValueError('没有可用于核对的原图')
