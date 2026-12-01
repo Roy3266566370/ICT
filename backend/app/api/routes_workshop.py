@@ -267,7 +267,7 @@ def publish_work(work_id: str, request: Request, ctx: WriteDep, db: DBDep,
     db.add(share)
     entry = list_share(db, "workshop", share, auth.user_id, plaza, title=row.title,
                        cover={"node_count": row.node_count, "origin": row.forked_from_share,
-                              **workshop_cover_meta(snap["document"])}) if auth else None
+                              **workshop_cover_meta(snap["document"])}, snapshot=snap) if auth else None
     db.commit()
     return ok(
         request,

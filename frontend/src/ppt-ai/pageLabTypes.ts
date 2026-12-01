@@ -9,6 +9,49 @@ export interface PageLabParam {
   unit: string;
 }
 
+export interface PageLabRecheckPoint {
+  input_values: Record<string, number>;
+  expected: number | null;
+  actual: number | null;
+  abs_error: number | null;
+  matched: boolean;
+}
+
+export interface PageLabMathCheckResult {
+  key: string;
+  formula: string;
+  source: string;
+  tolerance: number;
+  status: 'passed' | 'failed';
+  points_tested: number;
+  points_matched: number;
+  consistency: number;
+  points: PageLabRecheckPoint[];
+}
+
+export interface PageLabDeterministicRecheck {
+  mode: 'metric_pointwise_recheck' | 'source_expression_check' | 'contract_only';
+  status: 'passed' | 'failed' | 'limited' | 'not_applicable';
+  note?: string;
+  method?: string;
+  samples_tested?: number;
+  total_points?: number;
+  matched_points?: number;
+  consistency?: number;
+  checks?: PageLabMathCheckResult[];
+  extracted_formulas?: string[];
+  parseable_formulas?: string[];
+  param_coverage?: { covered: number; total: number; percent: number };
+}
+
+export interface PageLabSourceTrace {
+  material_title: string;
+  page_no: number;
+  page_title: string;
+  source_text_excerpt: string;
+  extracted_formulas: string[];
+}
+
 export interface PageLabVerification {
   status: 'passed';
   static_security_check: 'passed';
@@ -24,6 +67,10 @@ export interface PageLabVerification {
   visual_brief_used: boolean;
   cache_hit: boolean;
   duration_ms: number;
+  probe_samples?: Array<{ input_values: Record<string, number>; metrics: Record<string, number>; text_values?: string[] }>;
+  source_trace?: PageLabSourceTrace;
+  deterministic_recheck?: PageLabDeterministicRecheck;
+  math_checks_declared?: boolean;
   ai_proposal: {
     model: string;
     vision_model?: string;

@@ -10,6 +10,12 @@
     "version": {"const": "ppt-ai.view.1"},
     "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
     "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+    "metrics": {
+      "type": "object",
+      "additionalProperties": {"type": "number"},
+      "minProperties": 1,
+      "maxProperties": 8
+    },
     "interactions": {
       "type": "array",
       "maxItems": 100,

@@ -720,14 +720,45 @@
   .wx-home .compare-layer { grid-template-columns: 1fr; align-content: start; }
 }
 
-.wx-home .hero-upload { display: grid; gap: 8px; width: min(100%, 33rem); }
-.wx-home .hero-upload p { margin: 0; font-size: .88rem; color: #334452; }
-.wx-home .hero-upload .hero-upload__drop {
-  min-height: 3.35rem; justify-content: center; border: 2px dashed #a9dacf; white-space: normal;
+.wx-home .hero-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  width: min(100%, 26rem);
+  margin-top: 4px;
 }
-.wx-home .hero-upload__drop[data-dragging] { outline: 3px solid #1a8277; outline-offset: 2px; }
-.wx-home .hero-upload__samples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .82rem; color: #334452; }
-.wx-home .hero-upload__samples button {
-  border: 1px solid #abbebd; border-radius: 6px; padding: 4px 7px; background: #fff; color: #254945; cursor: pointer;
+.wx-home .hero-quick-btn {
+  min-height: 50px;
+  padding: 12px 22px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .01em;
+  white-space: nowrap;
 }
-.wx-home .hero-upload button:disabled { opacity: .65; cursor: wait; }
+.wx-home .hero-quick-btn--secondary {
+  background: var(--paper-card);
+  border: 1.5px solid rgba(17, 19, 18, .22);
+  color: var(--ink);
+  box-shadow: 0 4px 14px rgba(17, 19, 18, .06);
+}
+.wx-home .hero-quick-btn--secondary:hover {
+  background: #fff;
+  border-color: var(--blue-deep);
+  color: var(--blue-deep);
+  box-shadow: 0 8px 20px rgba(17, 27, 94, .12);
+}
+.wx-home .hero-quick-btn__arrow {
+  font-size: 14px;
+  opacity: .78;
+  transition: transform .18s ease, opacity .18s ease;
+}
+.wx-home .hero-quick-btn:hover .hero-quick-btn__arrow {
+  transform: translate(2px, -2px);
+  opacity: 1;
+}
+@media (max-width: 520px) {
+  .wx-home .hero-quick-actions {
+    grid-template-columns: 1fr;
+  }
+}

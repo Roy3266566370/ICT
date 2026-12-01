@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from ..db.models import ElementRecord, PageRecord
 from ..settings import DATA_DIR
 from .client import PPTAIClient, PPTAIError
+from .math_recheck import MathRecheckError, build_source_trace, normalize_math_checks, run_deterministic_recheck, select_probe_samples, source_expression_check
 from .contracts import ContractError, validate_view_ast
 from .generated_views import FORBIDDEN_PROGRAM_TOKENS, GeneratedViewError, validate_program_static
 from .types import CallBudget
@@ -56,7 +57,8 @@ OUTPUT_CONTRACT = """只输出一个 JSON 对象：
  "public_params":["temp"],
  "timeline":{"duration_s":8,"stops":[{"t":0,"label":"初始状态"},{"t":0.5,"label":"观察变化"},{"t":1,"label":"最终结果"}]},
  "explain":["观察要点1","观察要点2"],
- "program":"function render(input){ ... return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],nodes:[...]}; }"}
+ "math_checks":[{"key":"determinant","formula":"a*d - b*c","source":"det(A)=ad-bc","tolerance":1e-6}],
+ "program":"function render(input){ ... return {version:'ppt-ai.view.1',width:720,height:420,metrics:{determinant:...},interactions:[],nodes:[...]}; }"}
 硬性要求：
 1. params 1~6 个，id 为英文标识符，t/step 是保留名不可用；default 必须在 [min,max] 内；render 只通过 input.<id> 读取取值。public_params 仅列出适合观众调节的参数 id（不重复，可为空）。
    必须提供 timeline：duration_s 为 2~120 秒，stops 为 2~12 个暂停检查点，每项 t 为 0~1、严格递增、首项0末项1，label 为不超过60字的具体教学状态。
@@ -80,7 +82,8 @@ OUTPUT_CONTRACT = """只输出一个 JSON 对象：
 5. interactions 支持画布直接拖动手柄（强烈建议至少提供 1 个，让用户可以直接在图画上拖动几何点、向量终点、采样点或状态滑标）：
  {type:'drag-handle',id:'h1',label:'拖动提示',x,y,xParam:'可选参数id',yParam:'可选参数id',bounds:{xMin,xMax,yMin,yMax},valueRange:{x:[min,max],y:[min,max]}}
  其中 xParam/yParam 必须来自 params，且至少绑定一个。
-6. 【强制交互图画要求】必须绘制实质性的可交互图画，严禁只放纯文字卡片、纯进度条或空洞文字框：
+6. 【数学可重算声明】当本页含明确公式且实验计算了对应中间量/结果时，必须提供 math_checks（最多4条）：key 是 ViewAST.metrics 中的有限数值指标，formula 只允许使用 params 的 id、保留时间变量 t、数字与 + - * / ^ 及白名单数学函数；source 摘录原页公式/数值依据。tolerance 默认 1e-6。返回的 ViewAST.metrics 必须是 1~8 个有限数字键值，并与 formula 逐点一致；无法明确公式时省略 math_checks，不得编造。
+7. 【强制交互图画要求】必须绘制实质性的可交互图画，严禁只放纯文字卡片、纯进度条或空洞文字框：
    - 画面必须包含清晰的可视化图形节点（arrow/circle/rect/line/polyline/polygon/curve/point/mermaid/chart），用图形直观表达本页核心机理；
    - 必须实现双维交互：① 随 input.t 连续演化（移动、形变、叠加、高亮或轨迹生长）；② 调节 params 滑块（或拖动 drag-handle）必须真实改变图画的几何形状、位置、曲线或数据，不得出现摆设参数；
    - 实验必须忠实于本页讲的概念：用本页出现的符号/公式命名变量；若 page 提供了 visual_figure_brief（视觉模型提取的原页图示结构描述）或 figure_summary / relations_summary，请优先按其描述还原原页图示几何结构、空间布局与联动语义；数据用小规模教学数值（自行设定固定的示例数据，不要声称来自原稿）；
@@ -150,6 +153,17 @@ process.stdin.on('end', () => {
     if (typeof v === 'object') return Object.values(v).every(finite);
     return false;
   }
+  function sampleTexts(ast) {
+    const texts = [];
+    const walk = (node) => {
+      if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+      if (typeof node.text === 'string' && node.text.trim()) texts.push(node.text);
+      if (Array.isArray(node.nodes)) node.nodes.forEach(walk);
+      if (Array.isArray(node.children)) node.children.forEach(walk);
+    };
+    walk(ast);
+    return texts.slice(0, 12);
+  }
   let runner;
   try {
     const timeGuard = job.timeline ? 'let __pageLabTimeRead = false; Object.defineProperty(input,"t",{get:(function(t){return function(){__pageLabTimeRead=true;return t;};})(input.t)});\n' : '';
@@ -169,13 +183,14 @@ process.stdin.on('end', () => {
       if (!ast || typeof ast !== 'object' || !Array.isArray(ast.nodes)) throw new Error('render 必须返回含 nodes 数组的对象');
       if (ast.nodes.length > 400) throw new Error('节点数量超过 400');
       if (!finite(ast)) throw new Error('结果含 NaN/Infinity，请检查除零、log(0)、溢出（输入=' + JSON.stringify(input) + '）');
-      out.push(ast);
+      const metrics = ast.metrics && typeof ast.metrics === 'object' && !Array.isArray(ast.metrics) ? ast.metrics : {};
+      out.push({ ast, metrics, input_values: input, text_values: sampleTexts(ast) });
     } catch (e) {
       process.stdout.write(JSON.stringify({ error: '运行错误：' + String(e && e.message || e) + '（输入=' + JSON.stringify(input) + '）' }));
       return;
     }
   }
-  process.stdout.write(JSON.stringify({ asts: out }));
+  process.stdout.write(JSON.stringify({ samples: out }));
 });
 """
 
@@ -644,9 +659,10 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
         raise PageLabError("程序试运行输出必须是对象")
     if "error" in result:
         raise PageLabError(str(result["error"])[:300])
-    asts = result.get("asts")
-    if not isinstance(asts, list) or len(asts) != len(inputs):
+    samples = result.get("samples")
+    if not isinstance(samples, list) or len(samples) != len(inputs) or not all(isinstance(item, Mapping) for item in samples):
         raise PageLabError("程序试运行未返回全部样本的 ViewAST")
+    asts = [sample["ast"] for sample in samples]
     if on_view_validation is not None:
         on_view_validation()
     valid_param_ids = {p["id"] for p in params}
@@ -690,6 +706,7 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
         "view_ast_valid": True,
         "dynamic_response_verified": timeline is not None,
         "tested_samples": len(inputs),
+        "probe_samples": select_probe_samples(inputs, samples, params),
         "node_count": len(asts[0]["nodes"]),
         "drag_handle_count": sum(item.get("type") == "drag-handle" for item in asts[0].get("interactions", [])),
     }
@@ -709,6 +726,10 @@ def validate_lab(
     except GeneratedViewError as exc:
         raise PageLabError(str(exc)) from exc
     params = normalize_params(data.get("params"))
+    try:
+        math_checks = normalize_math_checks(data.get("math_checks"))
+    except MathRecheckError as exc:
+        raise PageLabError(str(exc)) from exc
     timeline = normalize_timeline(data["timeline"]) if "timeline" in data else None
     if timeline is not None and any(p["id"] in {"t", "step"} for p in params):
         raise PageLabError("时间轴参数不得占用保留 id：t、step")
@@ -716,6 +737,7 @@ def validate_lab(
     valid_ids = {p["id"] for p in params}
     if not isinstance(public, list) or any(not isinstance(pid, str) or pid not in valid_ids for pid in public) or len(set(public)) != len(public):
         raise PageLabError("public_params 必须是不重复的有效参数 id 数组")
+    evidence = None
     if probe:
         evidence = dry_run(program, params, timeline, on_view_validation=on_view_validation)
         if telemetry is not None and evidence is not None:
@@ -729,6 +751,8 @@ def validate_lab(
         "params": params,
         "public_params": list(public),
         **({"timeline": timeline} if timeline is not None else {}),
+        **({"math_checks": math_checks} if math_checks else {}),
+        "_probe_samples": (evidence or {}).get("probe_samples", []),
         "program": program,
     }
 
@@ -872,6 +896,16 @@ def generate_page_lab(
             last_error = feedback = str(exc)
             logger.info("page_lab 第 %d 次生成未通过校验：%s", budget.used_calls, exc)
             continue
+        probe_samples = list(lab.pop("_probe_samples", []))
+        try:
+            if lab.get("math_checks"):
+                deterministic_recheck = run_deterministic_recheck(lab["math_checks"], probe_samples)
+            else:
+                deterministic_recheck = source_expression_check(context, lab["params"])
+        except MathRecheckError as exc:
+            last_error = feedback = str(exc)
+            logger.info("page_lab 第 %d 次生成未通过确定性重算：%s", budget.used_calls, exc)
+            continue
         lab.update(
             {
                 "version": PAGE_LAB_VERSION,
@@ -893,6 +927,9 @@ def generate_page_lab(
             "param_count": len(lab["params"]),
             "timeline_stops": len(lab["timeline"]["stops"]),
             "visual_brief_used": visual_brief is not None,
+            "source_trace": build_source_trace(context),
+            "deterministic_recheck": deterministic_recheck,
+            "math_checks_declared": bool(lab.get("math_checks")),
             "cache_hit": response.finish_reason == "cached",
             "duration_ms": round((perf_counter() - started) * 1000),
             "ai_proposal": {
@@ -903,7 +940,8 @@ def generate_page_lab(
                 "source_excerpt": _clip(str(context.get("page_text") or ""), 120),
             },
         }
-        lab["content_hash"] = hash_json({key: lab[key] for key in ("program", "params", "timeline", "public_params")})
+        hash_keys = ["program", "params", "timeline", "public_params"] + (["math_checks"] if lab.get("math_checks") else [])
+        lab["content_hash"] = hash_json({key: lab.get(key) for key in hash_keys})
         return lab
     raise PageLabError(f"模型生成的交互未通过校验：{last_error}")
 

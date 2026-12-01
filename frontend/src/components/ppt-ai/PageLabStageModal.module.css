@@ -76,3 +76,11 @@
 
 .completed { margin-top: 14px; color: #356664; font-size: .9rem; }
 .completed summary { cursor: pointer; }
+
+.formulaList { margin: 6px 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }
+.formulaList code, .recheckCheck code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.recheckCheck { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(15, 23, 42, .08); }
+.recheckTable { width: 100%; margin-top: 6px; border-collapse: collapse; font-size: 10.5px; }
+.recheckTable th, .recheckTable td { padding: 4px 5px; border-bottom: 1px solid rgba(15, 23, 42, .07); text-align: left; vertical-align: top; }
+.recheckTable th { color: #64748b; font-weight: 600; }
+.mismatch td { color: #b91c1c; }

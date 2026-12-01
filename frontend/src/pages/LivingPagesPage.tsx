@@ -7,7 +7,24 @@ import { useDeleteMaterial, useInfiniteMaterials } from '@/api/hooks';
 import { importProjectPackage } from '@/api/projectPackage';
 import { uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
 import type { MaterialSummary } from '@/api/types';
+import matrixSample from '@/assets/samples/matrix.pptx?url';
+import roiSample from '@/assets/samples/roi.pptx?url';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
+
+const BUILTIN_SAMPLES = [
+  {
+    url: matrixSample,
+    title: '线性代数 · 矩阵变换',
+    tag: '理工科数学样本',
+    desc: '一键体验矩阵变换原稿解析、连续插值实验与确定性重算核验',
+  },
+  {
+    url: roiSample,
+    title: '商业预算与 ROI 敏感性推演',
+    tag: '办公决策样本',
+    desc: '一键体验成本收益参数联动与动态敏感性推演',
+  },
+] as const;
 import { LivingIntroBanner, type TurnDirection } from '@/components/intros/LivingIntroBanner';
 import { DeleteContentDialog } from '@/components/ui/DeleteContentDialog';
 import { NewDeckModal } from '@/components/editor/NewDeckModal';
@@ -64,7 +81,7 @@ export default function LivingPagesPage(): ReactNode {
   const firstPage = materialsQuery.data?.pages[0];
   const deleteMaterial = useDeleteMaterial();
   const [pendingDelete, setPendingDelete] = useState<MaterialSummary | null>(null);
-  const [busy, setBusy] = useState<'upload' | 'import' | null>(null);
+  const [busy, setBusy] = useState<'upload' | 'import' | string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -104,6 +121,24 @@ export default function LivingPagesPage(): ReactNode {
     } finally {
       setBusy(null);
       if (importRef.current) importRef.current.value = '';
+    }
+  };
+
+  const openBuiltinSample = async (sample: (typeof BUILTIN_SAMPLES)[number]): Promise<void> => {
+    if (busy !== null) return;
+    setBusy(sample.url);
+    setError(null);
+    try {
+      const response = await fetch(sample.url);
+      if (!response.ok) throw new Error('内置样本载入失败，请稍后重试。');
+      const file = new File([await response.blob()], `${sample.title}.pptx`, {
+        type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      });
+      navigate(await uploadTeachingMaterial([file]));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -215,6 +250,34 @@ export default function LivingPagesPage(): ReactNode {
                   onChange={(e) => void handleImportPackage(e.target.files)}
                 />
               </div>
+            </div>
+          </div>
+
+          <div className={styles.sampleBar} role="region" aria-label="内置测试样本课件">
+            <div className={styles.sampleHead}>
+              <span className={styles.sampleEyebrow}>BUILTIN SAMPLES · 内置样本</span>
+              <span className={styles.sampleNote}>手头没有 PPT？直接点开内置样本进入工作台体验</span>
+            </div>
+            <div className={styles.sampleGrid}>
+              {BUILTIN_SAMPLES.map((sample) => {
+                const loading = busy === sample.url;
+                return (
+                  <button
+                    key={sample.url}
+                    type="button"
+                    className={styles.sampleBtn}
+                    disabled={busy !== null}
+                    onClick={() => void openBuiltinSample(sample)}
+                  >
+                    <span className={styles.sampleMeta}>
+                      <span className={styles.sampleTag}>{sample.tag}</span>
+                      <span className={styles.sampleCta}>{loading ? '载入中…' : '一键体验 ↗'}</span>
+                    </span>
+                    <strong className={styles.sampleTitle}>{sample.title}</strong>
+                    <span className={styles.sampleDesc}>{sample.desc}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </section>

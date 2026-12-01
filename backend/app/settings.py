@@ -472,6 +472,26 @@ class Settings(BaseSettings):
     ai_rate_limit_ip_max: int = Field(default=40, ge=1, le=5000)
     ai_rate_limit_daily_ip_max: int = Field(default=150, ge=1, le=50000)
 
+    # --- 广场合规与轻量运营处置（可选；默认无管理员、阈值 3）---
+    plaza_blocked_words_file: str = Field(
+        default="",
+        description="可选敏感词扩展文件；UTF-8 按行读取，# 开头为注释",
+    )
+    plaza_admin_user_ids: str = Field(
+        default="",
+        description="逗号分隔的广场管理员 user_id；留空表示不启用账号管理员",
+    )
+    plaza_admin_token: str = Field(
+        default="",
+        description="可选运维 Admin Token；只能由部署环境注入，禁止硬编码",
+    )
+    plaza_auto_hide_report_threshold: int = Field(
+        default=3,
+        ge=1,
+        le=100,
+        description="不同用户/会话有效举报达到该次数后自动转入核查并从广场隐藏",
+    )
+
     # --- 华为云 OBS 对象存储（可选；默认关闭，未配置时仅落本地目录）---
     obs_enabled: bool = Field(
         default=False,

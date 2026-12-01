@@ -180,6 +180,11 @@
 .tplCard[data-subject="deep"] { --preview-tint: #e3f4ef; --badge-ink: #0f766e; }
 .tplCard[data-subject="pipeline"] { --preview-tint: #e4f0fb; --badge-ink: #144e7a; }
 .tplCard[data-subject="business"] { --preview-tint: #e5f2ec; --badge-ink: #0f635a; }
+.officialSeal {
+  position: absolute; top: 9px; right: 9px; max-width: 48%; padding: 3px 8px; border-radius: 999px;
+  color: #073d4b; background: rgba(204, 244, 250, .94); border: 1px solid rgba(14, 116, 144, .22);
+  font-size: 10px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .tplArt { display: grid; min-height: 0; min-width: 0; place-items: center; }
 .tplArt svg { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 .tplBody { display: flex; flex-direction: column; flex: 1; min-width: 0; width: 100%; gap: 6px; padding: 14px 15px 13px; }

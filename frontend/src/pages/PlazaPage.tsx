@@ -344,6 +344,7 @@ export default function PlazaPage() {
               <h2>创作者公开教具</h2>
               <button type="button" className={styles.linkButton} onClick={() => selectTab('community')}>查看全部社区作品 →</button>
             </div>}
+            <p className={styles.communityNotice}>社区共创区 · 作品由创作者自行上传并声明原创，平台已通过发布前脚本安全扫描；如发现侵权或违规，请点击作品页「举报」一键反馈</p>
             <PlazaCards items={inCommunityTab ? communityItems : communityItems.slice(0, 6)} />
             {inCommunityTab && <MoreButton more={communityQuery.hasNextPage} busy={communityQuery.isFetchingNextPage}
               load={() => void communityQuery.fetchNextPage()} />}

@@ -495,6 +495,7 @@ __all__ = [
     "PLAZA_TABLE_NAMES",
     "PlazaItemRecord",
     "PlazaReactionRecord",
+    "PlazaReportRecord",
     "WorkshopBlueprintRecord",
     "WorkshopShareRecord",
     "WorkshopWorkRecord",
@@ -536,6 +537,24 @@ class PlazaReactionRecord(Base):
     created_at: Mapped[str] = mapped_column(String(32))
 
 
+class PlazaReportRecord(Base):
+    """广场作品举报与轻量处置记录（P0 合规闭环，独立追加表）。"""
+
+    __tablename__ = "plaza_reports"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    plaza_item_id: Mapped[str] = mapped_column(ForeignKey("plaza_items.id"), index=True)
+    reporter_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    reporter_session_id: Mapped[str] = mapped_column(String(64), default="")
+    reason: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    handled_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    handled_note: Mapped[str] = mapped_column(String(240), default="")
+    created_at: Mapped[str] = mapped_column(String(32))
+    handled_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
 class LoginAttemptRecord(Base):
     """登录失败滑动窗口计数（只存维度与 SHA-256 桶摘要，不落明文账号或 IP）。"""
 
@@ -553,5 +572,6 @@ class LoginAttemptRecord(Base):
 PLAZA_TABLE_NAMES = (
     PlazaItemRecord.__tablename__,
     PlazaReactionRecord.__tablename__,
+    PlazaReportRecord.__tablename__,
     LoginAttemptRecord.__tablename__,
 )

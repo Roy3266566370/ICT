@@ -88,6 +88,7 @@ _FORBIDDEN_KEYS = {
     "foreignObject",
     "dangerouslySetInnerHTML",
     "innerHTML",
+    "key",
 }
 
 

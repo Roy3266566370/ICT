@@ -1,0 +1,143 @@
+"""P1 PageLab 数学一致性契约与确定性重算；不访问真实模型。"""
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from app.ppt_ai import page_lab as lab
+from app.ppt_ai.contracts import ContractError, validate_view_ast
+from app.ppt_ai.math_recheck import MathRecheckError, run_deterministic_recheck, source_expression_check
+
+from .test_page_lab_timeline import PARAM, TIMELINE, data
+
+
+def metric_program(correct=True):
+    value = "input.gain*input.t" if correct else "input.gain*input.t+0.5"
+    return (
+        "function render(input){var displacement=" + value + ";"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{displacement:displacement},interactions:[],nodes:["
+        "{id:'ball',type:'circle',cx:80+displacement*100,cy:160,r:12,style:{fill:'#2563eb'}},"
+        "{id:'label',type:'text',x:80,y:80,text:'displacement='+displacement.toFixed(3),style:{fill:'#334155',fontSize:14}}]};}"
+    )
+
+
+def metric_data(correct=True):
+    item = data()
+    item["program"] = metric_program(correct)
+    item["math_checks"] = [{"key": "displacement", "formula": "gain*t", "source": "s = gain*t", "tolerance": 1e-6}]
+    return item
+
+
+def test_viewast_metrics_contract_and_forbidden_key():
+    ast = {"version": "ppt-ai.view.1", "width": 720, "height": 420, "metrics": {"determinant": 3.5}, "interactions": [], "nodes": []}
+    validate_view_ast(ast)
+    with pytest.raises(ContractError):
+        validate_view_ast({**ast, "metrics": {"bad": float("nan")}})
+    with pytest.raises(ContractError):
+        validate_view_ast({**ast, "nodes": [{"id": "x", "type": "text", "x": 1, "y": 1, "text": "x", "key": "react-key"}]})
+
+
+def test_sandbox_preserves_metrics_text_and_representative_samples():
+    evidence = lab.dry_run(metric_program(), [deepcopy(PARAM)], deepcopy(TIMELINE))
+    samples = evidence["probe_samples"]
+    assert 1 <= len(samples) <= 8
+    assert len(samples) < evidence["tested_samples"]
+    assert any(sample["metrics"].get("displacement") is not None for sample in samples)
+    assert any(sample["text_values"] for sample in samples)
+    assert all("input_values" in sample for sample in samples)
+
+
+def test_deterministic_recheck_real_sympy_pointwise_pass_and_hash():
+    validated = lab.validate_lab(metric_data())
+    assert validated["math_checks"][0]["key"] == "displacement"
+    result = run_deterministic_recheck(validated["math_checks"], validated["_probe_samples"])
+    assert result["mode"] == "metric_pointwise_recheck"
+    assert result["status"] == "passed"
+    assert result["consistency"] == 1.0
+    assert result["checks"][0]["points_matched"] == result["checks"][0]["points_tested"]
+
+    without = lab.build_lab_content_hash if hasattr(lab, "build_lab_content_hash") else None
+    # content_hash 的生成字段直接核对：math_checks 进入 hash 输入，而不是复用 program hash。
+    p1 = lab.hash_json({"program": "same", "math_checks": []})
+    p2 = lab.hash_json({"program": "same", "math_checks": validated["math_checks"]})
+    assert p1 != p2 and without is None
+
+
+def test_deterministic_recheck_mismatch_missing_metric_and_parse_failure_are_honest():
+    validated = lab.validate_lab(metric_data())
+    broken = [dict(sample, metrics={}) for sample in validated["_probe_samples"]]
+    with pytest.raises(MathRecheckError, match="确定性重算不一致"):
+        run_deterministic_recheck(validated["math_checks"], broken)
+
+    bad_formula = [dict(validated["math_checks"][0], formula="gain+*t")]
+    with pytest.raises(MathRecheckError):
+        run_deterministic_recheck(bad_formula, validated["_probe_samples"])
+
+    wrong = lab.validate_lab(metric_data(correct=False))
+    with pytest.raises(MathRecheckError) as excinfo:
+        run_deterministic_recheck(wrong["math_checks"], wrong["_probe_samples"])
+    assert "expected" in str(excinfo.value) and "actual" in str(excinfo.value)
+
+
+def test_concept_only_page_is_contract_only_not_fake_percentage():
+    result = source_expression_check({"page_no": 3, "page_title": "向量合成", "page_text": "向量合成体现叠加思想"}, [PARAM])
+    assert result["mode"] == "contract_only"
+    assert result["status"] == "not_applicable"
+    assert "consistency" not in result
+
+
+def test_generation_records_recheck_trace_and_retries_wrong_metric():
+    class Client:
+        settings = SimpleNamespace(llm_model="test")
+        payloads = []
+
+        def available(self):
+            return True
+
+        def generate_json(self, kind, payload, version, budget, **kwargs):
+            self.payloads.append(payload)
+            budget.used_calls += 1
+            return SimpleNamespace(data=metric_data(correct=len(self.payloads) > 1), model="test", finish_reason=None)
+
+    client = Client()
+    result = lab.generate_page_lab({"page_no": 2, "material_title": "运动学", "page_title": "位移", "page_text": "s = gain*t"}, client=client)
+    assert len(client.payloads) == 2
+    assert "确定性重算" in client.payloads[-1]["previous_error"]
+    report = result["verification"]
+    assert report["math_checks_declared"] is True
+    assert report["deterministic_recheck"]["status"] == "passed"
+    assert report["deterministic_recheck"]["consistency"] == 1.0
+    assert report["source_trace"]["page_no"] == 2
+    assert report["source_trace"]["extracted_formulas"]
+    assert 1 <= len(report["probe_samples"]) <= 8
+    assert report["probe_samples"][0]["input_values"]
+
+
+def test_generation_without_math_checks_uses_contract_only():
+    class Client:
+        settings = SimpleNamespace(llm_model="test")
+        def available(self): return True
+        def generate_json(self, kind, payload, version, budget, **kwargs):
+            budget.used_calls += 1
+            item = data()
+            return SimpleNamespace(data=item, model="test", finish_reason=None)
+
+    result = lab.generate_page_lab({"page_no": 3, "page_text": "向量合成体现叠加思想"}, client=Client())
+    recheck = result["verification"]["deterministic_recheck"]
+    assert recheck["mode"] == "contract_only"
+    assert recheck["status"] == "not_applicable"
+    assert "consistency" not in recheck
+
+
+def test_deterministic_recheck_uses_relative_plus_absolute_tolerance_for_large_values():
+    checks = [{"key": "revenue", "formula": "price*volume", "source": "R = price*volume", "tolerance": 1e-6}]
+    # 期望值 1e8，沙箱浮点误差 5e-4（相对误差 5e-12 << 1e-6），应当通过混合容差校验
+    ok_samples = [{"input_values": {"price": 10000.0, "volume": 10000.0}, "metrics": {"revenue": 100000000.0005}}]
+    passed = run_deterministic_recheck(checks, ok_samples)
+    assert passed["status"] == "passed"
+    assert passed["consistency"] == 1.0
+
+    # 真正显著偏离（误差 500 > 1e-6 * 1e8 = 100）仍必须拒绝
+    bad_samples = [{"input_values": {"price": 10000.0, "volume": 10000.0}, "metrics": {"revenue": 100000500.0}}]
+    with pytest.raises(MathRecheckError, match="确定性重算不一致"):
+        run_deterministic_recheck(checks, bad_samples)

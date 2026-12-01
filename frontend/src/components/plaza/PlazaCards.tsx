@@ -82,6 +82,9 @@ export function PlazaCards({ items, offerFork = false, manage = false }: {
     return <article className={styles.card} key={item.id}>
       <Link className={styles.coverLink} to={url} aria-label={'试玩 ' + item.title}>
         <PlazaCoverArt item={item} />
+        <span className={item.is_featured ? styles.officialBadge : styles.communityBadge}>
+          {item.is_featured ? '官方核验 · 确定性内核' : '社区投稿'}
+        </span>
         {count && <span className={styles.countChip}>{count}</span>}
         <span className={styles.subjectChip} style={{ '--subject-color': subjectColor } as CSSProperties}>
           {SUBJECTS[item.subject]}

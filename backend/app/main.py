@@ -140,7 +140,7 @@ def create_app(*, strict_routes: bool | None = None) -> FastAPI:
         allow_origins=list(settings.allowed_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-Id"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-Id", "X-Admin-Token"],
         expose_headers=[REQUEST_ID_HEADER],
     )
 

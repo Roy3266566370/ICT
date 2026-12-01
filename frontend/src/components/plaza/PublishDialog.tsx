@@ -18,17 +18,18 @@ export function PublishDialog({ onClose, onPublish, children, listingOnly = fals
   const [subject, setSubject] = useState<ListingOptions['subject'] | ''>('');
   const [summary, setSummary] = useState('');
   const [allowFork, setAllowFork] = useState(true);
+  const [copyrightConfirmed, setCopyrightConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { ref.current?.showModal(); }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || (listed && (!subject || !user))) return;
+    if (busy || (listed && (!subject || !user || !copyrightConfirmed))) return;
     setError('');
     setBusy(true);
     try {
-      await onPublish(listed && subject ? { subject, summary, allow_fork: allowFork } : undefined);
+      await onPublish(listed && subject ? { subject, summary, allow_fork: allowFork, copyright_confirmed: true } : undefined);
       onClose();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -62,12 +63,17 @@ export function PublishDialog({ onClose, onPublish, children, listingOnly = fals
           <label className={styles.check}>
             <input type="checkbox" checked={allowFork} onChange={event => setAllowFork(event.target.checked)} /> 允许他人复刻
           </label>
+          <label className={styles.check}>
+            <input type="checkbox" checked={copyrightConfirmed} onChange={event => setCopyrightConfirmed(event.target.checked)} />
+            我确认本作品为原创或已获合法授权，不含侵权、涉政/违禁内容，并同意公开后接受平台安全扫描与社区举报机制约束
+          </label>
+          <p className={styles.complianceHint}>公开前系统将自动执行敏感词与脚本安全扫描</p>
         </>}
       </fieldset>
       {error && <p role="alert">{error}</p>}
       <div className={styles.actions}>
         <button type="button" onClick={onClose} disabled={busy}>取消</button>
-        <button type="submit" className={styles.primary} disabled={busy || (listed && !user)}>
+        <button type="submit" className={styles.primary} disabled={busy || (listed && (!user || !copyrightConfirmed))}>
           {busy ? '发布中…' : listed ? '发布到广场' : '生成分享链接'}
         </button>
       </div>

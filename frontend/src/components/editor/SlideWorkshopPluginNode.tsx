@@ -10,8 +10,13 @@ import { buildTemplateDoc } from '@/canvas/templateCatalog';
 import type { CanvasDoc } from '@/canvas/types';
 import type { WorkshopPluginConfig, WorkshopPluginPreset } from '@/document/types';
 import {
-  applyPresetToDoc, defaultPresetsForTemplate, WORKSHOP_PRESET_PREVIEW_EVENT, WORKSHOP_PRESET_SNAPSHOT_EVENT,
+  applyPresetToDoc, defaultPresetsForTemplate, workshopParamRefs, WORKSHOP_PRESET_PREVIEW_EVENT, WORKSHOP_PRESET_SNAPSHOT_EVENT,
 } from '@/canvas/pluginPresets';
+import {
+  registerPageExperiment,
+  type AppliedExperimentAction,
+  type PageExperimentAction,
+} from '@/components/ppt-ai/learning/pageExperimentBridge';
 import { richNodeStyle, type SlideRichNodeProps } from './SlideDiagramNode';
 import { PresentationSyncContext } from '@/components/presentation/usePresentationSync';
 import { useWorkshopPluginPreview } from './useWorkshopPluginPreview';
@@ -93,6 +98,93 @@ function PluginLiveRunner({
       window.removeEventListener(WORKSHOP_PRESET_SNAPSHOT_EVENT, snapshot);
     };
   }, [authoring, nodeId, readOnly]);
+
+  const handleSetDocRef = useRef<(next: CanvasDoc) => void>(() => {});
+  handleSetDocRef.current = (next: CanvasDoc) => {
+    if (readOnly) return;
+    replace(next);
+    onDocPersist?.(next);
+    if (presentationKey) sync?.send({ kind: 'workshop', node: presentationKey, doc: next });
+  };
+
+  useEffect(() => {
+    if (readOnly) return;
+    const presetList = plugin.presets ?? defaults;
+    const allowedKeys = plugin.visible_params && plugin.visible_params.length > 0 ? plugin.visible_params : undefined;
+    return registerPageExperiment({
+      nodeId,
+      getState: () => {
+        const current = latest.current;
+        if (!current) return null;
+        const refs = workshopParamRefs(current).filter((ref) => !allowedKeys || allowedKeys.includes(ref.key));
+        return {
+          node_id: nodeId,
+          kind: 'workshop_plugin',
+          title: plugin.title || current.title || '定象坊实验',
+          template_kind: templateKind,
+          params: refs.map((ref) => ({
+            key: ref.key,
+            label: ref.displayLabel,
+            value: ref.value,
+            min: ref.min,
+            max: ref.max,
+            step: ref.step,
+          })),
+          presets: presetList.map((p) => ({ id: p.id, label: p.label })),
+        };
+      },
+      takeSnapshot: () => latest.current ? structuredClone(latest.current) : undefined,
+      restoreSnapshot: (snap) => {
+        const saved = snap as CanvasDoc | undefined;
+        if (!saved) return;
+        setRequestedPreset(undefined);
+        handleSetDocRef.current(saved);
+      },
+      applyAction: (action: PageExperimentAction): AppliedExperimentAction | null => {
+        const current = latest.current;
+        const title = plugin.title || current?.title || '定象坊实验';
+        if (!current) return null;
+        if (action.type === 'reset') {
+          if (!initialDoc) return null;
+          setRequestedPreset(undefined);
+          handleSetDocRef.current(structuredClone(initialDoc));
+          return { node_id: nodeId, title, type: 'reset', description: '已重置为默认参数' };
+        }
+        if (action.type === 'apply_preset' && action.preset_id) {
+          const found = presetList.find((p) => p.id === action.preset_id);
+          if (!found) return null;
+          setRequestedPreset({ ...found });
+          const updated = applyPresetToDoc(current, found, allowedKeys);
+          if (updated !== current) handleSetDocRef.current(updated);
+          return { node_id: nodeId, title, type: 'apply_preset', description: `已切换至预设「${found.label}」` };
+        }
+        if (action.type === 'set_params' && action.params) {
+          const refs = workshopParamRefs(current).filter((ref) => !allowedKeys || allowedKeys.includes(ref.key));
+          const byKey = new Map(refs.map((ref) => [ref.key, ref]));
+          const clampedParams: Record<string, number> = {};
+          const labels: string[] = [];
+          for (const [k, raw] of Object.entries(action.params)) {
+            const ref = byKey.get(k);
+            if (!ref || typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+            let v = raw;
+            if (typeof ref.min === 'number' && Number.isFinite(ref.min)) v = Math.max(ref.min, v);
+            if (typeof ref.max === 'number' && Number.isFinite(ref.max)) v = Math.min(ref.max, v);
+            clampedParams[k] = v;
+            labels.push(`${ref.displayLabel} = ${Number(v.toFixed(4))}`);
+          }
+          if (!labels.length) return null;
+          const updated = applyPresetToDoc(
+            current,
+            { id: 'ai-control', label: 'AI 操控', params: clampedParams },
+            allowedKeys,
+          );
+          if (updated !== current) handleSetDocRef.current(updated);
+          return { node_id: nodeId, title, type: 'set_params', description: labels.join('，') };
+        }
+        return null;
+      },
+    });
+  }, [defaults, initialDoc, nodeId, plugin.presets, plugin.title, plugin.visible_params, readOnly, templateKind]);
 
   useLayoutEffect(() => {
     const parent = fullscreen ? fullscreenHost.current : inlineHost.current;

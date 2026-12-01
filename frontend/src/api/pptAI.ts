@@ -329,9 +329,19 @@ export interface PageQuestionContext {
   pages: Array<{ page_no: number; title: string; has_image: boolean }>;
 }
 
+export interface PageQuestionExperimentAction {
+  node_id: string;
+  type: 'set_params' | 'apply_preset' | 'set_time' | 'reset';
+  params?: Record<string, number>;
+  preset_id?: string;
+  t?: number;
+  summary?: string;
+}
+
 export interface PageQuestionAnswer {
   answer: string;
   pages: number[];
+  actions?: PageQuestionExperimentAction[];
 }
 
 const pageQuestionPath = (id: string, pageNo: number) => `${materialPath(id)}/pages/${pageNo}/learning-qa`;
@@ -341,10 +351,26 @@ export function preparePageQuestion(id: string, pageNo: number, signal: AbortSig
 }
 
 export function askPageQuestion(
-  id: string, pageNo: number, question: string, history: Array<{question: string; answer: string}>, signal: AbortSignal,
+  id: string,
+  pageNo: number,
+  question: string,
+  history: Array<{ question: string; answer: string }>,
+  signal: AbortSignal,
+  experiments?: Array<{
+    node_id: string;
+    kind: 'workshop_plugin' | 'demo';
+    title: string;
+    template_kind?: string;
+    params: Array<{ key: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string }>;
+    presets: Array<{ id: string; label: string }>;
+    has_timeline?: boolean;
+    timeline_t?: number;
+  }>,
 ) {
+  const payload: Record<string, unknown> = { question, history };
+  if (experiments && experiments.length > 0) payload.experiments = experiments;
   return requestJson<PageQuestionAnswer>(pageQuestionPath(id, pageNo), {
-    method: 'POST', signal, body: JSON.stringify({ question, history }),
+    method: 'POST', signal, body: JSON.stringify(payload),
   });
 }
 // ---------------------------------------------------------------------------

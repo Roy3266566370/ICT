@@ -226,6 +226,37 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     };
   }), [pages, sceneDocument]);
   const [learningOpen,setLearningOpen]=useState(false);
+  const [learningWidth, setLearningWidth] = useState<number | null>(null);
+  const [learningResizing, setLearningResizing] = useState(false);
+  const learningExpanded = learningWidth !== null && learningWidth >= 520;
+  const toggleLearningExpand = useCallback(() => {
+    setLearningWidth((prev) => {
+      if (prev !== null && prev >= 520) return null;
+      return Math.min(700, Math.max(540, Math.round(window.innerWidth * 0.54)));
+    });
+  }, []);
+  const startLearningResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const aside = event.currentTarget.parentElement;
+    const startWidth = aside ? aside.getBoundingClientRect().width : 380;
+    setLearningResizing(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = startX - moveEvent.clientX;
+      const maxWidth = Math.min(820, Math.round(window.innerWidth * 0.78));
+      const next = Math.max(320, Math.min(maxWidth, Math.round(startWidth + delta)));
+      setLearningWidth(next);
+    };
+    const onUp = () => {
+      setLearningResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, []);
   const learningEntryRef=useRef<HTMLButtonElement>(null);
   const closeLearning=useCallback(()=>{
     setLearningOpen(false);
@@ -779,9 +810,31 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
       </main>
       {presenter && <PresenterDock notes={documentPage?.notes} next={pages[index + 1]}
         preview={railPages[index + 1]}/>}
-      {learningOpen && onlineLearning && materialId && <aside className={styles.learningAside} aria-label="本页学习面板">
-        <PageQuestionPanel key={`${materialId}:${page.page_no}`} materialId={materialId} pageNo={page.page_no} onClose={closeLearning}/>
-      </aside>}
+      {learningOpen && onlineLearning && materialId && (
+        <aside
+          className={styles.learningAside}
+          data-resizing={learningResizing || undefined}
+          style={learningWidth ? { width: `${learningWidth}px` } : undefined}
+          aria-label="本页学习面板"
+        >
+          <div
+            className={styles.learningResizeHandle}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整本页学习宽度"
+            title="拖动调整宽度"
+            onPointerDown={startLearningResize}
+          />
+          <PageQuestionPanel
+            key={`${materialId}:${page.page_no}`}
+            materialId={materialId}
+            pageNo={page.page_no}
+            expanded={learningExpanded}
+            onToggleExpand={toggleLearningExpand}
+            onClose={closeLearning}
+          />
+        </aside>
+      )}
       {learningOpen && !onlineLearning && frozenLearningPage && <aside className={styles.learningAside} aria-label="本页学习面板">
         <LearningPanel materialId={null} page={frozenLearningPage}
           bundle={aiSnapshot?.bundle??null}

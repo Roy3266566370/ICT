@@ -30,6 +30,7 @@ export interface ListingOptions {
   subject: keyof typeof SUBJECTS;
   summary: string;
   allow_fork: boolean;
+  copyright_confirmed?: boolean;
 }
 
 export interface PlazaItem extends ListingOptions {
@@ -44,6 +45,8 @@ export interface PlazaItem extends ListingOptions {
   likes: number;
   liked_by_me: boolean;
   bookmarked_by_me: boolean;
+  source_badge: 'official' | 'community';
+  compliance_checked: boolean;
   cover: {
     node_count?: number; wire_count?: number; page_count?: number; theme_id?: string; page_no?: number;
     preview_template?: string; topology?: CoverTopology;

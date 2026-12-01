@@ -1053,6 +1053,7 @@ export function CatalogCard({ item, disabled, creating, actionLabel, onCreate }:
   return <button type="button" className={styles.tplCard} data-subject={tone} disabled={disabled} onClick={onCreate}>
     <span className={styles.tplPreview}><span className={styles.tplArt} aria-hidden="true">{item.preview}</span>
       <span className={styles.tplMeta}>{item.panorama ? `${subject} · 全景沙盘` : subject}</span>
+      <span className={styles.officialSeal}>官方核验 · 确定性内核</span>
     </span>
     <span className={styles.tplBody}>
       <span className={styles.tplName}>{item.name}</span>

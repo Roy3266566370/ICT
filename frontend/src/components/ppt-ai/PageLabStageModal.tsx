@@ -19,8 +19,19 @@ function VerificationReportCard({lab}: {lab: PageLab}) {
   const report = lab.verification;
   if (!report) return <p className={styles.legacy} role="status">这份历史实验没有独立验证报告。重新生成即可查看本次验证结果。</p>;
   const proposal = report.ai_proposal;
+  const recheck = report.deterministic_recheck;
+  const trace = report.source_trace;
+  const percent = (value: number | undefined) => `${((value || 0) * 100).toFixed(value && value < 0.995 ? 1 : 0)}%`;
+  const recheckBadge = recheck?.mode === 'metric_pointwise_recheck'
+    ? `SymPy 重算一致 ${percent(recheck.consistency)} (${recheck.matched_points || 0}/${recheck.total_points || 0})`
+    : recheck?.mode === 'source_expression_check'
+      ? '原页公式已核对'
+      : recheck?.mode === 'contract_only'
+        ? '概念图示 · 契约与动态已验'
+        : null;
   return <details id="page-lab-verification" className={styles.report}>
     <summary>独立验证报告 <span className={styles.badge}>安全与契约已验</span>
+      {recheckBadge && <span className={styles.badge}>{recheckBadge}</span>}
       {report.cache_hit && <span className={styles.badge}>华为云 DCS Redis 缓存命中 · 生成与验证 {report.duration_ms} ms</span>}
     </summary>
     <div className={styles.reportGrid}>
@@ -35,6 +46,32 @@ function VerificationReportCard({lab}: {lab: PageLab}) {
         <p>隔离试跑 {report.tested_samples} 组输入 · {report.node_count} 个初始图元 · {report.drag_handle_count} 个初始拖拽手柄</p>
         <p>动态响应{report.dynamic_response_verified ? '已验' : '未验'} · {report.timeline_stops} 个时间轴检查点</p>
       </section>
+      {trace && <section><h3>原文溯源</h3>
+        <p>《{trace.material_title || '未命名材料'}》第 {trace.page_no} 页{trace.page_title && ` · ${trace.page_title}`}</p>
+        {trace.source_text_excerpt && <blockquote>{trace.source_text_excerpt}</blockquote>}
+        {trace.extracted_formulas.length > 0 && <ul className={styles.formulaList}>{trace.extracted_formulas.map(item => <li key={item}><code>{item}</code></li>)}</ul>}
+      </section>}
+      {recheck && <section><h3>确定性重算</h3>
+        {recheck.mode === 'metric_pointwise_recheck' ? <>
+          <p>后端 SymPy 独立重算 · {recheck.samples_tested || 0} 个代表样本 / {recheck.total_points || 0} 个采样点</p>
+          <p><strong>一致性 {percent(recheck.consistency)}</strong> · 命中 {recheck.matched_points || 0}/{recheck.total_points || 0}</p>
+          {(recheck.checks || []).map(check => <div key={check.key} className={styles.recheckCheck}>
+            <p><code>{check.key} = {check.formula}</code> · 容差 {check.tolerance}</p>
+            {check.source && <p>原文依据：{check.source}</p>}
+            <table className={styles.recheckTable}><thead><tr><th>输入</th><th>期望</th><th>沙箱</th><th>误差</th></tr></thead><tbody>
+              {check.points.map((point, index) => <tr key={index} className={point.matched ? undefined : styles.mismatch}>
+                <td>{Object.entries(point.input_values).map(([key, value]) => `${key}=${Number(value.toFixed(3))}`).join(', ')}</td>
+                <td>{point.expected?.toPrecision(6) ?? '—'}</td><td>{point.actual?.toPrecision(6) ?? '—'}</td><td>{point.abs_error?.toExponential(1) ?? '—'}</td>
+              </tr>)}
+            </tbody></table>
+          </div>)}
+        </> : <>
+          <p><strong>{recheck.status === 'not_applicable' ? '概念图示页 · 仅执行契约与安全核验（无显式数学公式）' : '原文表达式核对'}</strong></p>
+          {recheck.note && <p>{recheck.note}</p>}
+          {recheck.extracted_formulas && recheck.extracted_formulas.length > 0 && <ul className={styles.formulaList}>{recheck.extracted_formulas.map(item => <li key={item}><code>{item}</code></li>)}</ul>}
+          {recheck.param_coverage && <p>参数覆盖率 {percent(recheck.param_coverage.percent)}（{recheck.param_coverage.covered}/{recheck.param_coverage.total}）</p>}
+        </>}
+      </section>}
       <section><h3>校验裁决</h3>
         <p><strong>通过安全与契约校验</strong></p>
         <p>生成与验证耗时 {(report.duration_ms / 1000).toFixed(1)} 秒</p>

@@ -60,9 +60,36 @@ class PageQuestionTurn(StrictBody):
     answer: str = Field(min_length=1, max_length=6000)
 
 
+class PageExperimentParamContext(StrictBody):
+    key: str = Field(min_length=1, max_length=64)
+    label: str = Field(default="", max_length=64)
+    value: float
+    min: float | None = None
+    max: float | None = None
+    step: float | None = None
+    unit: str | None = Field(default=None, max_length=16)
+
+
+class PageExperimentPresetContext(StrictBody):
+    id: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=80)
+
+
+class PageExperimentContext(StrictBody):
+    node_id: str = Field(min_length=1, max_length=120)
+    kind: Literal["workshop_plugin", "demo"]
+    title: str = Field(default="", max_length=120)
+    template_kind: str | None = Field(default=None, max_length=80)
+    params: list[PageExperimentParamContext] = Field(default_factory=list, max_length=24)
+    presets: list[PageExperimentPresetContext] = Field(default_factory=list, max_length=12)
+    has_timeline: bool | None = None
+    timeline_t: float | None = None
+
+
 class PageQuestionBody(StrictBody):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     history: list[PageQuestionTurn] = Field(default_factory=list, max_length=4)
+    experiments: list[PageExperimentContext] = Field(default_factory=list, max_length=8)
 
 
 PAGE_QA_PATH = f"{API_PREFIX}/materials/{{material_id}}/pages/{{page_no}}/learning-qa"
@@ -93,7 +120,13 @@ def ask_page_question(material_id: str, page_no: int, body: PageQuestionBody, re
     db.rollback()  # Release the database connection before the model request.
     enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="learning_qa")
     try:
-        answer = answer_question(page_no, pages, body.question, [turn.model_dump() for turn in body.history])
+        answer = answer_question(
+            page_no,
+            pages,
+            body.question,
+            [turn.model_dump() for turn in body.history],
+            experiments=[exp.model_dump() for exp in body.experiments] if body.experiments else None,
+        )
     except PPTAIError as error:
         raise model_unavailable(str(error)) from error
     return ok(request, answer.model_dump())

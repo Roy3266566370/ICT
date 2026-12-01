@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
@@ -77,6 +77,72 @@ export function usePlazaReaction(item: PlazaItem) {
   return { react, busy, error, signedIn: Boolean(user) };
 }
 
+
+const REPORT_REASONS = [
+  ['copyright', '版权 / 侵权'],
+  ['inappropriate', '违规或不当内容'],
+  ['malicious_script', '异常或恶意脚本'],
+  ['misleading', '内容误导'],
+  ['other', '其他'],
+] as const;
+
+function ReportDialog({ item, onClose }: { item: PlazaItem; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState<(typeof REPORT_REASONS)[number][0]>('copyright');
+  const [detail, setDetail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { ref.current?.showModal(); }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || done) return;
+    setBusy(true);
+    setError('');
+    try {
+      await plazaApi.report(item.id, { reason, detail });
+      setDone(true);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+
+  return <dialog ref={ref} className={styles.dialog} aria-label="举报作品"
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <form onSubmit={submit}>
+      <h2>{item.is_featured ? '问题反馈' : '举报作品'}</h2>
+      {done ? <>
+        <p role="status">已收到举报，系统已记录并进入核查队列。</p>
+        <div className={styles.actions}><button type="button" className={styles.primary} onClick={onClose}>完成</button></div>
+      </> : <>
+        <fieldset disabled={busy}>
+          {REPORT_REASONS.map(([value, label]) => <label className={styles.check} key={value}>
+            <input type="radio" name="report-reason" checked={reason === value} onChange={() => setReason(value)} /> {label}
+          </label>)}
+          <label>补充说明（选填，最多 300 字）
+            <textarea rows={3} maxLength={300} value={detail} onChange={event => setDetail(event.target.value)} />
+          </label>
+        </fieldset>
+        {error && <p role="alert">{error}</p>}
+        <div className={styles.actions}>
+          <button type="button" onClick={onClose} disabled={busy}>取消</button>
+          <button type="submit" className={styles.primary} disabled={busy}>{busy ? '提交中…' : '提交举报'}</button>
+        </div>
+      </>}
+    </form>
+  </dialog>;
+}
+
+function ReportButton({ item }: { item: PlazaItem }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className={styles.reactButton} onClick={() => setOpen(true)}>
+      {item.is_featured ? '⚑ 问题反馈' : '⚑ 举报'}
+    </button>
+    {open && <ReportDialog item={item} onClose={() => setOpen(false)} />}
+  </>;
+}
+
 /**
  * 可嵌入单行顶栏的紧凑操作组：`♥ 点赞 (N)` `★ 收藏` `⚡ 复刻到定象坊`。
  * 未登录时点赞/收藏点击跳转登录；复刻按钮始终可用。
@@ -101,6 +167,7 @@ export function PlazaCompactActions({ item }: { item: PlazaItem }) {
       title={signedIn ? undefined : '登录后收藏'} onClick={() => guard('bookmark')}>
       ★ {item.bookmarked_by_me ? '已收藏' : '收藏'}
     </button>
+    <ReportButton item={item} />
     {item.allow_fork
       ? <ForkButton
           key={item.share_id}
@@ -132,6 +199,7 @@ export function SharePlazaBar({ item }: { item: PlazaItem }) {
           ★ {item.bookmarked_by_me ? '已收藏' : '收藏'}
         </button>
       </> : <Link to={'/login?returnTo=' + encodeURIComponent(location.pathname + location.search)}>登录后点赞或收藏</Link>}
+      <ReportButton item={item} />
       <ForkButton key={item.share_id} item={item} />
       {error && <span role="alert">{error}</span>}
     </div>

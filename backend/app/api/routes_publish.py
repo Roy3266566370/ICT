@@ -934,7 +934,7 @@ def publish_material(
                         created_at=to_iso(utc_now()), revoked_at=None, snapshot_json=snapshot)
     db.add(share)
     entry = list_share(db, "deck", share, auth.user_id, plaza, title=material.title,
-                       cover=deck_listing_cover(snapshot)) if auth else None
+                       cover=deck_listing_cover(snapshot), snapshot=snapshot) if auth else None
     frozen = render_dir(material.id) / "shares" / share_id
     try:
         for page in snapshot["pages"]:

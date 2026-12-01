@@ -1,6 +1,7 @@
 """Public catalog, account-owned listings, and lightweight reactions."""
 
 from collections import defaultdict
+import secrets
 from threading import Lock
 from time import monotonic
 from typing import Literal
@@ -12,12 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from ..accounts import verify_csrf
 from ..accounts.avatars import avatar_path
 from ..db.account_models import UserProfileRecord, UserRecord
-from ..db.models import MaterialRecord, PlazaItemRecord as Item, PlazaReactionRecord as Reaction, ShareRecord, WorkshopShareRecord
+from ..db.models import MaterialRecord, PlazaItemRecord as Item, PlazaReactionRecord as Reaction, PlazaReportRecord as Report, ShareRecord, WorkshopShareRecord
+from ..plaza_moderation import validate_plaza_submission
 from ..schemas.common import to_iso, utc_now
-from ..schemas.errors import ApiError, auth_required, missing_field, rate_limited, resource_unavailable
-from . import API_PREFIX, DBDep, empty, ok, require_session
+from ..schemas.errors import ApiError, ErrorCode, auth_required, forbidden, missing_field, rate_limited, resource_unavailable
+from ..settings import get_settings
+from . import API_PREFIX, CSRF_HEADER, DBDep, WriteDep, check_origin, empty, ok, require_session
 from .routes_auth import AuthSessionDep, AuthWriteDep, interests_of, require_auth_session
 
 router = APIRouter(prefix=API_PREFIX, tags=["plaza"])
@@ -57,6 +61,7 @@ class ListingOptions(BaseModel):
     summary: str = Field(default="", max_length=120)
     allow_fork: bool = True
     tags: list[str] = Field(default_factory=list, max_length=4)
+    copyright_confirmed: bool = True
 
 
 class ListingCreate(ListingOptions):
@@ -75,6 +80,18 @@ class ListingPatch(BaseModel):
 
 class ReactRequest(BaseModel):
     kind: Literal["like", "bookmark"]
+
+
+class ReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: Literal["copyright", "inappropriate", "malicious_script", "misleading", "other"]
+    detail: str = Field(default="", max_length=300)
+
+
+class AdminTakedownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    action: Literal["remove", "restore"]
+    note: str = Field(default="", max_length=240)
 
 
 def item_for_share(db, share_id):
@@ -97,9 +114,14 @@ def lock_fork(db, share_id):
         item.forks += 1
 
 
-def list_share(db, kind, share, user_id, options, *, title, cover, forks=0):
+def list_share(db, kind, share, user_id, options, *, title, cover, forks=0, snapshot=None):
     active_account(db, user_id)
     limit_account(user_id, "publish", 12)
+    if options.copyright_confirmed is False:
+        raise ApiError(ErrorCode.MISSING_FIELD, "发布到广场前必须确认原创或合法授权声明", status_code=400)
+    tags = [tag.strip()[:32] for tag in options.tags if tag.strip()]
+    compliance = validate_plaza_submission(title=title, summary=options.summary, tags=tags, snapshot=snapshot)
+    cover = {**cover, "compliance": compliance}
     item = item_for_share(db, share.share_id)
     if item and item.author_user_id != user_id:
         raise resource_unavailable()
@@ -109,9 +131,12 @@ def list_share(db, kind, share, user_id, options, *, title, cover, forks=0):
                     author_user_id=user_id, author_session_id=share.session_id,
                     title=title[:120], cover_meta_json=cover, created_at=now, updated_at=now, forks=forks)
         db.add(item)
+    else:
+        pinned = bool((item.cover_meta_json or {}).get("pinned"))
+        item.cover_meta_json = {**cover, **({"pinned": True} if pinned else {})}
     item.summary = options.summary
     item.subject = options.subject
-    item.tags_json = [tag.strip()[:32] for tag in options.tags if tag.strip()]
+    item.tags_json = tags
     item.allow_fork = options.allow_fork
     item.status = "published"
     item.updated_at = now
@@ -158,6 +183,8 @@ def dto(db, items, user_id):
             "views": item.views, "likes": item.likes, "bookmarks": item.bookmarks, "forks": item.forks,
             "liked_by_me": "like" in reactions[item.id], "bookmarked_by_me": "bookmark" in reactions[item.id],
             "can_manage": user_id is not None and user_id == item.author_user_id,
+            "source_badge": "official" if item.is_featured else "community",
+            "compliance_checked": bool(cover.get("compliance")),
             "created_at": item.created_at, "updated_at": item.updated_at,
             "cover": {key: cover[key] for key in ("node_count", "wire_count", "page_count", "theme_id", "preview_template", "page_no", "topology") if key in cover},
             "author": {"id": author.id if author else None, "display_name": author.display_name if author else "万象官方教研组",
@@ -247,7 +274,8 @@ def add_listing(body: ListingCreate, request: Request, auth: AuthWriteDep, db: D
         forks = share.forks
     if share.session_id != ctx.session_id:
         raise resource_unavailable()
-    item = list_share(db, body.kind, share, auth.user_id, body, title=title, cover=cover, forks=forks)
+    item = list_share(db, body.kind, share, auth.user_id, body, title=title, cover=cover, forks=forks,
+                      snapshot=share.snapshot_json)
     try:
         db.commit()
     except IntegrityError as error:
@@ -268,6 +296,16 @@ def owned_listing(db, item_id, auth):
 def change_listing(item_id: str, body: ListingPatch, request: Request, auth: AuthWriteDep, db: DBDep):
     item = owned_listing(db, item_id, auth)
     changes = body.model_dump(exclude_unset=True)
+    if "title" in changes or "summary" in changes:
+        next_title = str(changes.get("title", item.title))
+        next_summary = str(changes.get("summary", item.summary))
+        compliance = validate_plaza_submission(
+            title=next_title,
+            summary=next_summary,
+            tags=list(item.tags_json or []),
+            snapshot=None,
+        )
+        item.cover_meta_json = {**(item.cover_meta_json or {}), "compliance": compliance}
     pinned = changes.pop("pinned", None)
     if pinned is not None:
         # Serialize pin changes for the same creator, including concurrent requests.
@@ -310,6 +348,127 @@ def revoke_listing_share(item_id: str, request: Request, auth: AuthWriteDep, db:
             deck_share.revoked_at = now
     db.commit()
     return empty(request)
+
+
+def _admin_user_ids() -> set[str]:
+    return {part.strip() for part in get_settings().plaza_admin_user_ids.split(",") if part.strip()}
+
+
+def require_plaza_admin(request: Request, db, *, write: bool = False) -> str:
+    """支持账号管理员或运维 X-Admin-Token；不暴露 token 或管理员名单。"""
+
+    settings = get_settings()
+    provided_token = request.headers.get("X-Admin-Token") or ""
+    if settings.plaza_admin_token and provided_token and secrets.compare_digest(provided_token, settings.plaza_admin_token):
+        return "admin_token"
+    try:
+        auth = require_auth_session(request, db)
+    except ApiError as exc:
+        raise forbidden("仅管理员可执行该操作") from exc
+    if auth.user_id not in _admin_user_ids():
+        raise forbidden("仅管理员可执行该操作")
+    if write:
+        check_origin(request)
+        provided = request.headers.get(CSRF_HEADER) or ""
+        if not verify_csrf(auth, provided):
+            raise missing_field("CSRF 令牌无效，请重新载入页面", header=CSRF_HEADER)
+    return auth.user_id
+
+
+def _report_dto(report: Report, item: Item) -> dict:
+    return {
+        "id": report.id,
+        "reason": report.reason,
+        "detail": report.detail,
+        "status": report.status,
+        "created_at": report.created_at,
+        "handled_at": report.handled_at,
+        "handled_note": report.handled_note,
+        "reporter_user_id": report.reporter_user_id,
+        "item": {
+            "id": item.id,
+            "kind": item.kind,
+            "share_id": item.share_id,
+            "title": item.title,
+            "status": item.status,
+            "is_featured": item.is_featured,
+        },
+    }
+
+
+@router.post("/plaza/items/{item_id}/report", status_code=201)
+def report_listing(item_id: str, body: ReportRequest, request: Request, ctx: WriteDep, db: DBDep):
+    item = db.scalar(select(Item).where(Item.id == item_id, visible()))
+    if item is None:
+        raise resource_unavailable()
+    reporter_user_id = optional_user(request, db)
+    reporter_key = reporter_user_id or f"session:{ctx.session_id}"
+    limit_account(reporter_key, "report", 5)
+    duplicate_filters = [Report.plaza_item_id == item.id, Report.status == "open"]
+    if reporter_user_id:
+        duplicate_filters.append(Report.reporter_user_id == reporter_user_id)
+    else:
+        duplicate_filters.extend([Report.reporter_user_id.is_(None), Report.reporter_session_id == ctx.session_id])
+    existing = db.scalar(select(Report).where(*duplicate_filters))
+    auto_hidden = item.status == "under_review"
+    if existing is not None:
+        return ok(request, {"report_id": existing.id, "status": "received", "auto_hidden": auto_hidden}, 200)
+
+    report = Report(
+        id=f"rep_{uuid4().hex}", plaza_item_id=item.id, reporter_user_id=reporter_user_id,
+        reporter_session_id=ctx.session_id, reason=body.reason, detail=body.detail[:300],
+        status="open", created_at=to_iso(utc_now()),
+    )
+    db.add(report)
+    db.flush()
+    open_reports = list(db.scalars(select(Report).where(Report.plaza_item_id == item.id, Report.status == "open")))
+    reporter_count = len({row.reporter_user_id or f"session:{row.reporter_session_id}" for row in open_reports})
+    if reporter_count >= get_settings().plaza_auto_hide_report_threshold and item.status == "published":
+        item.status = "under_review"
+        item.updated_at = to_iso(utc_now())
+        auto_hidden = True
+    db.commit()
+    return ok(request, {"report_id": report.id, "status": "received", "auto_hidden": auto_hidden}, 201)
+
+
+@router.get("/plaza/admin/reports")
+def admin_reports(request: Request, db: DBDep, limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
+    require_plaza_admin(request, db)
+    rows = db.execute(
+        select(Report, Item).join(Item, Item.id == Report.plaza_item_id)
+        .where(Report.status == "open")
+        .order_by(Report.created_at.asc(), Report.id).offset(offset).limit(limit)
+    ).all()
+    return private_response(request, {"items": [_report_dto(report, item) for report, item in rows]})
+
+
+@router.post("/plaza/admin/items/{item_id}/takedown")
+def admin_takedown(item_id: str, body: AdminTakedownRequest, request: Request, db: DBDep):
+    handler = require_plaza_admin(request, db, write=True)
+    item = db.get(Item, item_id)
+    if item is None:
+        raise resource_unavailable()
+    now = to_iso(utc_now())
+    if body.action == "remove":
+        item.status = "removed"
+        for report in db.scalars(select(Report).where(Report.plaza_item_id == item.id, Report.status == "open")):
+            report.status = "resolved_removed"
+            report.handled_by = handler
+            report.handled_note = body.note[:240]
+            report.handled_at = now
+    else:
+        item.status = "published"
+        for report in db.scalars(select(Report).where(Report.plaza_item_id == item.id, Report.status == "open")):
+            report.status = "dismissed"
+            report.handled_by = handler
+            report.handled_note = body.note[:240]
+            report.handled_at = now
+    item.updated_at = now
+    db.commit()
+    result = dto(db, [item], optional_user(request, db))[0]
+    result["status"] = item.status
+    result["action"] = body.action
+    return private_response(request, result)
 
 
 @router.post("/plaza/items/{item_id}/react")

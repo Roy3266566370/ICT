@@ -1,12 +1,8 @@
 /**
  * HomePage.tsx —— 万象首页（围绕定象坊 × 通文册生态闭环构建）
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { errorMessage } from '@/api/client';
-import { uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
-import matrixSample from '@/assets/samples/matrix.pptx?url';
-import roiSample from '@/assets/samples/roi.pptx?url';
+import { useEffect, useLayoutEffect } from 'react';
+import { Link, useLocation, useNavigationType } from 'react-router-dom';
 
 import markUrl from '@/assets/brand/wanxiang-mark.png';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
@@ -17,66 +13,21 @@ import { WorkshopLabsSection } from '@/components/home/ecosystem/WorkshopLabsSec
 import { prefetchCommonRoutes } from '@/components/navigation/routePrefetch';
 import './HomeRedesign.css';
 
-const WORKSHOP_TEMPLATES = [
-  { label: '斜率场与 RK4', to: '/canvas?template=ch07-ode-dynamics' },
-  { label: '矩阵空间变换', to: '/canvas?template=la01-matrix-det-basis' },
-  { label: '梯度下降地形', to: '/canvas?template=dl-mlp-backprop' },
-  { label: '单位经济与敏感性热图', to: '/canvas?template=biz01-unit-economics' },
-] as const;
-
 const HOME_SCROLL_KEY = 'xiangsheng.home.scrollY';
-const SAMPLES = [
-  {url: matrixSample, title: '线性代数 · 矩阵变换'},
-  {url: roiSample, title: '商业预算与 ROI 敏感性推演'},
-];
 
-function HomeUpload() {
-  const navigate = useNavigate();
-  const input = useRef<HTMLInputElement>(null);
-  const pending = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [dragging, setDragging] = useState(false);
-
-  const upload = async (getFiles: () => Promise<File[]>) => {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true); setError('');
-    try { navigate(await uploadTeachingMaterial(await getFiles())); }
-    catch (failure) { setError(errorMessage(failure)); }
-    finally { pending.current = false; setBusy(false); }
-  };
-
-  return <div className="hero-upload">
-    <button className="btn btn--primary hero-upload__drop" type="button" disabled={busy}
-      data-dragging={dragging || undefined}
-      onClick={() => input.current?.click()}
-      onDragOver={event => { event.preventDefault(); setDragging(true); }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={event => {
-        event.preventDefault(); setDragging(false);
-        const files = Array.from(event.dataTransfer.files);
-        if (files.length) void upload(async () => files);
-      }}>{busy ? '正在导入课件…' : '点击或拖入 PPTX / PDF / 图片'}</button>
-    <input ref={input} type="file" accept={WORKBENCH_UPLOAD_ACCEPT} hidden
-      onChange={event => {
-        const files = Array.from(event.target.files ?? []);
-        event.target.value = '';
-        if (files.length) void upload(async () => files);
-      }}/>
-    <p>上传原稿，生成可调参、可核查的 AI 实验。</p>
-    <div className="hero-upload__samples" role="group" aria-label="一键盲测样本">
-      <span>盲测样本</span>
-      {SAMPLES.map(sample => <button type="button" key={sample.url} disabled={busy} onClick={() => void upload(async () => {
-        const response = await fetch(sample.url);
-        if (!response.ok) throw new Error('样本载入失败，请重试。');
-        return [new File([await response.blob()], `${sample.title}.pptx`, {
-          type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-        })];
-      })}>{sample.title}</button>)}
+function HomeQuickActions() {
+  return (
+    <div className="hero-quick-actions" role="group" aria-label="快捷入口">
+      <Link className="btn btn--primary hero-quick-btn" to="/workshop">
+        <span>去搭建积木</span>
+        <span className="hero-quick-btn__arrow" aria-hidden="true">↗</span>
+      </Link>
+      <Link className="btn hero-quick-btn hero-quick-btn--secondary" to="/living">
+        <span>去测试课件</span>
+        <span className="hero-quick-btn__arrow" aria-hidden="true">↗</span>
+      </Link>
     </div>
-    {error && <p role="alert">{error}</p>}
-  </div>;
+  );
 }
 
 export function HomePage(): JSX.Element {
@@ -113,11 +64,11 @@ export function HomePage(): JSX.Element {
   }, [location.state, navigationType]);
 
   return (
-    <MainSiteNav current="home">{openUpload => (
+    <MainSiteNav current="home">{() => (
       <div className="wx-home">
         <main id="top">
           {/* 1. HERO：「一式定象，万象皆通」建筑高对比 Slogan + 波动场×相轨演化自动舞台 */}
-          <HeroDynamicalStage actions={<HomeUpload />}/>
+          <HeroDynamicalStage actions={<HomeQuickActions />}/>
 
           {/* 2. §01 新人引导式动态剧场 */}
           <GuidedWalkthrough />
@@ -147,57 +98,6 @@ export function HomePage(): JSX.Element {
                   <h3>属于你的活课件资产</h3>
                   <p>支持工程包与单文件离线导出，分享链接随时可撤，隐私信息与本地路径绝不随快照带出。</p>
                 </article>
-              </div>
-
-              <div className="dual-cta">
-                <div className="cta-card cta-card--workshop">
-                  <div>
-                    <p className="eyebrow cta-eyebrow--dark">
-                      <span className="sec-no cta-secno--teal">TRACK A</span> 从定象坊出发
-                    </p>
-                    <h3>搭一个可交互的实验</h3>
-                    <p>从模板或空白画布开始，连线、调参，把实验封装成可复用的积木。</p>
-                  </div>
-                  <div className="cta-chips">
-                    {WORKSHOP_TEMPLATES.map((tpl) => (
-                      <Link
-                        key={tpl.label}
-                        to={tpl.to}
-                        state={{ from: '/', fromLabel: '← 返回主页', restoreScroll: true }}
-                      >
-                        {tpl.label}
-                      </Link>
-                    ))}
-                  </div>
-                  <div>
-                    <Link className="btn btn--light" to="/workshop">
-                      进入定象坊 <span aria-hidden="true">↗</span>
-                    </Link>
-                  </div>
-                </div>
-
-                <div className="cta-card cta-card--living">
-                  <div>
-                    <p className="eyebrow">
-                      <span className="sec-no">TRACK B</span> 从通文册出发
-                    </p>
-                    <h3>让现有课件可以交互</h3>
-                    <p>拖入你已有的 PPTX、PDF 或讲义图片，保留原有版式，几分钟内挂载<span className="keep-together">定象坊插件</span>。</p>
-                  </div>
-                  <button type="button" className="drop-zone" onClick={openUpload}>
-                    <span className="file-badges">
-                      <span>PPTX</span>
-                      <span>PDF</span>
-                      <span>PNG / JPG</span>
-                    </span>
-                    <span className="drop-zone__hint">点击这里上传教学材料，直接进入通文册工作台</span>
-                  </button>
-                  <div>
-                    <Link className="btn btn--primary" to="/living">
-                      进入通文册工作台 <span aria-hidden="true">↗</span>
-                    </Link>
-                  </div>
-                </div>
               </div>
             </div>
           </section>

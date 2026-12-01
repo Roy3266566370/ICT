@@ -6,10 +6,37 @@ import styles from './PageLabStageModal.module.css';
 
 type Values = Record<string,number>;
 export {labDefaults};
-export function PageLabPlayer({lab,identity,values,onValues,editable=true,standalone=false}:{lab:PageLab;identity:string;values:Values;onValues:(values:Values)=>void;editable?:boolean;standalone?:boolean}) {
-  const [playback,setPlayback] = useState({t:0,playing:false});
-  const seek = (t:number) => setPlayback({t,playing:false});
+export function PageLabPlayer({
+  lab,
+  identity,
+  values,
+  onValues,
+  editable = true,
+  standalone = false,
+  externalTime,
+  onTimeChange,
+}: {
+  lab: PageLab;
+  identity: string;
+  values: Values;
+  onValues: (values: Values) => void;
+  editable?: boolean;
+  standalone?: boolean;
+  externalTime?: { t: number; nonce: number };
+  onTimeChange?: (t: number) => void;
+}) {
+  const [playback, setPlayback] = useState({ t: externalTime?.t ?? 0, playing: false });
+  const seek = (t: number) => {
+    const clamped = Math.max(0, Math.min(1, t));
+    setPlayback({ t: clamped, playing: false });
+    onTimeChange?.(clamped);
+  };
   const timeline = lab.timeline;
+  useEffect(() => {
+    if (!externalTime) return;
+    const clamped = Math.max(0, Math.min(1, externalTime.t));
+    setPlayback({ t: clamped, playing: false });
+  }, [externalTime?.nonce, externalTime?.t]);
   useEffect(() => {
     if (!playback.playing || !timeline) return;
     let previous = performance.now();
@@ -17,10 +44,14 @@ export function PageLabPlayer({lab,identity,values,onValues,editable=true,standa
       const now = performance.now();
       const elapsed = now - previous;
       previous = now;
-      setPlayback(current => advancePlayback(timeline,current.t,elapsed));
-    },60);
+      setPlayback(current => {
+        const next = advancePlayback(timeline, current.t, elapsed);
+        onTimeChange?.(next.t);
+        return next;
+      });
+    }, 60);
     return () => window.clearInterval(timer);
-  },[playback.playing,timeline]);
+  }, [playback.playing, timeline, onTimeChange]);
   const input = useMemo(() => playbackInput(values,timeline,playback.t),[values,timeline,playback.t]);
   const toggle = () => setPlayback(current => ({t:current.t >= 1 ? 0 : current.t,playing:!current.playing}));
   return <div className={styles.player} data-standalone={standalone||undefined} tabIndex={0} aria-label="交互演示播放器"

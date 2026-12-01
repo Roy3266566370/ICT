@@ -469,6 +469,17 @@
   font-weight: 600;
 }
 .reactions { font-family: var(--font-mono); font-size: .72rem; white-space: nowrap; }
+.officialBadge, .communityBadge {
+  position: absolute; top: 9px; left: 9px; z-index: 2; padding: 4px 9px; border-radius: 999px;
+  font-size: .66rem; font-weight: 700; box-shadow: 0 2px 8px rgba(28, 22, 10, .16);
+}
+.officialBadge { color: #073d4b; background: rgba(204, 244, 250, .94); border: 1px solid rgba(14, 116, 144, .24); }
+.communityBadge { color: #6b4a17; background: rgba(250, 235, 196, .94); border: 1px solid rgba(180, 132, 38, .24); }
+.communityNotice {
+  margin: 0 0 12px; padding: 8px 12px; border: 1px solid rgba(180, 132, 38, .24); border-radius: 10px;
+  background: rgba(250, 241, 218, .72); color: #6b4a17; font-size: .8rem; line-height: 1.5;
+}
+.complianceHint { margin: 0; color: var(--ink-400, #656a5e); font-size: .76rem; line-height: 1.45; }
 
 /* ---------- 通用小组件 ---------- */
 
