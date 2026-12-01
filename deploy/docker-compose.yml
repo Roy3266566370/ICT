@@ -17,7 +17,7 @@ services:
   backend:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile.backend
+      dockerfile: "${BACKEND_DOCKERFILE:-deploy/Dockerfile.backend}"
     image: xiangsheng-backend:0.2.0
     restart: unless-stopped
     environment:
@@ -43,6 +43,11 @@ services:
       PPT_AI_LEARNING_ENABLED: "${PPT_AI_LEARNING_ENABLED:-false}"
       PPT_AI_TASK_MAX_CALLS: "${PPT_AI_TASK_MAX_CALLS:-3}"
       PPT_AI_TASK_TIMEOUT_S: "${PPT_AI_TASK_TIMEOUT_S:-300}"
+      PPT_AI_MAX_LLM_TOKENS: "${PPT_AI_MAX_LLM_TOKENS:-4096}"
+      PPT_AI_MAX_ARTIFACT_BYTES: "${PPT_AI_MAX_ARTIFACT_BYTES:-8388608}"
+      PPT_AI_LEARNING_BROWSER_TIMEOUT_S: "${PPT_AI_LEARNING_BROWSER_TIMEOUT_S:-60.0}"
+      PPT_AI_VIEW_TIMEOUT_MS: "${PPT_AI_VIEW_TIMEOUT_MS:-200}"
+      PPT_AI_INLINE_DISPATCH: "${PPT_AI_INLINE_DISPATCH:-true}"
       # 主力文本/结构化生成模型（密钥仅运行时注入，留空自动降级）
       LLM_PROVIDER: "${LLM_PROVIDER:-maas}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://api.modelarts-maas.com/v2}"
@@ -59,7 +64,16 @@ services:
       LIVING_FIGURE_VISION_API_KEY: "${LIVING_FIGURE_VISION_API_KEY:-}"
       LIVING_FIGURE_VISION_TIMEOUT_S: "${LIVING_FIGURE_VISION_TIMEOUT_S:-90}"
       LIVING_FIGURE_MAX_CALLS: "${LIVING_FIGURE_MAX_CALLS:-12}"
-      # 注册邮箱验证码（Brevo 事务邮件）与登录防爆破限流
+      # 注册邮箱验证码（auto 优先走国内 SMTP 授权码通道，未配置回退 Brevo）与登录防爆破限流
+      MAIL_PROVIDER: "${MAIL_PROVIDER:-auto}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-465}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_SENDER_EMAIL: "${SMTP_SENDER_EMAIL:-}"
+      SMTP_SENDER_NAME: "${SMTP_SENDER_NAME:-万象 WANXIANG}"
+      SMTP_USE_SSL: "${SMTP_USE_SSL:-true}"
+      SMTP_TIMEOUT_S: "${SMTP_TIMEOUT_S:-15}"
       BREVO_API_KEY: "${BREVO_API_KEY:-}"
       BREVO_SENDER_EMAIL: "${BREVO_SENDER_EMAIL:-}"
       BREVO_SENDER_NAME: "${BREVO_SENDER_NAME:-万象 WANXIANG}"
@@ -84,6 +98,11 @@ services:
       REDIS_KEY_PREFIX: "${REDIS_KEY_PREFIX:-wanxiang}"
       REDIS_LLM_CACHE_TTL_S: "${REDIS_LLM_CACHE_TTL_S:-86400}"
       REDIS_SHARE_CACHE_TTL_S: "${REDIS_SHARE_CACHE_TTL_S:-600}"
+      AI_RATE_LIMIT_ENABLED: "${AI_RATE_LIMIT_ENABLED:-true}"
+      AI_RATE_LIMIT_WINDOW_S: "${AI_RATE_LIMIT_WINDOW_S:-600}"
+      AI_RATE_LIMIT_SESSION_MAX: "${AI_RATE_LIMIT_SESSION_MAX:-20}"
+      AI_RATE_LIMIT_IP_MAX: "${AI_RATE_LIMIT_IP_MAX:-40}"
+      AI_RATE_LIMIT_DAILY_IP_MAX: "${AI_RATE_LIMIT_DAILY_IP_MAX:-150}"
       # 华为云 OBS 对象存储（可选；默认关闭，密钥仅运行时注入）
       OBS_ENABLED: "${OBS_ENABLED:-false}"
       OBS_ENDPOINT: "${OBS_ENDPOINT:-https://obs.cn-north-4.myhuaweicloud.com}"

@@ -10,7 +10,7 @@ from app.documents import auto_vectors
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / 'frontend/e2e/fixtures'
-PIXEL_FIXTURES = ROOT / 'verify/m3-2026-11-23'
+PIXEL_FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'm3'
 
 
 def row(bounds, text):

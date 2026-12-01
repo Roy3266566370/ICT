@@ -36,6 +36,9 @@ os.environ["AUTH_COOKIE_NAME"] = "xs_auth"
 # 测试不读取真实 Brevo 凭据，也不允许任何用例意外发送真实邮件。
 os.environ["BREVO_API_KEY"] = ""
 os.environ["BREVO_SENDER_EMAIL"] = ""
+os.environ["SMTP_HOST"] = ""
+os.environ["SMTP_USERNAME"] = ""
+os.environ["SMTP_PASSWORD"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 

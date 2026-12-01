@@ -8,7 +8,8 @@
 
 .headerActions { display: flex; align-items: center; }
 .surface { flex: 1; min-height: 0; overflow: hidden; --workbench-surface-height: 100%; }
-.preview { height: 100%; }
+.preview { height: 100%; display: flex; flex-direction: column; }
+.playerSurface { flex: 1; min-height: 0; }
 .preview[hidden] { display: none; }
 
 /* ================= PPTX 转换加载页（A + B 组合） ================= */

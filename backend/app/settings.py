@@ -52,8 +52,16 @@
 ``DB_POOL_SIZE``  ``5``；``DB_MAX_OVERFLOW``  ``5``；``DB_POOL_TIMEOUT_SECONDS``  ``10``；
 ``DB_POOL_RECYCLE_SECONDS``  ``1800``；``MIGRATION_DATABASE_URL``  （空，仅 Alembic 使用）。
 
-注册邮箱验证码（Brevo 事务邮件）：
+注册邮箱验证码（事务邮件，SMTP 与 Brevo 双通道）：
 
+``MAIL_PROVIDER``  ``auto``（``auto`` 时优先走已配置的 SMTP，未配置则回退 Brevo；
+也可强制 ``smtp`` 或 ``brevo``）；``SMTP_HOST``  （空，如 ``smtp.163.com``）；
+``SMTP_PORT``  ``465``；``SMTP_USERNAME``  （空，完整邮箱账号）；
+``SMTP_PASSWORD``  （空，授权码或客户端专用密码，只能由部署环境注入）；
+``SMTP_SENDER_EMAIL``  （空时回退为 ``SMTP_USERNAME``，国内邮箱要求与登录账号一致）；
+``SMTP_SENDER_NAME``  ``万象 WANXIANG``；``SMTP_USE_SSL``  ``true``
+（``true`` 走 465 SSL 直连；``false`` 走明文连接 + STARTTLS，适用于 587/2525）；
+``SMTP_TIMEOUT_S``  ``15``；
 ``BREVO_API_KEY``  （空，只能由部署环境注入）；``BREVO_SENDER_EMAIL``  （空，必须是
 Brevo 已验证的发件人）；``BREVO_SENDER_NAME``  ``万象 WANXIANG``；``BREVO_API_URL``
 ``https://api.brevo.com/v3/smtp/email``；``BREVO_TIMEOUT_S``  ``10``；
@@ -338,7 +346,34 @@ class Settings(BaseSettings):
         description="注册开关；置 False 时注册返回明确错误（不静默降级）",
     )
 
-    # --- 注册邮箱验证码（Brevo 事务邮件；密钥只从环境注入）---
+    # --- 注册邮箱验证码（SMTP / Brevo 双通道；密钥只从环境注入）---
+    mail_provider: str = Field(
+        default="auto",
+        description="验证码邮件通道：auto（优先 SMTP，未配置回退 Brevo）| smtp | brevo",
+    )
+    smtp_host: str = Field(
+        default="",
+        description="SMTP 服务器主机名（如 smtp.163.com）；为空表示未启用 SMTP 通道",
+    )
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    smtp_username: str = Field(
+        default="",
+        description="SMTP 登录账号（完整邮箱地址）；只能由部署环境注入",
+    )
+    smtp_password: str = Field(
+        default="",
+        description="SMTP 授权码/客户端专用密码；只能由部署环境注入，禁止硬编码",
+    )
+    smtp_sender_email: str = Field(
+        default="",
+        description="发件人邮箱；为空时回退为 SMTP_USERNAME（国内邮箱要求与登录账号一致）",
+    )
+    smtp_sender_name: str = Field(default="万象 WANXIANG")
+    smtp_use_ssl: bool = Field(
+        default=True,
+        description="true 使用 SSL 直连（465）；false 使用明文连接 + STARTTLS（587/2525）",
+    )
+    smtp_timeout_s: float = Field(default=15.0, gt=0, le=60)
     brevo_api_key: str = Field(
         default="",
         description="Brevo API Key；只能由部署环境注入，代码与仓库内禁止硬编码",
@@ -431,6 +466,11 @@ class Settings(BaseSettings):
     redis_key_prefix: str = Field(default="wanxiang")
     redis_llm_cache_ttl_s: int = Field(default=86400, ge=0, le=604800)
     redis_share_cache_ttl_s: int = Field(default=600, ge=0, le=86400)
+    ai_rate_limit_enabled: bool = Field(default=True, description="启用 DCS Redis AI 分布式滑动窗口限流")
+    ai_rate_limit_window_s: int = Field(default=600, ge=10, le=86400)
+    ai_rate_limit_session_max: int = Field(default=20, ge=1, le=1000)
+    ai_rate_limit_ip_max: int = Field(default=40, ge=1, le=5000)
+    ai_rate_limit_daily_ip_max: int = Field(default=150, ge=1, le=50000)
 
     # --- 华为云 OBS 对象存储（可选；默认关闭，未配置时仅落本地目录）---
     obs_enabled: bool = Field(

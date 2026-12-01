@@ -16,7 +16,15 @@ import pytest
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 pytestmark = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell is not installed")
 SCRIPT = Path(__file__).resolve().parents[2] / "start-dev.ps1"
-REQUIRED = ("/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/me")
+REQUIRED = (
+    "/api/v1/auth/register",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+    "/api/v1/plaza",
+    "/api/v1/creators/{user_id}",
+    "/api/v1/p/{share_id}/fork",
+    "/api/v1/me",
+)
 
 PROBE = r"""
 $ErrorActionPreference = 'Stop'
@@ -93,7 +101,7 @@ def test_unverifiable_openapi_fails(endpoint, document):
     result = run_probe(url)
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
-    assert "无法验证账号路由" in output
+    assert "无法验证必要路由" in output
     assert "ASSERT_RETURNED_SUCCESS" not in output
 
 
@@ -117,7 +125,7 @@ def test_http_error_fails(endpoint):
     response["status"] = 503
     result = run_probe(url)
     assert result.returncode != 0, result.stdout + result.stderr
-    assert "无法验证账号路由" in result.stdout + result.stderr
+    assert "无法验证必要路由" in result.stdout + result.stderr
 
 
 def test_complete_document_passes(endpoint):
@@ -125,7 +133,7 @@ def test_complete_document_passes(endpoint):
     response["body"] = ("\n \t" + json.dumps({"openapi": "3.1.0", "paths": {path: {} for path in REQUIRED}})).encode()
     result = run_probe(url)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Account routes OK" in result.stdout
+    assert "API routes OK" in result.stdout
     assert "ASSERT_RETURNED_SUCCESS" in result.stdout
 
 
@@ -208,6 +216,15 @@ def test_detached_process_record_and_guarded_tree_stop(tmp_path, tamper):
     import sys
     from uuid import uuid4
 
+    # Both processes fingerprint this snapshot so unrelated edits to the working tree cannot race the check.
+    repo = tmp_path / '测试 repo'
+    launcher_dir = repo / 'backend' / 'scripts'
+    launcher_dir.mkdir(parents=True)
+    script = repo / SCRIPT.name
+    shutil.copyfile(SCRIPT, script)
+    for name in ('__init__.py', 'dev_run.py', 'dev_server.py'):
+        shutil.copyfile(SCRIPT.parent / 'backend' / 'scripts' / name, launcher_dir / name)
+
     folder = tmp_path / '带空格 app'
     folder.mkdir()
     # A separate real uvicorn app, never app.main or any business/AI import.
@@ -221,8 +238,8 @@ def test_detached_process_record_and_guarded_tree_stop(tmp_path, tamper):
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
     env = os.environ.copy()
-    env.update(ICT_PROBE_SCRIPT=str(SCRIPT), ICT_PYTHON=sys.executable,
-               ICT_TARGET=str(SCRIPT.parent / 'backend/scripts/dev_run.py'),
+    env.update(ICT_PROBE_SCRIPT=str(script), ICT_PYTHON=sys.executable,
+               ICT_TARGET=str(launcher_dir / 'dev_run.py'),
                ICT_APP_DIR=str(folder), ICT_PORT=str(port), ICT_TOKEN=uuid4().hex,
                ICT_OUT=str(tmp_path / 'server out.log'), ICT_ERR=str(tmp_path / 'server err.log'),
                ICT_STATE=str(tmp_path / 'process.json'), ICT_TAMPER=tamper,

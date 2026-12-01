@@ -44,7 +44,7 @@ RECIPES = {
 
 
 def _infer_recipe(question: str, hint: str | None) -> str:
-    if hint in RECIPES and hint != "counterexample":
+    if hint in RECIPES:
         return hint
     if any(word in question for word in ("边界", "临界", "何时", "转折", "变化点", "分界")):
         return "boundary"

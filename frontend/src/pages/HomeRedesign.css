@@ -719,3 +719,15 @@
   .wx-home .compare-viewport { height: 540px; }
   .wx-home .compare-layer { grid-template-columns: 1fr; align-content: start; }
 }
+
+.wx-home .hero-upload { display: grid; gap: 8px; width: min(100%, 33rem); }
+.wx-home .hero-upload p { margin: 0; font-size: .88rem; color: #334452; }
+.wx-home .hero-upload .hero-upload__drop {
+  min-height: 3.35rem; justify-content: center; border: 2px dashed #a9dacf; white-space: normal;
+}
+.wx-home .hero-upload__drop[data-dragging] { outline: 3px solid #1a8277; outline-offset: 2px; }
+.wx-home .hero-upload__samples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .82rem; color: #334452; }
+.wx-home .hero-upload__samples button {
+  border: 1px solid #abbebd; border-radius: 6px; padding: 4px 7px; background: #fff; color: #254945; cursor: pointer;
+}
+.wx-home .hero-upload button:disabled { opacity: .65; cursor: wait; }

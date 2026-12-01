@@ -1559,12 +1559,15 @@ def _apply_question_aliases(plan: Mapping[str, Any], understanding: Mapping[str,
 
 def solve_composite(text: str, previous: Mapping[str, Any] | None = None, *,
                     use_ai: bool | None = None,
-                    replan: Callable[[Mapping[str, Any], str], Mapping[str, Any] | None] | None = None) -> dict[str, Any]:
+                    replan: Callable[[Mapping[str, Any], str], Mapping[str, Any] | None] | None = None,
+                    before_model: Callable[[], None] | None = None) -> dict[str, Any]:
     """入口：理解 → 计划 → 校验 → 执行 → 三层结果（共享整题时间预算）。"""
     overall_deadline = time.monotonic() + TIME_BUDGET_SECONDS
     version = _version(text)
     if previous and previous.get('status') == '完成' and not should_recompute(previous, text):
         return {**dict(previous), "reused": True}
+    if before_model is not None and use_ai is not False and _ai_available():
+        before_model()
     understanding = build_understanding(text, use_ai=use_ai, deadline=overall_deadline)
     plan: dict[str, Any] | None = None
     planner_mode = "deterministic"

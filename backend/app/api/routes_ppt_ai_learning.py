@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from ..cloud import enforce_ai_rate_limit
 from ..db.models import MaterialRecord
 from ..schemas.errors import ApiError, ErrorCode, missing_field, model_unavailable
 from ..settings import get_settings
@@ -90,6 +91,7 @@ def ask_page_question(material_id: str, page_no: int, body: PageQuestionBody, re
     material = owned_material(db, ctx, material_id)
     pages = _page_qa_context(db, material.id, page_no)
     db.rollback()  # Release the database connection before the model request.
+    enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="learning_qa")
     try:
         answer = answer_question(page_no, pages, body.question, [turn.model_dump() for turn in body.history])
     except PPTAIError as error:
@@ -198,6 +200,7 @@ def prepare_learning(
         material_id=material.id,
         kind="ai_learn_prepare",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="learning_task"),
         input_version=body.expected_document_revision or 0,
         input_json={
             "expected_document_revision": body.expected_document_revision,
@@ -226,6 +229,7 @@ def create_explanation(
         material_id=material.id,
         kind="ai_learn_explain",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="learning_task"),
         input_hash=body.context.input_hash or "",
         input_json={
             "context": body.context.model_dump(mode="json"),
@@ -253,6 +257,7 @@ def create_question(
         material_id=material.id,
         kind="ai_learn_question",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="learning_task"),
         input_hash=body.context.input_hash or "",
         input_json={
             "context": body.context.model_dump(mode="json"),

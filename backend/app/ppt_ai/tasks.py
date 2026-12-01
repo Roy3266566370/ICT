@@ -77,6 +77,11 @@ def find_by_operation(
     )
 
 
+def _check_replay_input(row: PptAiTaskRecord, input_json: Mapping[str, Any] | None) -> None:
+    if input_json is not None and dict(input_json) != dict(row.input_json or {}):
+        raise TaskConflict("同一操作标识已用于不同输入，请更换 operation_id")
+
+
 def enqueue_task(
     db: Session,
     *,
@@ -87,6 +92,7 @@ def enqueue_task(
     input_version: int = 0,
     input_hash: str = "",
     input_json: Mapping[str, Any] | None = None,
+    before_commit: Callable[[], None] | None = None,
 ) -> PptAiTaskRecord:
     """幂等入队；重复 ``operation_id`` 返回已有任务，不重复生成。"""
 
@@ -94,8 +100,7 @@ def enqueue_task(
         raise TaskConflict("操作标识不合法")
     existing = find_by_operation(db, session_id, material_id, kind, operation_id)
     if existing is not None:
-        if input_json is not None and dict(input_json) != dict(existing.input_json or {}):
-            raise TaskConflict("同一操作标识已用于不同输入，请更换 operation_id")
+        _check_replay_input(existing, input_json)
         return existing
 
     created = now_iso()
@@ -122,13 +127,22 @@ def enqueue_task(
     )
     db.add(row)
     try:
+        if before_commit is not None:
+            # Reserve the unique operation before consuming quota. Concurrent
+            # replays can return this task after it commits without a second debit.
+            db.flush()
+            before_commit()
         db.commit()
     except IntegrityError:
         db.rollback()
         existing = find_by_operation(db, session_id, material_id, kind, operation_id)
         if existing is None:
             raise
+        _check_replay_input(existing, input_json)
         return existing
+    except Exception:
+        db.rollback()
+        raise
     logger.info("PPT AI 任务入队：%s kind=%s material=%s", row.id, kind, material_id)
     return row
 

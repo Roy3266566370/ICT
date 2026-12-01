@@ -1,6 +1,8 @@
 """Scene definitions layered on step specs (dual-path order experiment)."""
 from copy import deepcopy
 
+import pytest
+
 from app.documents import presentation
 from app.ispec.scene_definitions import ensure_scene_definition
 from app.ispec.validator import validate_ispec
@@ -54,10 +56,20 @@ def test_spec_without_views_or_expressions_gets_no_scene():
     assert 'scene' not in spec
 
 
-def test_apply_document_specs_adds_scene_for_legacy_payload(monkeypatch):
+@pytest.mark.parametrize('has_stored_scene', [False, True])
+def test_apply_document_specs_preserves_stored_step_spec(has_stored_scene, monkeypatch):
     doc = {'schema_version': '1.0', 'revision': 1, 'title': 'T', 'source_key': 'k',
            'pages': [{'page_no': 5, 'width': 960.0, 'height': 540.0, 'modified': False, 'nodes': []}]}
     monkeypatch.setattr(presentation, 'read_document', lambda _: doc)
-    result = presentation.apply_document_specs('mat', [step_spec()])
-    assert result and result[0]['scene']['scene_type'] == 'dual_path_order'
-    assert {'steps_order', 'steps_shape'} <= {parameter['id'] for parameter in result[0]['parameters']}
+    spec = step_spec()
+    if has_stored_scene:
+        ensure_scene_definition(spec)
+    before = deepcopy(spec)
+
+    projected, = presentation.apply_document_specs('mat_legacy_step', [spec])
+
+    assert validate_ispec(projected) == []
+    assert projected['parameters'] == before['parameters']
+    assert projected['anchor'] == before['anchor']
+    assert projected.get('scene') == before.get('scene')
+    assert spec == before

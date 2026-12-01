@@ -4,9 +4,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from pptx import Presentation
+from sqlalchemy import update
+from sqlalchemy.orm import Session
 
 from app import project_package
-from app.db.session import reset_engine_cache
+from app.db.models import PageRecord
+from app.db.session import get_engine, reset_engine_cache
 from app.documents import layers, store
 from app.main import create_app
 from app.settings import get_settings
@@ -45,6 +48,22 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
             assert scene['theme']['id'] == 'midnight-tech'
             assert all(p['source_page_no'] is None and p['preparation']['status'] == 'ready'
                        and p['width'] == 720 and p['height'] == 540 for p in scene['pages'])
+            with Session(get_engine()) as db:
+                for number, title, excerpt in [
+                    (1, '矩阵变换', '矩阵变换'),
+                    (2, '向量图示', '计算 A = [[1,2],[0,1]] 后比较箭头'),
+                    (3, '预算对比', '改变单价并观察 ROI'),
+                    (4, '致谢', '谢谢'),
+                ]:
+                    db.execute(update(PageRecord).where(PageRecord.material_id == material_id,
+                                                      PageRecord.page_no == number)
+                               .values(title=title, excerpt=excerpt))
+                db.commit()
+            recommendations = client.get(base + '/ai-recommendations')
+            assert recommendations.status_code == 200
+            assert recommendations.json()['data']['material_id'] == material_id
+            assert recommendations.json()['data']['total_pages'] == len(scene['pages'])
+            assert [item['page_no'] for item in recommendations.json()['data']['recommended_pages']] == [2, 3]
             info = client.get(base).json()['data']
             assert info['material']['status'] == 'ready' and info['job'] is None
             assert len(info['slides']) == 4

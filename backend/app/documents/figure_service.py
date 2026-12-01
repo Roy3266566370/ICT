@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from concurrent.futures import Future
 import hashlib
 import io
@@ -410,7 +411,7 @@ class _DiagnosticTransport:
         return status, raw
 
 
-def _vision(directory, pixel):
+def _vision(directory, pixel, before_model: Callable[[], None] | None = None):
     transport = _DiagnosticTransport()
     client = LivingVisionClient(transport=transport)
     started = time.monotonic()
@@ -422,6 +423,8 @@ def _vision(directory, pixel):
     if not scene.objects or not any(item.type == 'text' for item in scene.objects):
         stage['warnings'].append('图中缺少可匹配的几何或文字证据')
         return stage
+    if before_model is not None:
+        before_model()
     diagnostic = {'rejected': [], 'responses': transport.responses}
     try:
         evidence = [{'id': item.id, 'type': item.type, 'points': item.points,
@@ -461,7 +464,7 @@ def _vision(directory, pixel):
     return stage
 
 
-def _vision_once(directory, pixel):
+def _vision_once(directory, pixel, before_model: Callable[[], None] | None = None):
     cached = _read(directory / 'vision.json')
     if cached is not None:
         return cached
@@ -476,7 +479,7 @@ def _vision_once(directory, pixel):
     if not leader:
         return future.result()
     try:
-        result = _vision(directory, pixel)
+        result = _vision(directory, pixel, before_model)
         future.set_result(result)
         return result
     except Exception as error:
@@ -487,7 +490,8 @@ def _vision_once(directory, pixel):
             _VISION_INFLIGHT.pop(directory, None)
 
 
-def vectorize(material_id, page_no, element_id, *, expected_revision, stage='pixel', preview_id=None):
+def vectorize(material_id, page_no, element_id, *, expected_revision, stage='pixel', preview_id=None,
+              before_model: Callable[[], None] | None = None):
     started = time.monotonic()
     document = read_document(material_id)
     if not document:
@@ -547,7 +551,7 @@ def vectorize(material_id, page_no, element_id, *, expected_revision, stage='pix
     result = pixel
     vision_available = LivingVisionClient().available
     if stage == 'vision':
-        result = _vision_once(directory, pixel)
+        result = _vision_once(directory, pixel, before_model)
     latest = read_document(material_id)
     if not latest or latest['revision'] != expected_revision:
         raise DocumentConflict('识别期间文档已更新，请重新选图')

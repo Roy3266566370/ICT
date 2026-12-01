@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from ..cloud import enforce_ai_rate_limit
 from ..db.models import (
     CheckRecord,
     ElementRecord,
@@ -673,6 +674,7 @@ def create_blank_material(body: BlankMaterialBody, request: Request, ctx: WriteD
     if body.outline:
         from ..documents.ai_deck_generator import generate_outline
         from ..ppt_ai.client import PPTAIClient, PPTAIError
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="document_ai")
         try:
             outline = generate_outline(PPTAIClient(), body.title, body.outline)
         except PPTAIError as error:

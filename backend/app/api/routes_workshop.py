@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update, or_
 
+from ..cloud import enforce_ai_rate_limit
 from ..db.models import PlazaItemRecord, WorkshopBlueprintRecord, WorkshopShareRecord, WorkshopWorkRecord
 from ..schemas.common import iso_after, to_iso, utc_now
 from ..schemas.errors import ApiError, ErrorCode, missing_field, model_unavailable, resource_unavailable, version_conflict
@@ -373,7 +374,7 @@ def revoke_share(share_id: str, request: Request, ctx: WriteDep, db: DBDep) -> J
 
 
 @router.post("/workshop/ai-rule-block", summary="自然语言生成 AI 智能计算方块")
-def ai_rule_block(payload: AiRuleRequest, request: Request, _ctx: WriteDep) -> JSONResponse:
+def ai_rule_block(payload: AiRuleRequest, request: Request, ctx: WriteDep) -> JSONResponse:
     from ..workshop.ai_rule import AiRuleUnavailable, generate_ai_rule
 
     if payload.current_payload is not None:
@@ -384,6 +385,7 @@ def ai_rule_block(payload: AiRuleRequest, request: Request, _ctx: WriteDep) -> J
         if size > 60000:
             raise missing_field("当前规则载荷过大，请先精简代码或参数")
     try:
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
         result = generate_ai_rule(
             payload.prompt,
             current_payload=payload.current_payload,
@@ -397,7 +399,7 @@ def ai_rule_block(payload: AiRuleRequest, request: Request, _ctx: WriteDep) -> J
 
 
 @router.post("/workshop/ai-rule-fuse", summary="多选积木 AI 语义融合为单块智能积木")
-def ai_rule_fuse(payload: AiRuleFuseRequest, request: Request, _ctx: WriteDep) -> JSONResponse:
+def ai_rule_fuse(payload: AiRuleFuseRequest, request: Request, ctx: WriteDep) -> JSONResponse:
     from ..workshop.ai_rule import AiRuleUnavailable, fuse_ai_rule
 
     try:
@@ -407,6 +409,7 @@ def ai_rule_fuse(payload: AiRuleFuseRequest, request: Request, _ctx: WriteDep) -
     if size > 120_000:
         raise missing_field("选中积木上下文过大，请减少选中数量后重试")
     try:
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
         result = fuse_ai_rule(
             payload.nodes_summary,
             payload.wires_summary,
@@ -421,10 +424,11 @@ def ai_rule_fuse(payload: AiRuleFuseRequest, request: Request, _ctx: WriteDep) -
 
 
 @router.post("/workshop/summarize-composite", summary="复合积木 AI 自动命名与一句话摘要")
-def summarize_composite_endpoint(payload: CompositeSummaryRequest, request: Request, _ctx: WriteDep) -> JSONResponse:
+def summarize_composite_endpoint(payload: CompositeSummaryRequest, request: Request, ctx: WriteDep) -> JSONResponse:
     from ..workshop.ai_rule import AiRuleUnavailable, summarize_composite
 
     try:
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
         result = summarize_composite(
             payload.nodes_summary,
             payload.wires_summary,
@@ -436,7 +440,7 @@ def summarize_composite_endpoint(payload: CompositeSummaryRequest, request: Requ
 
 
 @router.post("/workshop/ai-compose", summary="AI 自动搭积木实验与画布智能连线")
-def ai_compose_endpoint(payload: AiComposeRequest, request: Request, _ctx: WriteDep) -> JSONResponse:
+def ai_compose_endpoint(payload: AiComposeRequest, request: Request, ctx: WriteDep) -> JSONResponse:
     from ..workshop.ai_rule import AiRuleUnavailable, compose_workshop_canvas
 
     if payload.mode == "compose" and len(payload.prompt.strip()) < 2:
@@ -450,6 +454,7 @@ def ai_compose_endpoint(payload: AiComposeRequest, request: Request, _ctx: Write
     if size > 120_000:
         raise missing_field("画布编排上下文过大，请减少节点后重试")
     try:
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
         result = compose_workshop_canvas(
             payload.prompt.strip() or "将当前画布上的积木按端口类型合理连接成可运行的完整实验",
             mode=payload.mode,

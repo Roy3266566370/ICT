@@ -8,8 +8,10 @@ import { readEmbeddedSpecs } from '@/components/reader/specData';
 import { DeckPlayer, DeckModeSwitch, type DeckMode } from '@/components/presentation/DeckPlayer';
 import { DeckTopBar } from '@/components/presentation/DeckTopBar';
 import { fromFrozen } from '@/ppt-ai/runtime/snapshot';
-import { getLearningHealth } from '@/api/pptAI';
-import { getDocument, patchDocument, renameMaterial } from '@/api/documents';
+import { getLearningHealth, type PageLab } from '@/api/pptAI';
+import { PageLabDiscovery } from '@/components/ppt-ai/PageLabDiscovery';
+import { createPayload, newNode } from '@/document/model';
+import { ensureDocumentPagesReady, getDocument, patchDocument, renameMaterial } from '@/api/documents';
 import type { MaterialDetail } from '@/api/types';
 import { DocumentController } from '@/document/controller';
 import { createDraftSession } from '@/document/drafts';
@@ -322,6 +324,34 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
     if (next === 'present') void wrapper.current?.requestFullscreen?.().catch(() => {});
     else if (document.fullscreenElement === wrapper.current) void document.exitFullscreen().catch(() => {});
   };
+  const mountLab = async (targetPage: number, lab: PageLab) => {
+    if (controller && !(await controller.save())) throw new Error('请保存当前编辑后再挂载 AI 实验。');
+    const initial = await getDocument(materialId);
+    const document = await ensureDocumentPagesReady(materialId, initial, [targetPage]);
+    const page = document.pages.find(item => item.page_no === targetPage);
+    if (!page) throw new Error('本页已删除，请重新打开课件。');
+    // Keep validation evidence on the server-generated lab, separate from editable scene data.
+    const { verification: _verification, ...demo } = lab;
+    const existing = page.nodes.find(node => node.type === 'demo' && node.id.startsWith('u_lab_')
+      && !node.deleted && !node.hidden && !node.locked && node.demo?.page_no === lab.page_no);
+    if (existing?.demo?.content_hash === lab.content_hash && existing.demo.created_at === lab.created_at) return;
+    const operation = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const id = existing?.id ?? `u_lab_${operation}`;
+    const node = newNode(page, id, 'demo', document.theme);
+    const width = Math.min(node.width, Math.round(page.width * .68));
+    const height = Math.min(node.height, Math.round(page.height * .68));
+    const change = existing ? { page_no: targetPage, id, patch: {demo} } : {
+      page_no: targetPage, id, create: createPayload({
+        ...node, name: lab.title, x: page.width - width - 12, y: page.height - height - 12, width, height, demo,
+      }),
+    };
+    await patchDocument(materialId, document.revision, operation, [change]);
+    if (controller) {
+      const saved = await getDocument(materialId);
+      if (!controller.getSnapshot().dirty) controller.loadServer(saved);
+    }
+    await queryClient.invalidateQueries({queryKey: keys.material(materialId)});
+  };
   const modes = {mode, onChange: switchMode};
   const frozenAi = detail.forked_ppt_ai && sceneDocument?.revision === 0 ? fromFrozen(detail.forked_ppt_ai) : null;
   return <div ref={wrapper} className={styles.workbench}>
@@ -351,6 +381,11 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
           </div>}
       </Suspense>}
       <div className={styles.preview} hidden={mode === 'edit'}>
+        {!presenter && mode === 'preview' && api.mode === 'http' &&
+          <PageLabDiscovery key={materialId} materialId={materialId} pages={pages.filter(page => detail.slides.some(slide => slide.page_no === page.page_no))}
+            pageNo={pageNo} onSelect={selectPage}
+            mountDisabled={detail.material.status === 'processing' || snapshot?.saving} onMount={mountLab}/>}
+        <div className={styles.playerSurface}>
         <DeckPlayer title={detail.material.title} pages={pages} specs={specs}
           identity={`${materialId}.r${detail.edit_revision ?? 0}${presenter ? '.presenter.' + presenter : ''}`}
           materialId={materialId} headerActionsHost={presenter ? undefined : headerActionsHost} sceneDocument={sceneDocument}
@@ -359,6 +394,7 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
           saveDocument={controller?.save} readDocumentRevision={controller ? () => controller.getSnapshot().document.revision : undefined}
           documentPending={snapshot?.dirty || snapshot?.saving}
           onPlazaPublish={() => void queryClient.invalidateQueries({ queryKey: ['plaza'] })}/>
+        </div>
       </div>
     </div>
   </div>;

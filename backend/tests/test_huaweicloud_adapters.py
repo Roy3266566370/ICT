@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+import yaml
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
+from app.api import routes_ppt_ai
 from app.cloud.dcs_redis import DcsRedisClient
 from app.cloud.obs_storage import ObsStorageClient, _sign_obs_v1
 from app.main import create_app
+from app.schemas.errors import ApiError, ErrorCode, rate_limited
 from app.settings import Settings
 
 
@@ -112,6 +119,105 @@ def test_health_cloud_endpoint() -> None:
         assert resp.status_code == 200
         body = resp.json()["data"]
         assert "dcs_redis" in body
+        assert isinstance(body["dcs_redis"]["rate_limited_count"], int)
         assert "obs" in body
         assert "maas_llm" in body
         assert "database" in body
+
+
+def _request(**headers: str) -> Request:
+    return Request({
+        "type": "http", "client": ("10.0.0.1", 1234),
+        "headers": [(key.replace("_", "-").encode(), value.encode()) for key, value in headers.items()],
+    })
+
+
+@pytest.mark.parametrize(("headers", "expected"), [
+    ({"x_real_ip": "1.2.3.4", "x_forwarded_for": "5.6.7.8"}, "1.2.3.4"),
+    ({"x_forwarded_for": " , 1.2.3.4, 10.0.0.1"}, "1.2.3.4"),
+    ({}, "10.0.0.1"),
+])
+def test_extract_client_ip(headers, expected):
+    from app.cloud import extract_client_ip
+
+    assert extract_client_ip(_request(**headers)) == expected
+
+
+def test_ai_rate_limit_without_redis(monkeypatch):
+    from app.cloud import ai_rate_limit
+
+    settings = Settings(redis_host="", redis_url="", ai_rate_limit_session_max=2)
+    monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
+    monkeypatch.setattr(ai_rate_limit, "get_redis_client", lambda: DcsRedisClient(settings))
+    for _ in range(5):
+        ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="session")
+
+
+def test_ai_rate_limit_session_and_shared_daily_budget(monkeypatch):
+    from app.cloud import ai_rate_limit
+
+    settings = Settings(redis_host="redis", ai_rate_limit_session_max=2, ai_rate_limit_daily_ip_max=3)
+    monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
+    client = DcsRedisClient(settings)
+    calls: dict[str, int] = {}
+
+    def eval_window(_script, key_count, key, cutoff, now, limit, member, ttl):
+        assert key_count == 1
+        calls[key] = calls.get(key, 0) + 1
+        return [0, 1] if calls[key] > limit else [1, 0]
+
+    redis = _FakeRedis()
+    redis.eval = eval_window
+    client._raw = redis
+    monkeypatch.setattr(ai_rate_limit, "get_redis_client", lambda: client)
+    for _ in range(2):
+        ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="session")
+    with pytest.raises(ApiError) as rejected:
+        ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="session")
+    assert rejected.value.status_code == 429
+    assert rejected.value.code == ErrorCode.RATE_LIMITED
+    assert rejected.value.details["retry_after_seconds"] >= 1
+    ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="another", scope="workshop_ai")
+    with pytest.raises(ApiError):
+        ai_rate_limit.enforce_ai_rate_limit(_request(), scope="page_lab")
+    assert client.health_check()["rate_limited_count"] == 2
+
+
+@pytest.mark.parametrize("modern_cache", [False, True])
+def test_page_lab_cache_skips_rate_limit(monkeypatch, modern_cache):
+    context = {"page_no": 1}
+    lab = {"context_hash": routes_ppt_ai.hash_json(context)} if modern_cache else {"legacy": True}
+    monkeypatch.setattr(routes_ppt_ai, "owned_material", lambda *_: SimpleNamespace(id="m1", title="Test", page_count=1))
+    monkeypatch.setattr(routes_ppt_ai, "load_cached_lab", lambda *_: lab)
+    monkeypatch.setattr(routes_ppt_ai, "collect_page_context", lambda *_: context)
+
+    def deny(*args, **kwargs):
+        raise rate_limited(retry_after_seconds=30)
+
+    monkeypatch.setattr(routes_ppt_ai, "enforce_ai_rate_limit", deny)
+    args = (_request(), SimpleNamespace(session_id="s1"), None)
+    response = routes_ppt_ai.create_page_lab("m1", 1, routes_ppt_ai.PageLabBody(), *args)
+    assert response.status_code == 200
+    with pytest.raises(ApiError, match=".") as rejected:
+        routes_ppt_ai.create_page_lab("m1", 1, routes_ppt_ai.PageLabBody(force=True), *args)
+    assert rejected.value.status_code == 429
+
+
+def test_compose_passes_ai_budget_settings():
+    root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((root / "deploy/docker-compose.yml").read_text(encoding="utf-8"))
+    environment = compose["services"]["backend"]["environment"]
+    defaults = {
+        "PPT_AI_MAX_LLM_TOKENS": 4096,
+        "PPT_AI_MAX_ARTIFACT_BYTES": 8388608,
+        "PPT_AI_LEARNING_BROWSER_TIMEOUT_S": 60.0,
+        "PPT_AI_VIEW_TIMEOUT_MS": 200,
+        "PPT_AI_INLINE_DISPATCH": "true",
+        "AI_RATE_LIMIT_ENABLED": "true",
+        "AI_RATE_LIMIT_WINDOW_S": 600,
+        "AI_RATE_LIMIT_SESSION_MAX": 20,
+        "AI_RATE_LIMIT_IP_MAX": 40,
+        "AI_RATE_LIMIT_DAILY_IP_MAX": 150,
+    }
+    for name, default in defaults.items():
+        assert environment[name] == f"${{{name}:-{default}}}"

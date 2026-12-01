@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.db.base import Base
 from app.db.models import PageRecord, ElementRecord
 from app.ispec import build_ispecs_detailed, validate_ispec
+from app.ispec.node_interaction import build_node_spec, validate_node_interaction
 
 
 def page_payload(texts, page_no=1):
@@ -46,33 +47,31 @@ def test_material_detail_accepts_native_chart_and_table_elements(monkeypatch):
         assert [e.kind for e in routes._slides(db, 'mat_chart')[0].elements] == ['chart', 'group', 'table']
 
 
-def test_text_formula_produces_a_real_computation():
-    result = build_ispecs_detailed(page_payload(["s = 0.5 * a * t^2", "a = 2", "t = 3"]))
-    spec = next((s for s in result.ispecs if any(e["id"] == "s" for e in s.get("expressions", []))), None)
-    assert spec is not None, "A readable formula must produce a computable iSpec"
-    assert {p["id"]: p["default"] for p in spec["parameters"]} == {"a": 2, "t": 3}
-    assert not validate_ispec(spec)
-    assert all(p["source"]["page"] == 1 for p in spec["parameters"])
+@pytest.mark.parametrize("texts", [
+    ["s = 0.5 * a * t^2", "a = 2", "t = 3"],
+    ["y = x + 2", "x = 3"],
+    ["y = x + 1", "x = 2*t", "t = 3"],
+    ["y = x⁵", "x = 2"],
+    ["y = sqrt(x,2)", "x = 4"],
+    ["y = __import__('os').system('echo unsafe')"],
+    ["B = PᵀAP"],
+    ["y = x*2", "x = 0.01"],
+])
+def test_raw_formula_text_stays_readable_without_an_automatic_spec(texts):
+    payload = page_payload(texts)
+    before = deepcopy(payload)
+    result = build_ispecs_detailed(payload)
+    assert result.ispecs == []
+    assert result.recognition['found'] is False
+    assert payload == before
 
 
-def test_formula_does_not_invent_output_parameters_or_execute_code():
-    result = build_ispecs_detailed(page_payload(["y = x + 2", "x = 3"]))
-    assert result.ispecs, "Plain text arithmetic is part of basic conversion"
-    assert [p["id"] for p in result.ispecs[0]["parameters"]] == ["x"]
-    dangerous = build_ispecs_detailed(page_payload(["y = __import__('os').system('echo unsafe')"]))
-    assert not dangerous.ispecs
-
-
-def test_vector_mapping_is_derived_from_source_and_survives_page_reordering():
+def test_consistent_vector_mappings_remain_source_text_on_a_reordered_page():
     data = page_payload(["(1, 0) → (2, 1)", "(1, 1) → (3, 3)", "(1, -1) → (1, -1)"], page_no=7)
     before = deepcopy(data)
     result = build_ispecs_detailed(data)
-    spec = next((s for s in result.ispecs if any(v["type"] == "figure" for v in s["views"])), None)
-    assert spec is not None, "Native vector mappings must reach the general runtime"
-    values = {p["id"]: p["default"] for p in spec["parameters"]}
-    assert [values[k] for k in ("a", "b", "c", "d")] == [2, 1, 1, 2]
-    assert all(p["source"]["page"] == 7 for p in spec["parameters"])
-    assert not validate_ispec(spec)
+    assert result.ispecs == []
+    assert result.recognition['found'] is False
     assert data == before
 
 
@@ -82,35 +81,37 @@ def test_inconsistent_or_insufficient_mappings_are_not_activated():
         "(1, 0) → (2, 1)", "(0, 1) → (1, 2)", "(1, 1) → (9, 9)"])).ispecs
 
 
-def test_formula_default_cannot_be_a_numeric_prefix_of_another_expression():
-    result = build_ispecs_detailed(page_payload(["y = x + 1", "x = 2*t", "t = 3"]))
-    spec = next(s for s in result.ispecs if any(e['id'] == 'y' for e in s['expressions']))
-    parameter = next(p for p in spec['parameters'] if p['id'] == 'x')
-    assert parameter['source']['status'] == 'inferred'
-    assert parameter['default'] != 2
-
-
-def test_all_superscript_digits_are_exponents_and_arity_matches_runtime():
-    result = build_ispecs_detailed(page_payload(["y = x⁵", "x = 2"]))
-    assert result.ispecs[0]['expressions'][-1]['expr'] == 'x ** 5'
-    assert not build_ispecs_detailed(page_payload(["y = sqrt(x,2)", "x = 4"])).ispecs
-    assert not build_ispecs_detailed(page_payload(["B = PᵀAP"])).ispecs
-
-
-def test_same_symbol_on_unrelated_native_pages_is_not_automatically_shared():
+def test_repeated_symbols_in_raw_formulas_do_not_create_shared_parameters():
     payload = page_payload(["s = a*t", "a = 2", "t = 3"])
     payload['pages'] += page_payload(["y = a*x", "a = 10", "x = 4"], page_no=2)['pages']
     result = build_ispecs_detailed(payload)
-    assert len(result.ispecs) == 2
-    assert all('shared_key' not in p for s in result.ispecs for p in s['parameters'])
+    assert result.ispecs == []
+    assert result.shared_groups == []
 
 
-def test_extracted_small_decimals_are_not_forced_onto_a_coarse_slider_grid():
-    spec = build_ispecs_detailed(page_payload(['y = x*2', 'x = 0.01'])).ispecs[0]
-    parameter = spec['parameters'][0]
+def test_confirmed_formula_preserves_superscript_and_small_decimal():
+    formula = 'y = x⁵'
+    node = {'id': 'confirmed_formula', 'type': 'text', 'text': formula,
+            'x': 12, 'y': 16, 'width': 120, 'height': 40,
+            'interaction': {'kind': 'formula', 'formula': formula, 'defaults': {'x': 0.01}}}
+    spec = build_node_spec(node, 7)
+    assert spec is not None
+    assert validate_ispec(spec) == []
+    assert spec['generated_by'] == 'user'
+    assert [(expression['id'], expression['expr']) for expression in spec['expressions']] == [('y', 'x ** 5')]
+    parameter, = spec['parameters']
+    assert parameter['id'] == 'x'
+    assert parameter['source']['page'] == 7
+    assert parameter['source']['status'] == 'confirmed'
     assert parameter['default'] == 0.01
     assert 'step' not in parameter or (parameter['default'] - parameter['min']) / parameter['step'] == pytest.approx(
         round((parameter['default'] - parameter['min']) / parameter['step']))
+
+
+@pytest.mark.parametrize('formula', ["y = sqrt(x,2)", "y = __import__('os').system('echo unsafe')"])
+def test_confirmed_formula_rejects_unsupported_calls(formula):
+    with pytest.raises(ValueError, match='支持有限算术与白名单函数'):
+        validate_node_interaction({'kind': 'formula', 'formula': formula})
 
 
 def test_render_pipeline_preserves_a_four_by_three_deck(tmp_path, monkeypatch):

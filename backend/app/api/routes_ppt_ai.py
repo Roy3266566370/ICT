@@ -17,7 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import MaterialRecord
+from ..cloud import enforce_ai_rate_limit
+from ..db.models import ElementRecord, MaterialRecord, PageRecord
 from ..db.ppt_ai_models import (
     PptAiArtifactRecord,
     PptAiBranchRecord,
@@ -288,6 +289,7 @@ def create_plan(
         material_id=material.id,
         kind="ai_plan",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="ppt_ai_task"),
         input_version=revision,
         input_json={
             "expected_document_revision": body.expected_document_revision,
@@ -419,6 +421,7 @@ def retry_region(
         material_id=material.id,
         kind="ai_plan",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="ppt_ai_task"),
         input_version=revision,
         input_json={
             "expected_document_revision": body.expected_document_revision,
@@ -753,6 +756,7 @@ def create_experiment(
         material_id=material.id,
         kind="ai_experiment",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="ppt_ai_task"),
         input_version=branch.revision,
         input_hash=str((branch.evaluation or {}).get("evaluation_hash") or ""),
         input_json={
@@ -980,6 +984,7 @@ def create_generated_view(
         material_id=material.id,
         kind="ai_codegen",
         operation_id=body.operation_id,
+        before_commit=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="ppt_ai_task"),
         input_json={
             "bundle_id": bundle_id,
             "branch_id": body.branch_id,
@@ -1191,6 +1196,66 @@ _PAGE_LAB_LOCKS: dict[tuple[str, int], threading.Lock] = {}
 _PAGE_LAB_LOCKS_GUARD = threading.Lock()
 
 
+_LAB_PROGRESS: dict[tuple[str, int], int] = {}
+_MATH_SIGNALS = ("=", "∑", "∫", "→", "矩阵", "向量", "导数", "梯度", "概率", "matrix", "vector")
+_DECISION_SIGNALS = ("预算", "成本", "roi", "方案", "增长率", "单价", "敏感性", "budget", "profit")
+_VISUAL_KINDS = {"chart", "table", "image", "picture", "diagram", "shape"}
+
+
+@router.get(f"{API_PREFIX}/materials/{{material_id}}/ai-recommendations", summary="推荐适合生成 AI 实验的课件页")
+def get_ai_recommendations(material_id: str, request: Request, ctx: SessionDep, db: DBDep) -> JSONResponse:
+    material = owned_material(db, ctx, material_id)
+    pages = db.execute(
+        select(PageRecord.page_no, PageRecord.title, PageRecord.excerpt)
+        .where(PageRecord.material_id == material.id)
+    ).all()
+    elements = db.execute(
+        select(ElementRecord.page_no, ElementRecord.kind, ElementRecord.text)
+        .where(ElementRecord.material_id == material.id)
+    ).all()
+    by_page: dict[int, list[tuple[str, str]]] = {}
+    for page_no, kind, text in elements:
+        by_page.setdefault(page_no, []).append((kind, text or ""))
+
+    total = int(material.page_count or 0)
+    ranked = []
+    for page_no, title, excerpt in pages:
+        if not 1 <= page_no <= total:
+            continue
+        blocks = by_page.get(page_no, [])
+        kinds = {kind for kind, _ in blocks}
+        text = " ".join((title, excerpt, *(value for _, value in blocks))).lower()
+        cached = load_cached_lab(material.id, page_no) is not None
+        math_signal = any(word in text for word in _MATH_SIGNALS)
+        decision_signal = any(word in text for word in _DECISION_SIGNALS)
+        data_signal = bool(kinds & {"chart", "table"})
+        visual_signal = bool(kinds & _VISUAL_KINDS)
+        closing = page_no == total and not (math_signal or data_signal or decision_signal) and any(
+            word in text for word in ("谢谢", "致谢", "thank you", "thanks")
+        )
+        if not cached:
+            body = " ".join((excerpt, *(value for _, value in blocks))).lower()
+            if title:
+                body = body.replace(title.lower(), "")
+            has_body_evidence = any(word in body for word in (*_MATH_SIGNALS, *_DECISION_SIGNALS))
+            cover = page_no == 1 and total > 1 and not (data_signal or has_body_evidence or len(body.strip()) > 40)
+            if closing or cover:
+                continue
+        score = 100 * cached + 5 * math_signal + 4 * data_signal + 3 * decision_signal + 2 * visual_signal
+        if not score:
+            continue
+        reason = ("本页已有 AI 实验" if cached else "检测到公式或图表，适合生成可调参实验"
+                  if math_signal or data_signal else "检测到决策或数值对比内容"
+                  if decision_signal else "检测到可用于建模的图示")
+        ranked.append((score, page_no, {
+            "page_no": page_no, "title": title or f"第 {page_no} 页", "reason": reason,
+            "has_cached_lab": cached, "ready": cached,
+        }))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return ok(request, {"material_id": material.id, "total_pages": total,
+                        "recommended_pages": [item[2] for item in ranked[:3]]})
+
+
 class PageLabBody(StrictBody):
     force: bool = False
 
@@ -1210,10 +1275,15 @@ def _check_page_no(material, page_no: int) -> None:
     summary="读取本页已生成的 AI 交互实验（无写副作用）",
 )
 def get_page_lab(
-    material_id: str, page_no: int, request: Request, ctx: SessionDep, db: DBDep
+    material_id: str, page_no: int, request: Request, ctx: SessionDep, db: DBDep,
+    progress_only: bool = False,
 ) -> JSONResponse:
     material = owned_material(db, ctx, material_id)
     _check_page_no(material, page_no)
+    if progress_only:
+        with _PAGE_LAB_LOCKS_GUARD:
+            stage = _LAB_PROGRESS.get((material.id, page_no))
+        return ok(request, {"stage": stage})
     return ok(request, {"lab": load_cached_lab(material.id, page_no), "model": PPTAIClient().status()})
 
 
@@ -1229,18 +1299,28 @@ def create_page_lab(
     lock = _page_lab_lock(material.id, page_no)
     if not lock.acquire(blocking=False):
         raise ApiError(ErrorCode.RATE_LIMITED, "本页的交互正在生成，请稍候", status_code=429)
+    key = (material.id, page_no)
+
+    def report_stage(stage: int) -> None:
+        with _PAGE_LAB_LOCKS_GUARD:
+            _LAB_PROGRESS[key] = stage
+
     try:
+        report_stage(1)
+        cached = None if body.force else load_cached_lab(material.id, page_no)
+        if cached is not None and not cached.get('context_hash'):
+            # Historical files predate context fingerprints and remain viewable.
+            return ok(request, {"lab": cached, "cached": True})
         try:
             context = collect_page_context(db, material.id, page_no, material.title or "")
         except PageLabError as exc:
             raise missing_field(str(exc), field="page_no") from exc
         context_hash = hash_json(context)
-        if not body.force:
-            cached = load_cached_lab(material.id, page_no)
-            if cached is not None and cached.get('context_hash') == context_hash:
-                return ok(request, {"lab": cached, "cached": True})
+        if cached is not None and cached.get('context_hash') == context_hash:
+            return ok(request, {"lab": cached, "cached": True})
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="page_lab")
         try:
-            lab = generate_page_lab(context, client=PPTAIClient())
+            lab = generate_page_lab(context, client=PPTAIClient(), on_stage=report_stage)
         except PPTAIError as exc:
             raise model_unavailable(str(exc)) from exc
         except PageLabError as exc:
@@ -1249,7 +1329,9 @@ def create_page_lab(
         save_cached_lab(material.id, page_no, lab)
         return ok(request, {"lab": lab, "cached": False})
     finally:
-        lock.release()
+        with _PAGE_LAB_LOCKS_GUARD:
+            _LAB_PROGRESS.pop(key, None)
+            lock.release()
 
 
 @router.get(f"{API_PREFIX}/ppt-ai/capabilities", summary="PPT AI 能力注册表")

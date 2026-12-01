@@ -15,6 +15,7 @@ from ..editing import EDIT_LOCK, apply_native_edits, find_shape, metadata_path, 
 from ..parsers import parse_pptx
 from ..schemas.common import to_iso, utc_now
 from ..schemas.errors import missing_field, resource_unavailable, version_conflict
+from ..cloud import enforce_ai_rate_limit
 from .routes_jobs import run_upload_job, read_ispec_payload
 
 router = APIRouter(prefix=API_PREFIX, tags=['editor'])
@@ -122,6 +123,8 @@ def put_editor(material_id: str, payload: EditRequest, request: Request, ctx: Wr
                     find_shape(deck, change['page'], change['element_id'])
         except (ValueError, KeyError, TypeError) as error:
             raise missing_field(str(error)) from error
+        if not has_native_changes:
+            enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="document_ai")
         metadata['revision'] += 1
         write_metadata(material.id, metadata)
         now = to_iso(utc_now())

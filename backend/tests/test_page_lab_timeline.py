@@ -66,10 +66,10 @@ def test_static_timeline_program_is_rejected_even_when_param_changes():
 
 def test_progress_text_alone_is_not_a_dynamic_demonstration():
     text_program = "function render(input){return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],nodes:[{id:'label',type:'text',x:50,y:50,text:'t='+input.t,style:{fill:'#112233',fontSize:16}}]};}"
-    with pytest.raises(lab.PageLabError, match="时间"):
+    with pytest.raises(lab.PageLabError, match="可视化图画节点"):
         lab.dry_run(text_program, [PARAM], TIMELINE)
     # Moving a text label still changes the actual geometry.
-    lab.dry_run(text_program.replace("x:50", "x:50+input.t*100"), [PARAM], TIMELINE)
+    lab.dry_run(program("50+input.t*input.gain*100"), [PARAM], TIMELINE)
 
 
 def test_checkpoint_only_program_does_not_count_as_time_driven():
@@ -91,7 +91,7 @@ def test_context_with_all_scene_text_hidden_never_uses_stale_import(monkeypatch)
 
 
 def test_closed_loop_time_program_accepted_and_checkpoint_failure_rejected():
-    lab.dry_run(program("Math.sin(input.t*Math.PI)*100"), [PARAM], TIMELINE)
+    lab.dry_run(program("Math.sin(input.t*Math.PI)*input.gain*100"), [PARAM], TIMELINE)
     with pytest.raises(lab.PageLabError):
         lab.dry_run(program("input.t===0.4 ? NaN : input.t*100"), [PARAM], TIMELINE)
 
@@ -117,11 +117,20 @@ def test_generated_labs_require_timeline_and_retry_with_feedback():
             item = data()
             if len(self.payloads) == 1:
                 del item["timeline"]
-            return SimpleNamespace(data=item)
+            return SimpleNamespace(data=item, model="test", finish_reason="cached")
 
     client = Client()
-    result = lab.generate_page_lab({"page_no": 7, "page_text": "向量合成"}, client=client)
+    stages = []
+    result = lab.generate_page_lab({"page_no": 7, "page_text": "向量合成"}, client=client, on_stage=stages.append)
+    assert stages == [2, 2, 3, 4]
     assert result["timeline"] == TIMELINE
+    report = result["verification"]
+    assert report["status"] == "passed"
+    assert report["tested_samples"] == len(lab._probe_inputs(result["params"], result["timeline"]))
+    assert report["node_count"] > 0
+    assert report["dynamic_response_verified"] is True
+    assert report["cache_hit"] is True
+    assert report["ai_proposal"]["source_excerpt"] == "向量合成"
     assert len(client.payloads) == 2
     assert "timeline" in client.payloads[1]["previous_error"]
     assert "input.t" in client.payloads[0]["example_program"]

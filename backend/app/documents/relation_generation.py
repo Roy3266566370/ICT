@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
@@ -157,6 +158,7 @@ def suggest_relations(
     selected_node_ids: Sequence[str] = (),
     expected_revision: int,
     force: bool = False,
+    before_model: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Generate a validated, non-persisted relation proposal for a slide page."""
     cleaned_instruction = (instruction or '').strip()
@@ -201,6 +203,9 @@ def suggest_relations(
                 **cached['result'],
                 'diagnostics': {**cached['result'].get('diagnostics', {}), 'cache_hit': True},
             }
+
+    if before_model is not None:
+        before_model()
 
     context_payload = {
         'user_instruction': cleaned_instruction,

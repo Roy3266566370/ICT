@@ -86,6 +86,7 @@ coverage/
 /.codeartsdoer/
 /.playwright-cli/
 /.resultverify/
+/.security/
 /.workbuddy/
 /output/
 .idea/

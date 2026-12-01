@@ -6,8 +6,10 @@ import os
 import shutil
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 from typing import Any, Iterator
 
 import pytest
@@ -187,6 +189,81 @@ def test_page_qa_prepares_neighbours_then_asks_vision(app: Any, tmp_path, monkey
         payload, images = calls[0]
         assert [p['text'] for p in payload['pages']] == ['Content 1', 'Content 2']
         assert len(images) == 2 and all(image.startswith('data:image/jpeg;base64,') for image in images)
+
+
+def test_plan_task_rate_limit_skips_operation_replay(app: Any, monkeypatch) -> None:
+    from app.api import routes_ppt_ai
+    from app.schemas.errors import rate_limited
+
+    calls = []
+
+    def limit(_request, *, session_id, scope):
+        calls.append((session_id, scope))
+        if len(calls) > 1:
+            raise rate_limited(retry_after_seconds=30)
+
+    monkeypatch.setattr(routes_ppt_ai, "enforce_ai_rate_limit", limit)
+    monkeypatch.setattr(routes_ppt_ai, "dispatch_async", lambda _task_id: None)
+    with TestClient(app) as client:
+        session = _session(client)
+        material_id = "mat_pptai_rate_limit"
+        _register_material(session, material_id)
+        path = f"/api/v1/materials/{material_id}/ai-plans"
+        headers = _headers(session)
+        body = {"operation_id": "rate_test"}
+        first = client.post(path, headers=headers, json=body)
+        assert first.status_code == 202, first.text
+        replay = client.post(path, headers=headers, json=body)
+        assert replay.status_code == 202, replay.text
+        assert replay.json()["data"]["task_id"] == first.json()["data"]["task_id"]
+        assert calls == [(session["session_id"], "ppt_ai_task")]
+
+        rejected = client.post(path, headers=headers, json={"operation_id": "rate_test_other"})
+        assert rejected.status_code == 429, rejected.text
+        assert rejected.headers["Retry-After"] == "30"
+        assert client.post(path, headers=headers, json={"operation_id": "rate_test_other"}).status_code == 429
+
+
+def test_concurrent_plan_replay_debits_quota_once(app: Any, monkeypatch) -> None:
+    from app.api import routes_ppt_ai
+    from app.ppt_ai import tasks
+
+    first_in_limit, replay_lookup_done, release_first = Event(), Event(), Event()
+    lookup = tasks.find_by_operation
+    calls = []
+
+    def find(*args):
+        found = lookup(*args)
+        if first_in_limit.is_set():
+            replay_lookup_done.set()
+        return found
+
+    def limit(_request, *, session_id, scope):
+        calls.append((session_id, scope))
+        if len(calls) == 1:
+            first_in_limit.set()
+            assert release_first.wait(5)
+
+    monkeypatch.setattr(tasks, "find_by_operation", find)
+    monkeypatch.setattr(routes_ppt_ai, "enforce_ai_rate_limit", limit)
+    monkeypatch.setattr(routes_ppt_ai, "dispatch_async", lambda _task_id: None)
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=2) as executor:
+        session = _session(client)
+        material_id = "mat_pptai_concurrent_rate_limit"
+        _register_material(session, material_id)
+        path = f"/api/v1/materials/{material_id}/ai-plans"
+        request = {"headers": _headers(session), "json": {"operation_id": "concurrent_replay"}}
+        first = executor.submit(client.post, path, **request)
+        try:
+            assert first_in_limit.wait(5)
+            replay = executor.submit(client.post, path, **request)
+            assert replay_lookup_done.wait(5)
+        finally:
+            release_first.set()
+        responses = [first.result(timeout=5), replay.result(timeout=5)]
+        assert [response.status_code for response in responses] == [202, 202]
+        assert len({response.json()["data"]["task_id"] for response in responses}) == 1
+        assert calls == [(session["session_id"], "ppt_ai_task")]
 
 
 def test_ppt_ai_full_workflow(owner: TestClient) -> None:

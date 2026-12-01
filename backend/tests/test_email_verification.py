@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import smtplib
 import tempfile
 from datetime import timedelta
 from pathlib import Path
@@ -16,7 +17,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-# 必须在导入 ``app.main`` 之前固定测试数据库与空 Brevo 配置。
+# 必须在导入 ``app.main`` 之前固定测试数据库与空邮件通道配置，
+# 避免本机 backend/.env 里的真实 SMTP/Brevo 凭据在测试期意外联网发信。
 _TMP_DIR = Path(tempfile.mkdtemp(prefix="xiangsheng-email-code-"))
 os.environ["DATABASE_URL"] = "sqlite:///" + (_TMP_DIR / "bootstrap.db").as_posix()
 os.environ["SESSION_COOKIE_SECURE"] = "false"
@@ -24,12 +26,19 @@ os.environ["ENFORCE_CSRF"] = "true"
 os.environ["AUTH_COOKIE_NAME"] = "xs_auth"
 os.environ["BREVO_API_KEY"] = ""
 os.environ["BREVO_SENDER_EMAIL"] = ""
+os.environ["MAIL_PROVIDER"] = "auto"
+os.environ["SMTP_HOST"] = ""
+os.environ["SMTP_USERNAME"] = ""
+os.environ["SMTP_PASSWORD"] = ""
+os.environ["SMTP_SENDER_EMAIL"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.accounts import verification  # noqa: E402
 from app.accounts.verification import (  # noqa: E402
+    EmailDeliveryError,
     build_brevo_payload,
+    build_smtp_message,
     consume_registration_code,
 )
 from app.db import account_models as am  # noqa: E402
@@ -261,10 +270,10 @@ def test_send_code_to_registered_email_returns_409(client: TestClient) -> None:
     assert response.json()["error"]["code"] == "EMAIL_ALREADY_REGISTERED"
 
 
-def test_missing_brevo_config_returns_503_and_allows_immediate_retry(
+def test_missing_mail_config_returns_503_and_allows_immediate_retry(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 临时恢复真实发送函数：测试环境未配置 Brevo 凭据，必然发送失败。
+    # 临时恢复真实发送函数：测试环境未配置任何邮件通道凭据，必然发送失败。
     monkeypatch.setattr(verification, "send_verification_code_email", REAL_SENDER)
 
     failed = send_code(client)
@@ -320,3 +329,217 @@ def test_brevo_payload_contains_sender_recipient_and_ttl() -> None:
     assert "123456" in payload["textContent"]
     assert "5 分钟" in payload["textContent"]
     assert payload["subject"] == "万象账号注册验证码"
+
+
+# ---------------------------------------------------------------------------
+# 标准 SMTP 通道（163/QQ/189 等国内免费邮箱授权码登录）
+# ---------------------------------------------------------------------------
+
+
+class _FakeSMTPClient:
+    """内存版 SMTP/SMTP_SSL 替身：捕获连接参数、登录与发信，不产生任何网络流量。"""
+
+    instances: list["_FakeSMTPClient"] = []
+    login_error: Exception | None = None
+
+    def __init__(self, host: str, port: int, timeout: float | None = None) -> None:
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.ehlo_count = 0
+        self.starttls_count = 0
+        self.logins: list[tuple[str, str]] = []
+        self.sent: list[tuple[Any, str, list[str]]] = []
+        type(self).instances.append(self)
+
+    def __enter__(self) -> "_FakeSMTPClient":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def ehlo(self) -> None:
+        self.ehlo_count += 1
+
+    def starttls(self) -> None:
+        self.starttls_count += 1
+
+    def login(self, username: str, password: str) -> None:
+        if type(self).login_error is not None:
+            raise type(self).login_error
+        self.logins.append((username, password))
+
+    def send_message(self, message: Any, from_addr: str, to_addrs: list[str]) -> None:
+        self.sent.append((message, from_addr, to_addrs))
+
+
+@pytest.fixture()
+def fake_smtp(monkeypatch: pytest.MonkeyPatch) -> type[_FakeSMTPClient]:
+    _FakeSMTPClient.instances = []
+    _FakeSMTPClient.login_error = None
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTPClient)
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSMTPClient)
+    return _FakeSMTPClient
+
+
+@pytest.fixture()
+def smtp_configured(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("SMTP_HOST", "smtp.163.com")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USERNAME", "wanxiang_test@163.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "test-auth-code")
+    monkeypatch.setenv("SMTP_SENDER_EMAIL", "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _restore_real_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    # autouse fixture 已把发送函数替换为内存捕获；测真实通道时需先还原。
+    monkeypatch.setattr(verification, "send_verification_code_email", REAL_SENDER)
+
+
+def test_build_smtp_message_contains_subject_sender_recipient_and_code() -> None:
+    message = build_smtp_message(
+        recipient="alice@example.com",
+        code="123456",
+        sender_email="wanxiang_test@163.com",
+        sender_name="万象 WANXIANG",
+        ttl_seconds=300,
+    )
+
+    assert message["Subject"] == "万象账号注册验证码"
+    assert message["To"] == "alice@example.com"
+    assert "wanxiang_test@163.com" in message["From"]
+    assert "万象 WANXIANG" in message["From"]
+    # multipart/alternative 同时携带纯文本与 HTML，且都包含验证码与有效期说明。
+    plain = message.get_body(("plain",)).get_content()
+    html_part = message.get_body(("html",)).get_content()
+    assert "123456" in plain and "5 分钟" in plain
+    assert "123456" in html_part
+    # 中文主题与发件人昵称序列化时必须按 RFC 2047 编码，不能裸输出非 ASCII 字节。
+    serialized = message.as_string()
+    serialized.encode("ascii")
+    assert "=?utf-8?" in serialized.lower()
+
+
+def test_smtp_ssl_channel_logs_in_and_sends_with_username_fallback(
+    fake_smtp: type[_FakeSMTPClient], smtp_configured: None
+) -> None:
+    verification._send_via_smtp(email="alice@example.com", code="123456", ttl_seconds=300)
+
+    assert len(fake_smtp.instances) == 1
+    conn = fake_smtp.instances[0]
+    assert conn.host == "smtp.163.com"
+    assert conn.port == 465
+    # SSL 直连不得再走 ehlo/starttls 升级流程。
+    assert conn.starttls_count == 0
+    assert conn.logins == [("wanxiang_test@163.com", "test-auth-code")]
+    assert len(conn.sent) == 1
+    _, from_addr, to_addrs = conn.sent[0]
+    # SMTP_SENDER_EMAIL 留空时回退为登录账号（国内邮箱的强制一致性要求）。
+    assert from_addr == "wanxiang_test@163.com"
+    assert to_addrs == ["alice@example.com"]
+
+
+def test_smtp_starttls_channel_used_when_ssl_disabled(
+    fake_smtp: type[_FakeSMTPClient], smtp_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SMTP_USE_SSL", "false")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    get_settings.cache_clear()
+
+    verification._send_via_smtp(email="alice@example.com", code="123456", ttl_seconds=300)
+
+    conn = fake_smtp.instances[0]
+    assert conn.port == 587
+    assert conn.starttls_count == 1
+    assert conn.ehlo_count >= 1
+    assert conn.logins == [("wanxiang_test@163.com", "test-auth-code")]
+
+
+def test_smtp_authentication_failure_raises_delivery_error(
+    fake_smtp: type[_FakeSMTPClient], smtp_configured: None
+) -> None:
+    fake_smtp.login_error = smtplib.SMTPAuthenticationError(535, b"Error: authentication failed")
+
+    with pytest.raises(EmailDeliveryError):
+        verification._send_via_smtp(email="alice@example.com", code="123456", ttl_seconds=300)
+
+
+def test_smtp_missing_credentials_raises_not_configured(
+    fake_smtp: type[_FakeSMTPClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 只配置主机、不配置账号与授权码：明确报未配置，且不建立任何连接。
+    monkeypatch.setenv("SMTP_HOST", "smtp.163.com")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(EmailDeliveryError, match="未配置"):
+            verification._send_via_smtp(email="alice@example.com", code="123456", ttl_seconds=300)
+    finally:
+        get_settings.cache_clear()
+    assert fake_smtp.instances == []
+
+
+def test_auto_provider_prefers_smtp_when_both_channels_configured(
+    fake_smtp: type[_FakeSMTPClient], smtp_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BREVO_API_KEY", "brevo-key-x")
+    monkeypatch.setenv("BREVO_SENDER_EMAIL", "noreply@brevo.example.com")
+    get_settings.cache_clear()
+    _restore_real_sender(monkeypatch)
+
+    verification.send_verification_code_email(email="alice@example.com", code="123456", ttl_seconds=300)
+
+    assert len(fake_smtp.instances) == 1
+    assert fake_smtp.instances[0].sent, "auto 模式下 SMTP 已配置时必须优先走 SMTP"
+
+
+def test_forced_brevo_provider_ignores_smtp_config(
+    fake_smtp: type[_FakeSMTPClient], smtp_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAIL_PROVIDER", "brevo")
+    get_settings.cache_clear()
+    _restore_real_sender(monkeypatch)
+
+    # Brevo 凭据未配置：强制 brevo 时必须报 Brevo 未配置，且不得触碰 SMTP。
+    with pytest.raises(EmailDeliveryError):
+        verification.send_verification_code_email(
+            email="alice@example.com", code="123456", ttl_seconds=300
+        )
+    assert fake_smtp.instances == []
+
+
+def test_auto_provider_without_any_config_raises_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_settings.cache_clear()
+    _restore_real_sender(monkeypatch)
+    try:
+        with pytest.raises(EmailDeliveryError, match="未配置"):
+            verification.send_verification_code_email(
+                email="alice@example.com", code="123456", ttl_seconds=300
+            )
+    finally:
+        get_settings.cache_clear()
+
+
+def test_smtp_send_failure_at_api_returns_503_and_allows_retry(
+    client: TestClient,
+    fake_smtp: type[_FakeSMTPClient],
+    smtp_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _restore_real_sender(monkeypatch)
+    fake_smtp.login_error = smtplib.SMTPAuthenticationError(535, b"denied")
+
+    failed = send_code(client)
+
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "MODEL_UNAVAILABLE"
+    assert code_rows()[0].consumed_at is not None
+
+    # 鉴权恢复后立即允许重发（不被 60 秒重发节流锁住）。
+    def _capture(*, email: str, code: str, ttl_seconds: int) -> None:
+        _CODES[email.strip().casefold()] = code
+
+    monkeypatch.setattr(verification, "send_verification_code_email", _capture)
+    assert send_code(client).status_code == 200

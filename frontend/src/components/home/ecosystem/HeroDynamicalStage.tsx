@@ -5,8 +5,7 @@
  * 右侧：R1 3D 阻尼波动场 × R3 二阶系统相轨演化融合舞台，自动周期性平滑演化参数
  */
 import markUrl from '@/assets/brand/wanxiang-mark.png';
-import { useId, useLayoutEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useReducedMotion } from '@/hooks/useMotionPreference';
 import styles from './HeroDynamicalStage.module.css';
 
@@ -113,7 +112,7 @@ function buildWavePath(t: number, zeta: number, omega: number): string {
   return d;
 }
 
-export function HeroDynamicalStage(): JSX.Element {
+export function HeroDynamicalStage({actions}: {actions: ReactNode}): JSX.Element {
   const reducedMotion = useReducedMotion();
   const gradId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -545,14 +544,7 @@ export function HeroDynamicalStage(): JSX.Element {
             <strong className="keep-together">通文册</strong>让静态课件也能交互演示。
           </p>
 
-          <div className={styles.actions}>
-            <Link className="btn btn--primary" to="/workshop">
-              进入定象坊 <span aria-hidden="true">↗</span>
-            </Link>
-            <Link className="btn" to="/living">
-              打开通文册 <span aria-hidden="true">↗</span>
-            </Link>
-          </div>
+          <div className={styles.actions}>{actions}</div>
 
           <div className={styles.pillars}>
             <div className={styles.pillar}>

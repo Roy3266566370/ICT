@@ -288,6 +288,30 @@ export async function recordPptAiArtifactAcceptance(
 }
 
 export type { PageLabParam, PageLab } from '../ppt-ai/pageLabTypes';
+import type { PageLab } from '../ppt-ai/pageLabTypes';
+
+export interface AiRecommendedPage {
+  page_no: number;
+  title: string;
+  reason: string;
+  has_cached_lab: boolean;
+}
+
+export function getAiRecommendations(materialId: string) {
+  return requestJson<{material_id: string; total_pages: number; recommended_pages: AiRecommendedPage[]}>(
+    `${materialPath(materialId)}/ai-recommendations`,
+  );
+}
+
+const pageLabPath = (materialId: string, pageNo: number) => `${materialPath(materialId)}/pages/${pageNo}/ai-lab`;
+
+export function getPageLabStage(materialId: string, pageNo: number, signal: AbortSignal) {
+  return requestJson<{stage: number | null}>(`${pageLabPath(materialId, pageNo)}?progress_only=true`, {signal});
+}
+
+export function createPageLab(materialId: string, pageNo: number, force = false) {
+  return post<{lab: PageLab; cached: boolean}>(pageLabPath(materialId, pageNo), {force});
+}
 
 export async function getPptAiCapabilities(): Promise<{
   enabled: boolean;

@@ -95,7 +95,7 @@ def test_validate_lab_rejects_drag_handle_with_unknown_param():
         )
 
 
-def test_generate_page_lab_passes_vision_image_and_falls_back_cleanly(monkeypatch):
+def test_generate_page_lab_passes_vision_image_and_falls_back_cleanly():
     captured: list[dict] = []
 
     class FakeClient:
@@ -106,10 +106,17 @@ def test_generate_page_lab_passes_vision_image_and_falls_back_cleanly(monkeypatc
         def available(self):
             return True
 
+        def has_vision_target(self):
+            return self._vision_ok
+
         def generate_json(self, task, payload, version, budget, **kwargs):
             budget.used_calls += 1
             captured.append({"payload": payload, "image_urls": kwargs.get("image_urls")})
+            if task == "page_lab_vision_describe":
+                return SimpleNamespace(data={"has_figure": True, "symbols": ["b₂"]}, model="test-vision")
             return SimpleNamespace(
+                model="test-model",
+                finish_reason="stop",
                 data={
                     "title": "视觉融合演示",
                     "summary": "随时间展示向量伸缩",
@@ -135,16 +142,89 @@ def test_generate_page_lab_passes_vision_image_and_falls_back_cleanly(monkeypatc
     }
 
     # 1. 视觉模型可用：传递 image_urls，且 payload["page"] 中不含内部 _image_data_uri
-    monkeypatch.setattr("app.model_profiles.vision_profile", lambda _s: SimpleNamespace(available=True))
     lab_vision = generate_page_lab(context, client=FakeClient(vision_ok=True))
     assert lab_vision["version"] == PAGE_LAB_VERSION
-    assert captured[-1]["image_urls"] == ["data:image/jpeg;base64,FAKE_IMG"]
+    assert captured[-2]["image_urls"] == ["data:image/jpeg;base64,FAKE_IMG"]
+    assert captured[-1]["image_urls"] is None
+    assert lab_vision["verification"]["visual_brief_used"] is True
+    assert lab_vision["verification"]["ai_proposal"]["vision_model"] == "test-vision"
     assert "_image_data_uri" not in captured[-1]["payload"]["page"]
     assert captured[-1]["payload"]["page"]["figure_summary"][0]["id"] == "b2"
 
     # 2. 视觉模型未配置：平滑降级为纯文本（image_urls 为 None），仍保留 figure_summary 与 relations_summary
-    monkeypatch.setattr("app.model_profiles.vision_profile", lambda _s: SimpleNamespace(available=False))
     lab_text = generate_page_lab(context, client=FakeClient(vision_ok=False))
     assert lab_text["version"] == PAGE_LAB_VERSION
+    assert lab_text["verification"]["visual_brief_used"] is False
     assert captured[-1]["image_urls"] is None
     assert captured[-1]["payload"]["page"]["relations_summary"][0]["kind"] == "basis_decompose"
+
+
+def test_collect_page_context_loads_rendered_page_image_from_manifest_and_fallback(tmp_path, monkeypatch):
+    import json
+    from PIL import Image
+    from app import render as render_pkg
+    from app.db.models import ElementRecord, PageRecord
+    from app.documents import store
+    from app.ppt_ai.page_lab import collect_page_context
+
+    renders_root = tmp_path / "renders"
+    monkeypatch.setattr(render_pkg, "RENDERS_DIR", renders_root)
+    monkeypatch.setattr(store, "read_document", lambda _: None)
+
+    mat_id = "mat_vision_ctx"
+    pdir = renders_root / mat_id / "pages"
+    pdir.mkdir(parents=True)
+    Image.new("RGB", (640, 360), (20, 90, 180)).save(pdir / "s01.png")
+    Image.new("RGB", (640, 360), (180, 40, 40)).save(pdir / "s02_v2.png")
+    Image.new("RGB", (640, 360), (240, 240, 240)).save(pdir / "s02_erased.png")
+    Image.new("RGB", (640, 360), (30, 140, 60)).save(pdir / "s03.png")
+
+    (renders_root / mat_id / "render.json").write_text(
+        json.dumps(
+            {
+                "pages": [
+                    {"page_no": 1, "file": "pages/s01.png"},
+                    {"page_no": 2, "file": "pages/s02_v2.png", "erased_file": "pages/s02_erased.png"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class FakeDB:
+        def __init__(self, page_no: int):
+            self.page_no = page_no
+            self.calls = 0
+
+        def scalars(self, _):
+            self.calls += 1
+            if self.calls == 1:
+                return [PageRecord(material_id=mat_id, page_no=self.page_no, title=f"第{self.page_no}页", paragraphs=["内容"])]
+            return [ElementRecord(material_id=mat_id, page_no=self.page_no, text="示例公式 y = ax + b")]
+
+    # 1. 从 render.json 读取整页截图（包含修订版本号 s02_v2.png）
+    ctx1 = collect_page_context(FakeDB(1), mat_id, 1, "测试课件")
+    assert ctx1["_image_data_uri"].startswith("data:image/jpeg;base64,")
+    ctx2 = collect_page_context(FakeDB(2), mat_id, 2, "测试课件")
+    assert ctx2["_image_data_uri"].startswith("data:image/jpeg;base64,")
+    assert ctx2["_image_data_uri"] != ctx1["_image_data_uri"]
+
+    # 2. render.json 未登记第 3 页时，兜底扫描 pages/s03.png
+    ctx3 = collect_page_context(FakeDB(3), mat_id, 3, "测试课件")
+    assert ctx3["_image_data_uri"].startswith("data:image/jpeg;base64,")
+
+    # 3. scene_page 重排页码（source_page_no=1）时按原稿页取图
+    monkeypatch.setattr(
+        store,
+        "read_document",
+        lambda _: {"pages": [{"page_no": 2, "source_page_no": 1, "nodes": [{"type": "text", "text": "重排页"}]}]},
+    )
+    ctx_reordered = collect_page_context(FakeDB(2), mat_id, 2, "测试课件")
+    assert ctx_reordered["_image_data_uri"] == ctx1["_image_data_uri"]
+
+    # 4. 只有擦除图、没有原页图时不误读擦除图
+    (pdir / "s04_erased.png").write_bytes((pdir / "s02_erased.png").read_bytes())
+    monkeypatch.setattr(store, "read_document", lambda _: None)
+    ctx4 = collect_page_context(FakeDB(4), mat_id, 4, "测试课件")
+    assert "_image_data_uri" not in ctx4
+

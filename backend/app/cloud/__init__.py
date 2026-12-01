@@ -6,12 +6,15 @@
 3. 提供只读脱敏探活状态，便于云端运维自检与健康监控。
 """
 
+from .ai_rate_limit import enforce_ai_rate_limit, extract_client_ip
 from .dcs_redis import DcsRedisClient, get_redis_client, reset_redis_client
 from .obs_storage import ObsStorageClient, get_obs_client, reset_obs_client
 
 __all__ = [
     "DcsRedisClient",
     "ObsStorageClient",
+    "enforce_ai_rate_limit",
+    "extract_client_ip",
     "get_obs_client",
     "get_redis_client",
     "reset_obs_client",

@@ -29,3 +29,32 @@ test('发布快照可以整理重叠积木，刷新后仍显示原布局', async
   await expect(first).toHaveCSS('top', '60px');
   await expect(second).toHaveCSS('top', '60px');
 });
+
+test('只读分享可调滑杆并实时重算矩阵图形', async ({page}) => {
+  await page.route('**/api/v1/work-shares/slider-test', route => route.fulfill({
+    json: {data: {
+      share_id: 'slider-test', title: '矩阵变换分享',
+      document: {
+        version: 1, title: '矩阵变换分享', zoom: 1, strokes: [],
+        nodes: [
+          {id: 'angle', type: 'slider', x: 40, y: 60, params: {v: 0, min: 0, max: 1, step: .1}},
+          {id: 'rotor', type: 'rotor', x: 290, y: 60, params: {}},
+          {id: 'view', type: 'transformView', x: 550, y: 60, params: {}},
+        ],
+        wires: [
+          {id: 'angle-to-rotor', from: 'angle', to: 'rotor'},
+          {id: 'rotor-to-view', from: 'rotor', to: 'view'},
+        ],
+      },
+    }},
+  }));
+  await page.goto('/work-shares/slider-test');
+  const slider = page.getByRole('slider', {name: '滑杆值'});
+  const arrow = page.getByRole('img', {name: '矩阵作用的网格与单位圆'}).locator('line[stroke="#4F46E5"]');
+  await expect(arrow).toHaveAttribute('x2', '320');
+  await slider.press('ArrowRight');
+  await expect(slider).toHaveValue('0.1');
+  await expect(arrow).not.toHaveAttribute('x2', '320');
+  await expect(page.locator('[data-node-resize]')).toHaveCount(0);
+  await expect(page.locator('[data-node]').getByRole('button', {name: '×', exact: true})).toHaveCount(0);
+});

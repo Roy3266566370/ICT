@@ -6,6 +6,7 @@ from fastapi import APIRouter,BackgroundTasks,Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import update
+from ..cloud import enforce_ai_rate_limit
 from . import API_PREFIX,DBDep,SessionDep,WriteDep,ok,owned_material
 from ..db.models import MaterialRecord
 from ..documents.store import DocumentConflict,patch_document,read_document,reinteract_page
@@ -57,7 +58,10 @@ def vectorize_document_figure(material_id:str,page_no:int,element_id:str,payload
         raise missing_field('图片标识无效')
     try:
         ensure_document(material_id,material.title)
-        result=vectorize(material_id,page_no,element_id,**payload.model_dump())
+        result=vectorize(
+            material_id,page_no,element_id,**payload.model_dump(),
+            before_model=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="document_ai"),
+        )
     except DocumentConflict as error:
         current=read_document(material_id) or {}
         raise version_conflict(str(error),current_revision=current.get('revision')) from error
@@ -94,6 +98,7 @@ def create_inline_diagram(material_id:str,page_no:int,payload:DiagramRequest,req
     try:
         if payload.ai:
             context=collect_page_context(db,material_id,page_no,material.title)
+            enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="document_ai")
             diagram=generate_inline_diagram(context,client=PPTAIClient(),instruction=payload.text)
         else:
             diagram=diagram_from_text(payload.text)
@@ -121,6 +126,7 @@ def suggest_document_relations(material_id:str,page_no:int,payload:RelationSugge
             selected_node_ids=payload.selected_node_ids,
             expected_revision=payload.expected_revision,
             force=payload.force,
+            before_model=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="document_ai"),
         )
     except DocumentConflict as error:
         current=read_document(material_id) or {}

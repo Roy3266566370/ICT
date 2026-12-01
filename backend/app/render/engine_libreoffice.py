@@ -100,12 +100,19 @@ def _convert_to_pdf(soffice: str, source: Path, work_dir: Path, timeout_s: float
         str(source),
     ]
     logger.info("LibreOffice 转换：%s", " ".join(command[-3:]))
+    env = None
+    if os.name != "nt":
+        env = dict(os.environ)
+        env["HOME"] = str(work_dir)
+        env["XDG_CONFIG_HOME"] = str(work_dir / ".config")
+        env["XDG_CACHE_HOME"] = str(work_dir / ".cache")
     try:
         completed = subprocess.run(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout_s,
+            env=env,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:

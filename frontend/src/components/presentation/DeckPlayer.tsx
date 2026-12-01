@@ -9,7 +9,7 @@ import { useDeckValues } from './useDeckValues';
 import styles from './DeckPlayer.module.css';
 import {ScenePageView} from '@/components/editor/ScenePageView';
 import type {SceneDocument,ScenePage} from '@/document/types';
-import {getDocument,prepareDocumentPage} from '@/api/documents';
+import {ensureDocumentPagesReady,getDocument} from '@/api/documents';
 import {fitZoom,stepZoom,wheelZoom} from '@/components/ui/zoom';
 import {defaultPresetsForTemplate, WORKSHOP_PRESET_PREVIEW_EVENT} from '@/canvas/pluginPresets';
 import { PublishDialog } from '@/components/plaza/PublishDialog';
@@ -212,7 +212,9 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
   }, [pages, sceneDocument]);
   const railPages = useMemo<ThumbnailRailItem[]>(() => pages.map((item, ordinal) => {
     const edited = sceneDocument?.pages.find(p => p.page_no === item.page_no && (p.modified || !item.image_url) && p.preparation?.status === 'ready');
-    const label = (edited && sceneTitle(edited)) || item.title || '';
+    const originalTitle = item.title?.trim();
+    const label = (originalTitle && !/^第\s*\d+\s*页$/.test(originalTitle) ? originalTitle : undefined)
+      || (edited && sceneTitle(edited)) || originalTitle || '';
     return {
       pageNo: item.page_no,
       label,
@@ -490,24 +492,11 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
 
   const ensureEditedPagesReady = async (): Promise<void> => {
     if (!materialId || !sceneDocument?.pages.some(page => page.modified)) return;
-    let document = await getDocument(materialId);
+    const document = await getDocument(materialId);
     const pending = document.pages.filter(page => page.modified && page.preparation?.status !== 'ready');
     if (!pending.length) return;
     setMessage(`正在准备 ${pending.length} 个改动页的对象，完成后会自动继续…`);
-    await Promise.all(pending.map(page => prepareDocumentPage(materialId, page.page_no)));
-    const deadline = Date.now() + 120000;
-    while (Date.now() < deadline) {
-      await new Promise(resolve => window.setTimeout(resolve, 1200));
-      document = await getDocument(materialId);
-      const modified = document.pages.filter(page => page.modified);
-      const failed = modified.find(page => {
-        const status = page.preparation?.status;
-        return status === 'failed' || (status === 'unprepared' && (page.preparation?.errors?.length ?? 0) > 0);
-      });
-      if (failed) throw new Error(`第 ${failed.page_no} 页对象准备失败，请进入自由编辑重试`);
-      if (modified.every(page => page.preparation?.status === 'ready')) return;
-    }
-    throw new Error('页面对象准备耗时较长，请稍后重试');
+    await ensureDocumentPagesReady(materialId, document, pending.map(page => page.page_no));
   };
   const [publishOpen, setPublishOpen] = useState(false);
   const publish = async (options?: ListingOptions) => {

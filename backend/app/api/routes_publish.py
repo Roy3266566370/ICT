@@ -581,6 +581,9 @@ def build_snapshot(
     spec_payload = read_ispec_payload(material.id) or {}
     layouts = spec_payload.get("page_layouts", [])
     by_no = {item.get("page_no"): item for item in layouts}
+    parsed_titles = dict(db.execute(
+        select(PageRecord.page_no, PageRecord.title).where(PageRecord.material_id == material.id)
+    ).all())
     existing = {page['page_no'] for page in pages}
     for page_no in by_no:
         if page_no not in existing:
@@ -590,7 +593,7 @@ def build_snapshot(
         page["width"] = layout.get("width") or 12192000
         page["height"] = layout.get("height") or 6858000
         page["elements"] = layout.get("elements", [])
-        page["title"] = layout.get("title") or f'第 {page["page_no"]} 页'
+        page["title"] = layout.get("title") or parsed_titles.get(page["page_no"])
     # PPT AI：发布时冻结选定的完整 bundle + branch；没有新交互时保持旧材料行为。
     if selection is not None:
         from ..ppt_ai.learning_publish import PublishSelectionError, freeze_for_selection
@@ -623,9 +626,18 @@ def build_snapshot(
                 experiment_ids=[],
             )
             if frozen is not None:
-                current_revision = int((read_document(material.id) or {}).get('revision') or 0)
+                document = read_document(material.id) or {}
+                current_revision = int(document.get('revision') or 0)
                 if frozen.document_revision != current_revision:
-                    raise missing_field('交互 bundle 基于旧文档版本；请重新识别/编译后再发布')
+                    mounted_lab = any(
+                        node.get('type') == 'demo' and node.get('demo') and not node.get('deleted') and not node.get('hidden')
+                        and str(node.get('id', '')).startswith('u_lab_')
+                        for page in document.get('pages', []) for node in page.get('nodes', [])
+                    )
+                    if not mounted_lab:
+                        raise missing_field('交互 bundle 基于旧文档版本；请重新识别/编译后再发布')
+                    # Default delivery can publish the current scene lab without projecting a stale learning bundle.
+                    frozen = None
             ppt_ai_snapshot = public_projection(frozen)
         except SnapshotConflict as error:
             raise missing_field(str(error)) from error
@@ -640,7 +652,11 @@ def build_snapshot(
         if page['page_no'] in edited:
             scene=edited[page['page_no']]
             # An edited page is delivered exclusively through its current scene.
-            page.update(image=None,erased_image=None,elements=[],title=next((n['text'][:80] for n in scene['nodes'] if n.get('text')),f'第 {page["page_no"]} 页'))
+            source_page = scene.get('source_page_no', page['page_no'])
+            scene_title = next((node['text'][:80] for node in scene['nodes']
+                                if node.get('type') == 'text' and node.get('text', '').strip()), None)
+            page.update(image=None, erased_image=None, elements=[],
+                        title=parsed_titles.get(source_page) or page.get('title') or scene_title)
     regions=[r for r in regions if r.get('page') not in edited]
     order=(scene_document or {}).get('page_order')
     if order:

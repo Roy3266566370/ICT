@@ -22,12 +22,14 @@ export function LabCanvas({
   values,
   identity,
   editable = true,
+  fitDialog = false,
   onParamChange,
 }: {
   lab: PageLab;
   values: Values;
   identity?: string;
   editable?: boolean;
+  fitDialog?: boolean;
   onParamChange?: (patch: Values) => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -82,7 +84,7 @@ export function LabCanvas({
       program:lab.program, input:values, timeoutMs:RUN_TIMEOUT_MS};
     target.postMessage(init, '*');
   }, [loaded, failed, values, lab.program, artifactId, revision, generation, stop]);
-  return <div className={styles.stage}>
+  return <div className={styles.stage} data-wide={fitDialog || undefined}>
     {!failed && <iframe ref={iframeRef} className={styles.iframe} sandbox="allow-scripts"
       referrerPolicy="no-referrer" title="AI 交互隔离沙箱" tabIndex={-1} aria-hidden="true"
       srcDoc={SANDBOX_SRCDOC} onLoad={() => setLoaded(true)} />}

@@ -8,6 +8,6 @@ export function isInteractiveSlide(nodes: readonly SceneNode[] = []): boolean {
     if (node.type === 'vector') {
       return (!node.locked && node.viewer_editable !== false) || (node.style?.anim_step ?? 0) > 0;
     }
-    return interactiveTypes.has(node.type);
+    return (node.type === 'demo' && Boolean(node.demo)) || interactiveTypes.has(node.type);
   });
 }

@@ -1,8 +1,12 @@
 /**
  * HomePage.tsx —— 万象首页（围绕定象坊 × 通文册生态闭环构建）
  */
-import { useEffect, useLayoutEffect } from 'react';
-import { Link, useLocation, useNavigationType } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { errorMessage } from '@/api/client';
+import { uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
+import matrixSample from '@/assets/samples/matrix.pptx?url';
+import roiSample from '@/assets/samples/roi.pptx?url';
 
 import markUrl from '@/assets/brand/wanxiang-mark.png';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
@@ -15,13 +19,65 @@ import './HomeRedesign.css';
 
 const WORKSHOP_TEMPLATES = [
   { label: '斜率场与 RK4', to: '/canvas?template=ch07-ode-dynamics' },
-  { label: '积分与 FTC', to: '/canvas?template=ch04-integrals' },
-  { label: 'CPU 调度', to: '/canvas?template=os01-process-sched' },
-  { label: '梯度下降', to: '/canvas?template=dl-mlp-backprop' },
-  { label: '树 · 哈夫曼 · AVL', to: '/canvas?template=ds02-trees' },
+  { label: '矩阵空间变换', to: '/canvas?template=la01-matrix-det-basis' },
+  { label: '梯度下降地形', to: '/canvas?template=dl-mlp-backprop' },
+  { label: '单位经济与敏感性热图', to: '/canvas?template=biz01-unit-economics' },
 ] as const;
 
 const HOME_SCROLL_KEY = 'xiangsheng.home.scrollY';
+const SAMPLES = [
+  {url: matrixSample, title: '线性代数 · 矩阵变换'},
+  {url: roiSample, title: '商业预算与 ROI 敏感性推演'},
+];
+
+function HomeUpload() {
+  const navigate = useNavigate();
+  const input = useRef<HTMLInputElement>(null);
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
+
+  const upload = async (getFiles: () => Promise<File[]>) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true); setError('');
+    try { navigate(await uploadTeachingMaterial(await getFiles())); }
+    catch (failure) { setError(errorMessage(failure)); }
+    finally { pending.current = false; setBusy(false); }
+  };
+
+  return <div className="hero-upload">
+    <button className="btn btn--primary hero-upload__drop" type="button" disabled={busy}
+      data-dragging={dragging || undefined}
+      onClick={() => input.current?.click()}
+      onDragOver={event => { event.preventDefault(); setDragging(true); }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={event => {
+        event.preventDefault(); setDragging(false);
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length) void upload(async () => files);
+      }}>{busy ? '正在导入课件…' : '点击或拖入 PPTX / PDF / 图片'}</button>
+    <input ref={input} type="file" accept={WORKBENCH_UPLOAD_ACCEPT} hidden
+      onChange={event => {
+        const files = Array.from(event.target.files ?? []);
+        event.target.value = '';
+        if (files.length) void upload(async () => files);
+      }}/>
+    <p>上传原稿，生成可调参、可核查的 AI 实验。</p>
+    <div className="hero-upload__samples" role="group" aria-label="一键盲测样本">
+      <span>盲测样本</span>
+      {SAMPLES.map(sample => <button type="button" key={sample.url} disabled={busy} onClick={() => void upload(async () => {
+        const response = await fetch(sample.url);
+        if (!response.ok) throw new Error('样本载入失败，请重试。');
+        return [new File([await response.blob()], `${sample.title}.pptx`, {
+          type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        })];
+      })}>{sample.title}</button>)}
+    </div>
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
 
 export function HomePage(): JSX.Element {
   const location = useLocation();
@@ -61,7 +117,7 @@ export function HomePage(): JSX.Element {
       <div className="wx-home">
         <main id="top">
           {/* 1. HERO：「一式定象，万象皆通」建筑高对比 Slogan + 波动场×相轨演化自动舞台 */}
-          <HeroDynamicalStage />
+          <HeroDynamicalStage actions={<HomeUpload />}/>
 
           {/* 2. §01 新人引导式动态剧场 */}
           <GuidedWalkthrough />

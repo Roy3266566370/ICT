@@ -24,7 +24,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Mapping
+from time import perf_counter
+from typing import Any, Callable, Mapping
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,7 +34,7 @@ from ..db.models import ElementRecord, PageRecord
 from ..settings import DATA_DIR
 from .client import PPTAIClient, PPTAIError
 from .contracts import ContractError, validate_view_ast
-from .generated_views import GeneratedViewError, validate_program_static
+from .generated_views import FORBIDDEN_PROGRAM_TOKENS, GeneratedViewError, validate_program_static
 from .types import CallBudget
 from .util import hash_json, now_iso
 
@@ -258,12 +259,83 @@ def _summarize_relations(scene_page: Mapping[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-def _encode_page_image_data_uri(page: PageRecord, *, max_side: int = 1024) -> str | None:
-    """将当前页底图缩放至 max_side 以内并编码为 data URI，供视觉模型看图生成演示。"""
-    raw_path = getattr(page, "image_path", None)
-    if not raw_path:
+def _resolve_rendered_page_image(
+    material_id: str,
+    page_no: int,
+    *,
+    scene_page: Mapping[str, Any] | None = None,
+) -> Path | None:
+    """定位指定页的整页渲染底图（render.json → 扫描 pages 目录；排除擦除底图）。"""
+    from ..render import PAGE_IMAGE_PATTERN, existing_page_images, pages_dir, read_render_manifest
+
+    base = pages_dir(material_id).resolve()
+
+    def _safe_page_file(raw_name: Any) -> Path | None:
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            return None
+        file_name = Path(raw_name).name
+        match = PAGE_IMAGE_PATTERN.fullmatch(file_name)
+        if match is None or match.group("erased"):
+            return None
+        candidate = (base / file_name).resolve()
+        try:
+            candidate.relative_to(base)
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() else None
+
+    target_page_no = page_no
+    if isinstance(scene_page, Mapping):
+        for node in scene_page.get("nodes") or []:
+            if isinstance(node, Mapping) and not node.get("deleted") and not node.get("hidden"):
+                candidate = _safe_page_file(node.get("render_file"))
+                if candidate is not None:
+                    return candidate
+        source_no = scene_page.get("source_page_no")
+        if isinstance(source_no, int) and not isinstance(source_no, bool) and source_no > 0:
+            target_page_no = source_no
+
+    manifest = read_render_manifest(material_id)
+    if isinstance(manifest, Mapping):
+        for entry in manifest.get("pages") or []:
+            if not isinstance(entry, Mapping):
+                continue
+            try:
+                entry_page_no = int(entry.get("page_no") or 0)
+            except (TypeError, ValueError):
+                continue
+            if entry_page_no != target_page_no:
+                continue
+            candidate = _safe_page_file(entry.get("file"))
+            if candidate is not None:
+                return candidate
+
+    matches: list[tuple[int, Path]] = []
+    for path in existing_page_images(material_id):
+        match = PAGE_IMAGE_PATTERN.fullmatch(path.name)
+        if match is None or match.group("erased") or int(match.group("page_no")) != target_page_no:
+            continue
+        rev_match = re.search(r"_v(\d+)\.png$", path.name)
+        revision = int(rev_match.group(1)) if rev_match else 0
+        matches.append((revision, path))
+    if matches:
+        matches.sort(key=lambda item: item[0], reverse=True)
+        return matches[0][1]
+    return None
+
+
+def _encode_page_image_data_uri(
+    material_id: str,
+    page_no: int,
+    *,
+    scene_page: Mapping[str, Any] | None = None,
+    max_side: int = 1024,
+) -> str | None:
+    """将当前页整页底图缩放至 max_side 以内并编码为 data URI，供视觉模型看图生成演示。"""
+    path = _resolve_rendered_page_image(material_id, page_no, scene_page=scene_page)
+    if path is None:
         return None
-    return encode_image_data_uri(Path(str(raw_path)), max_side=max_side)
+    return encode_image_data_uri(path, max_side=max_side)
 
 
 def encode_image_data_uri(path: Path, *, max_side: int = 1024) -> str | None:
@@ -314,6 +386,7 @@ def collect_page_context(db: Session, material_id: str, page_no: int, material_t
         body = "\n".join(page.paragraphs or [])[:MAX_TEXT_CHARS]
     figure_summary: list[dict[str, Any]] = []
     relations_summary: list[dict[str, Any]] = []
+    scene_page: Mapping[str, Any] | None = None
     try:
         from ..documents.store import read_document
         scene_doc = read_document(material_id)
@@ -348,7 +421,7 @@ def collect_page_context(db: Session, material_id: str, page_no: int, material_t
                 body = f"{body}\n{vec_note}".strip()[:MAX_TEXT_CHARS]
     except Exception:  # noqa: BLE001
         pass
-    image_data_uri = _encode_page_image_data_uri(page)
+    image_data_uri = _encode_page_image_data_uri(material_id, page_no, scene_page=scene_page)
     neighbours = {
         "previous_title": _clip(pages[page_no - 1].title, 60) if page_no - 1 in pages else "",
         "next_title": _clip(pages[page_no + 1].title, 60) if page_no + 1 in pages else "",
@@ -532,7 +605,8 @@ def _visual_state_without_text(value: Any) -> Any:
     return value
 
 
-def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, Any] | None = None) -> None:
+def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, Any] | None = None,
+            *, on_view_validation: Callable[[], None] | None = None) -> dict[str, Any] | None:
     """在最小权限隔离 Node 子进程中探测参数与时间边界；仅旧版无时间轴实验允许缺少 Node。"""
 
     node = shutil.which("node")
@@ -540,7 +614,7 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
         if timeline is not None:
             raise PageLabError("时间轴程序需要 Node 完成服务端试运行")
         logger.info("未找到 node，跳过交互程序的服务端试运行")
-        return
+        return None
     inputs = _probe_inputs(params, timeline)
     job = json.dumps({"program": program, "inputs": inputs, "timeline": timeline is not None}, ensure_ascii=False)
     perm_flags = _node_permission_flags(node)
@@ -573,6 +647,8 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
     asts = result.get("asts")
     if not isinstance(asts, list) or len(asts) != len(inputs):
         raise PageLabError("程序试运行未返回全部样本的 ViewAST")
+    if on_view_validation is not None:
+        on_view_validation()
     valid_param_ids = {p["id"] for p in params}
     for ast in asts:
         try:
@@ -609,7 +685,20 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
                 raise PageLabError("调节参数滑块时图画视觉状态未发生任何变化，请让 params 参数真正控制图形几何、曲线或数据")
 
 
-def validate_lab(data: Mapping[str, Any], *, probe: bool = True) -> dict[str, Any]:
+    return {
+        "sandbox_dry_run": "passed",
+        "view_ast_valid": True,
+        "dynamic_response_verified": timeline is not None,
+        "tested_samples": len(inputs),
+        "node_count": len(asts[0]["nodes"]),
+        "drag_handle_count": sum(item.get("type") == "drag-handle" for item in asts[0].get("interactions", [])),
+    }
+
+
+def validate_lab(
+    data: Mapping[str, Any], *, probe: bool = True, telemetry: dict[str, Any] | None = None,
+    on_view_validation: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     program = data.get("program")
     if not isinstance(program, str) or "function render" not in program:
         raise PageLabError("program 必须定义 function render(input)")
@@ -628,7 +717,9 @@ def validate_lab(data: Mapping[str, Any], *, probe: bool = True) -> dict[str, An
     if not isinstance(public, list) or any(not isinstance(pid, str) or pid not in valid_ids for pid in public) or len(set(public)) != len(public):
         raise PageLabError("public_params 必须是不重复的有效参数 id 数组")
     if probe:
-        dry_run(program, params, timeline)
+        evidence = dry_run(program, params, timeline, on_view_validation=on_view_validation)
+        if telemetry is not None and evidence is not None:
+            telemetry.update(evidence)
     explain = data.get("explain")
     points = [_clip(str(item), 120) for item in explain[:4]] if isinstance(explain, list) else []
     return {
@@ -705,12 +796,14 @@ def generate_page_lab(
     *,
     client: PPTAIClient,
     max_attempts: int = 3,
+    on_stage: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """两段式生成按页 AI 交互实验：
     1. 阶段 1（可选，视觉模型）：仅看原页截图，输出精简图示结构与交互图画蓝图（visual_figure_brief）；
     2. 阶段 2（主力强代码文本模型）：基于页面文字 + 图示结构描述编写带交互图画的 render(input) 程序。
     """
 
+    started = perf_counter()
     if not client.available():
         raise PPTAIError("disabled", "未配置模型服务，无法生成交互")
     budget = CallBudget(max_calls=max_attempts)
@@ -719,13 +812,17 @@ def generate_page_lab(
     image_uri = context.get("_image_data_uri") if isinstance(context.get("_image_data_uri"), str) else None
     clean_page = {k: v for k, v in context.items() if not str(k).startswith("_")}
 
+    if on_stage is not None:
+        on_stage(2)
     # 阶段 1：视觉模型只负责“看图出图示结构描述”
     visual_brief, vision_model = _describe_page_figure(clean_page, image_uri or "", client=client)
     if visual_brief is not None:
         clean_page["visual_figure_brief"] = visual_brief
 
     # 阶段 2：主力强代码文本模型只负责“写交互图画程序”（不再重复传大图 Base64）
-    for _ in range(max_attempts):
+    for attempt in range(max_attempts):
+        if attempt and on_stage is not None:
+            on_stage(2)
         example = _timeline_example(clean_page)
         payload: dict[str, Any] = {
             "page": clean_page,
@@ -764,7 +861,13 @@ def generate_page_lab(
         try:
             if "timeline" not in response.data:
                 raise PageLabError("新生成的实验必须包含 timeline")
-            lab = validate_lab(response.data)
+            if on_stage is not None:
+                on_stage(3)
+            evidence: dict[str, Any] = {}
+            lab = validate_lab(
+                response.data, telemetry=evidence,
+                on_view_validation=(lambda: on_stage(4)) if on_stage is not None else None,
+            )
         except PageLabError as exc:
             last_error = feedback = str(exc)
             logger.info("page_lab 第 %d 次生成未通过校验：%s", budget.used_calls, exc)
@@ -782,6 +885,24 @@ def generate_page_lab(
                 "created_at": now_iso(),
             }
         )
+        lab["verification"] = {
+            "status": "passed",
+            "static_security_check": "passed",
+            "forbidden_apis_blocked": list(FORBIDDEN_PROGRAM_TOKENS),
+            **evidence,
+            "param_count": len(lab["params"]),
+            "timeline_stops": len(lab["timeline"]["stops"]),
+            "visual_brief_used": visual_brief is not None,
+            "cache_hit": response.finish_reason == "cached",
+            "duration_ms": round((perf_counter() - started) * 1000),
+            "ai_proposal": {
+                **lab["generator"],
+                "title": lab["title"],
+                "param_labels": [param["label"] for param in lab["params"]],
+                "source_page": context["page_no"],
+                "source_excerpt": _clip(str(context.get("page_text") or ""), 120),
+            },
+        }
         lab["content_hash"] = hash_json({key: lab[key] for key in ("program", "params", "timeline", "public_params")})
         return lab
     raise PageLabError(f"模型生成的交互未通过校验：{last_error}")

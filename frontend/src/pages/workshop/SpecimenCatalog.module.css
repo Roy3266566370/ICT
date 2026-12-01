@@ -316,3 +316,9 @@
 @media (max-width: 640px) {
   .pageStatus { width: 100%; text-align: center; margin-left: 0; }
 }
+
+.ecology { display: grid; gap: 8px; }
+.ecologyToggle {
+  justify-self: start; padding: 5px 10px; border: 1px solid #b6c6bc; border-radius: 8px;
+  background: #f4f8f4; color: #244940; cursor: pointer;
+}

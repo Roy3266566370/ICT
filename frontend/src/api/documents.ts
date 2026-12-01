@@ -16,3 +16,21 @@ export const prepareDocumentPage=(id:string,page:number)=>requestJson<{status:st
 export const reinteractDocumentPage=(id:string,page:number,revision:number)=>requestJson<{revision:number;page_no:number;refreshed_user_interactions:number;reinteraction_revision:number}>(
   `/api/v1/materials/${encodeURIComponent(id)}/document/pages/${page}/reinteract`,
   {method:'POST',body:JSON.stringify({expected_revision:revision})});
+
+export async function ensureDocumentPagesReady(id: string, initial: SceneDocument, numbers: number[]): Promise<SceneDocument> {
+  let document = initial;
+  const pending = initial.pages.filter(page => numbers.includes(page.page_no) && page.preparation?.status !== 'ready');
+  if (!pending.length) return document;
+  await Promise.all(pending.map(page => prepareDocumentPage(id, page.page_no)));
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => window.setTimeout(resolve, 1200));
+    document = await getDocument(id);
+    const selected = document.pages.filter(page => numbers.includes(page.page_no));
+    const failed = selected.find(page => page.preparation?.status === 'failed'
+      || (page.preparation?.status === 'unprepared' && (page.preparation.errors?.length ?? 0) > 0));
+    if (failed) throw new Error(`第 ${failed.page_no} 页对象准备失败，请进入自由编辑重试。`);
+    if (selected.every(page => page.preparation?.status === 'ready')) return document;
+  }
+  throw new Error('页面对象准备耗时较长，请稍后重试。');
+}

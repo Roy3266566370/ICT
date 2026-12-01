@@ -117,7 +117,7 @@ export function WorkshopPage(): JSX.Element {
                 以积木为语，<br /><span className={styles.titleHighlight}>定万物之象。</span>
               </h1>
               <p className={styles.lead}>
-                不止于数学、物理与算法——你可以拼装内置真内核<strong>积木</strong>，也可以用一句话自造任意领域的交互积木。连上线，规律就活起来；嵌进通文册，知识就成了可触摸的实验。
+                为陌生 PPT 定制交互组件。用自然语言让华为云 MaaS 搭建积木连线，让自定义规则在 300 ms 熔断沙箱中试跑，再一键嵌入通文册课件。
               </p>
               <div className={styles.headActions}>
                 <button type="button" className={styles.blankButton} {...routePrefetchHandlers('/canvas')} onClick={blank}>＋ 新建空白画布</button>

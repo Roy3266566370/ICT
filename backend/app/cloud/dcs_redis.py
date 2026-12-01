@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from ..settings import Settings, get_settings
 
@@ -25,6 +26,23 @@ logger = logging.getLogger(__name__)
 
 _CLIENT_LOCK = threading.Lock()
 _CLIENT_SINGLETON: DcsRedisClient | None = None
+
+# Keep the check and insertion in one Redis operation across workers.
+_SLIDING_RATE_LIMIT = """
+local key = KEYS[1]
+local cutoff = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+local count = redis.call('ZCARD', key)
+local limit = tonumber(ARGV[3])
+if count >= limit then
+    local index = count - limit
+    local next_slot = redis.call('ZRANGE', key, index, index, 'WITHSCORES')
+    return {0, math.max(1, math.ceil(tonumber(next_slot[2]) - cutoff))}
+end
+redis.call('ZADD', key, ARGV[2], ARGV[4])
+redis.call('EXPIRE', key, tonumber(ARGV[5]))
+return {1, 0}
+"""
 
 
 def _redact_redis_target(settings: Settings) -> str:
@@ -54,6 +72,7 @@ class DcsRedisClient:
         self._misses = 0
         self._sets = 0
         self._errors = 0
+        self._rate_limited_count = 0
         self._raw: Any = None
         self._init_error: str = ""
         self._configured = bool(
@@ -189,21 +208,13 @@ class DcsRedisClient:
         digest = hashlib.sha256(f"{scope}:{identifier}".encode("utf-8")).hexdigest()[:32]
         full_key = self._full_key("ratelimit", f"{scope}:{digest}")
         try:
-            pipe = self._raw.pipeline()
-            pipe.zremrangebyscore(full_key, 0, cutoff)
-            pipe.zcard(full_key)
-            pipe.zrange(full_key, 0, 0, withscores=True)
-            _, count, oldest = pipe.execute()
-            if int(count) >= limit:
-                earliest = float(oldest[0][1]) if oldest else now
-                retry_after = max(1, int(earliest + window_s - now))
-                return False, retry_after
-            member = f"{now:.6f}:{time.monotonic_ns()}"
-            pipe = self._raw.pipeline()
-            pipe.zadd(full_key, {member: now})
-            pipe.expire(full_key, int(window_s) + 5)
-            pipe.execute()
-            return True, 0
+            allowed, retry_after = self._raw.eval(
+                _SLIDING_RATE_LIMIT, 1, full_key, cutoff, now, limit, uuid4().hex, window_s + 5,
+            )
+            if not allowed:
+                with self._stats_lock:
+                    self._rate_limited_count += 1
+            return bool(allowed), int(retry_after)
         except Exception as exc:  # noqa: BLE001
             with self._stats_lock:
                 self._errors += 1
@@ -215,6 +226,7 @@ class DcsRedisClient:
 
         with self._stats_lock:
             hits, misses, sets, errors = self._hits, self._misses, self._sets, self._errors
+            rate_limited_count = self._rate_limited_count
         total = hits + misses
         hit_rate = round(hits / total, 4) if total > 0 else 0.0
         base: dict[str, Any] = {
@@ -231,6 +243,7 @@ class DcsRedisClient:
             "cache_sets": sets,
             "cache_hit_rate": hit_rate,
             "errors": errors,
+            "rate_limited_count": rate_limited_count,
         }
         if not self.enabled:
             if self._init_error:

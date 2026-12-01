@@ -3,7 +3,7 @@
     万象 WANXIANG —— 本地代码一键增量同步并部署到华为云 Flexus L 主机。
 
 .DESCRIPTION
-    1. 仅上传改动所需代码与产物，绝不覆盖云端 `/opt/xiangsheng/.env`、`backend/data/` 与服务端定制 Dockerfile；
+    1. 仅上传改动所需代码与产物，保留云端 .env、持久化数据及定制 Dockerfile。后端发布使用由定制 Dockerfile 派生的 Node 沙箱镜像定义；
     2. 前端构建固定在本地电脑执行（避免 2C4G 云主机 Node 编译内存不足），仅上传编译后的 `frontend/dist` 与离线运行时；
     3. 自动重建并重启对应 Docker 容器，等待健康检查通过，最后自动请求公网首页与 `/api/v1/health/cloud` 做连通性验收。
 
@@ -107,7 +107,7 @@ $ServiceArg = $Services -join " "
 Write-Host "`n[2/4] 打包增量代码（自动排除 .env / backend/data / node_modules / __pycache__）..." -ForegroundColor Yellow
 
 $PackScript = @'
-import io, os, pathlib, subprocess, sys, tarfile
+import io, os, pathlib, shlex, subprocess, sys, tarfile
 
 repo = pathlib.Path(sys.argv[1])
 sync_backend = sys.argv[2] == "1"
@@ -161,6 +161,14 @@ if not unique:
     print("未找到任何待同步文件，请确认 frontend/dist 是否已构建。", file=sys.stderr)
     raise SystemExit(1)
 
+if dry_run:
+    print(f"  待同步 {len(unique)} 个文件")
+    for p in unique[:30]:
+        print("   -", p.relative_to(repo.resolve()).as_posix())
+    if len(unique) > 30:
+        print(f"   ... 其余 {len(unique) - 30} 个文件已省略")
+    raise SystemExit(0)
+
 buf = io.BytesIO()
 with tarfile.open(fileobj=buf, mode="w:gz") as tf:
     for p in unique:
@@ -173,19 +181,74 @@ with tarfile.open(fileobj=buf, mode="w:gz") as tf:
 
 payload = buf.getvalue()
 print(f"  已打包 {len(unique)} 个文件，压缩体积 {len(payload) / 1024:.1f} KB")
-if dry_run:
-    for p in unique[:30]:
-        print("   -", p.relative_to(repo.resolve()).as_posix())
-    if len(unique) > 30:
-        print(f"   ... 其余 {len(unique) - 30} 个文件已省略")
-    raise SystemExit(0)
 
 clean_frontend_cmd = f"rm -rf {remote_dir}/frontend/dist && " if sync_frontend else ""
+compose = "docker compose --env-file .env -f deploy/docker-compose.yml"
+prepare_backend = ""
+if sync_backend:
+    # Derive a companion from the production Dockerfile and preserve its custom instructions.
+    node_stage = r"""awk '
+        NR==FNR {if (toupper($1)=="FROM") last=FNR; next}
+        {print}
+        FNR==last {
+            print "COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node"
+            print "RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 && rm -rf /var/lib/apt/lists/* && node --permission -e \"process.exit(0)\""
+        }
+        END {if (!last) exit 1}
+    ' deploy/Dockerfile.backend deploy/Dockerfile.backend"""
+    has_node = "grep -q 'COPY .* /usr/local/bin/node' deploy/Dockerfile.backend"
+    has_contracts = "grep -q '^COPY contracts/ /contracts/' deploy/Dockerfile.backend"
+    has_soffice = "grep -q 'libreoffice-impress' deploy/Dockerfile.backend"
+    derived = "deploy/Dockerfile.backend.pagelab"
+    # Flexus can reuse the verified official Linux binary when Docker Hub is unreachable.
+    node_asset = "deploy/ict-node-v22.23.5-linux-x64"
+    node_sha256 = "2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd"
+    has_verified_node = (
+        f"[ -f {node_asset} ] && "
+        f"printf '%s  %s\n' {node_sha256} {node_asset} | sha256sum --check --status"
+    )
+    lo_install_line = (
+        'RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then '
+        'sed -i "s|http://deb.debian.org|https://repo.huaweicloud.com|g" /etc/apt/sources.list.d/debian.sources; '
+        'fi && apt-get update && apt-get install -y --no-install-recommends '
+        'libreoffice-impress-nogui libreoffice-calc-nogui libreoffice-math-nogui '
+        'fonts-wqy-zenhei fonts-wqy-microhei fonts-dejavu-core fonts-liberation fonts-opensymbol fontconfig '
+        '&& fc-cache -f && rm -rf /var/lib/apt/lists/* && soffice --version'
+    )
+    inject_lo = (
+        f"LO_INSTALL_LINE={shlex.quote(lo_install_line)} "
+        "awk '!done && (/^COPY[ \\t]+backend\\// || /^USER[ \\t]/) "
+        "{print ENVIRON[\"LO_INSTALL_LINE\"]; done=1} {print} END {if (!done) exit 1}' "
+        f"{derived}.tmp > {derived}.lo && mv {derived}.lo {derived}.tmp"
+    )
+    prepare_backend = (
+        f" && if {has_node} && {has_contracts} && {has_soffice}; then "
+        "export BACKEND_DOCKERFILE=deploy/Dockerfile.backend; "
+        "else "
+        f"if {has_node}; then cp deploy/Dockerfile.backend {derived}.tmp; "
+        f"elif {has_verified_node}; then cp deploy/Dockerfile.backend {derived}.tmp"
+        f" && printf '\nCOPY {node_asset} /usr/local/bin/node\n' >> {derived}.tmp; "
+        f"else {node_stage} > {derived}.tmp; fi"
+        f" && {{ if ! {has_soffice}; then {inject_lo}; fi; }}"
+        f" && {{ if ! {has_contracts}; then printf '\nCOPY contracts/ /contracts/\n' >> {derived}.tmp; fi; }}"
+        f" && mv {derived}.tmp {derived}"
+        " && { if [ -f deploy/Dockerfile.backend.dockerignore ]; then "
+        f"cp deploy/Dockerfile.backend.dockerignore {derived}.dockerignore; "
+        f"elif [ -f .dockerignore ]; then cp .dockerignore {derived}.dockerignore; fi; }}"
+        f" && printf '\n!contracts/\n!contracts/**\n!deploy/\n!{node_asset}\n' >> {derived}.dockerignore"
+        f" && export BACKEND_DOCKERFILE={derived}; fi"
+    )
+service_flags = "" if sync_backend else "--no-deps "
 remote_cmd = (
     f"set -e; {clean_frontend_cmd}tar -xzf - -C {remote_dir}"
-    f" && cd {remote_dir}"
-    f" && docker compose --env-file .env -f deploy/docker-compose.yml up -d --build --wait {service_arg}"
-    f" && docker compose --env-file .env -f deploy/docker-compose.yml ps"
+    f" && cd {remote_dir}{prepare_backend}"
+    f" && {compose} up -d --build --wait {service_flags}{service_arg}"
+    + (f" && {compose} exec -T backend sh -c "
+       "'test -r /contracts/ppt-ai/manifest.schema.json && node --permission -p process.version"
+       " && soffice --version"
+       " && python -c \"from app.render import ENGINE_LIBREOFFICE, select_engine; c=select_engine(); print(c.as_dict()); assert c.engine==ENGINE_LIBREOFFICE\"'"
+       if sync_backend else "")
+    + f" && {compose} ps"
 )
 
 print(f"\n[3/4] 上传并重建云端容器 ({service_arg})...")
@@ -233,9 +296,14 @@ $BaseUrl = "http://${ServerHost}:${PublicPort}"
 $HomeResp = Invoke-WebRequest -Uri "$BaseUrl/" -TimeoutSec 10 -UseBasicParsing
 $CloudResp = Invoke-WebRequest -Uri "$BaseUrl/api/v1/health/cloud" -TimeoutSec 10 -UseBasicParsing
 $CloudData = ($CloudResp.Content | ConvertFrom-Json).data
+if ($CloudData.dcs_redis.connected -ne $true -or $CloudData.obs.connected -ne $true -or
+    $CloudData.maas_llm.provider -ne "maas" -or $CloudData.vision_model.provider -ne "maas") {
+    throw "云端验收失败：DCS Redis、OBS、MaaS 文本模型与 MaaS 视觉模型需全部通过。"
+}
 
 Write-Host "  [OK] 首页 $BaseUrl/ -> HTTP $($HomeResp.StatusCode)" -ForegroundColor Green
 Write-Host "  [OK] DCS Redis connected=$($CloudData.dcs_redis.connected) latency=$($CloudData.dcs_redis.latency_ms)ms" -ForegroundColor Green
 Write-Host "  [OK] OBS connected=$($CloudData.obs.connected) bucket=$($CloudData.obs.bucket) latency=$($CloudData.obs.latency_ms)ms" -ForegroundColor Green
 Write-Host "  [OK] MaaS LLM available=$($CloudData.maas_llm.available) model=$($CloudData.maas_llm.model)" -ForegroundColor Green
+Write-Host "  [OK] MaaS Vision provider=$($CloudData.vision_model.provider)" -ForegroundColor Green
 Write-Host "`n发布完成！" -ForegroundColor Cyan

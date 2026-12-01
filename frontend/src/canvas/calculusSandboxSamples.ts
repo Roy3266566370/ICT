@@ -67,17 +67,18 @@ function integralApplicationSamples(f: RealFunction, divisions = 12) {
     return value === null ? null : Math.abs(value);
   };
   let volume: number | null = null;
-  let undefinedSample = false;
+  let referenceError: string | null = null;
   try {
     volume = integrate((x) => {
       const r = radius(x);
-      if (r !== null) return Math.PI * r * r;
-      undefinedSample = true;
-      return null;
+      return r === null ? null : Math.PI * r * r;
     }, 0, 1, n).reference;
-  } catch { /* The rule shows the undefined reference explicitly. */ }
+  } catch (error) {
+    referenceError = error instanceof Error ? error.message : '轮廓积分未收敛';
+  }
   return {
-    n, volume, undefinedSample, radii: Array.from({ length: n }, (_, i) => radius((i + 0.5) / n)),
+    n, volume, undefinedSample: referenceError !== null, referenceError,
+    radii: Array.from({ length: n }, (_, i) => radius((i + 0.5) / n)),
     profile: Array.from({ length: 33 }, (_, i) => radius(i / 32)),
   };
 }

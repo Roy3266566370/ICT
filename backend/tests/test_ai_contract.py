@@ -128,26 +128,22 @@ def test_cloud_images_downsample_to_maas_jpeg_envelope(tmp_path, monkeypatch):
     assert max(picture.size) <= ai_contract.CLOUD_IMAGE_MAX_EDGE
 
 
-def test_only_maas_provider_is_accepted_for_ai_connectors():
-    for non_maas in ('none', 'ollama', 'openai_compatible', ''):
-        s = Settings(
-            _env_file=None,
-            llm_provider=non_maas,
-            llm_api_key='test-key',
-            llm_model='test-model',
-            llm_base_url='https://api.modelarts-maas.com/v2',
-            lab_ai_enabled=True,
-        )
-        assert not PPTAIClient(s).available()
-        assert not LabAI(s).available()
-
-    maas = Settings(
+@pytest.mark.parametrize(('provider', 'ppt_available', 'lab_available'), [
+    ('none', False, False),
+    ('', False, False),
+    ('ollama', True, False),
+    ('openai_compatible', True, False),
+    ('maas', True, True),
+])
+def test_text_provider_availability_for_ai_connectors(provider, ppt_available, lab_available):
+    settings = Settings(
         _env_file=None,
-        llm_provider='maas',
+        llm_provider=provider,
         llm_api_key='test-key',
-        llm_model='deepseek-v4.1-flash-1017',
+        llm_model='test-model',
         llm_base_url='https://api.modelarts-maas.com/v2',
         lab_ai_enabled=True,
+        living_figure_vision_provider='none',
     )
-    assert PPTAIClient(maas).available()
-    assert LabAI(maas).available()
+    assert PPTAIClient(settings).available() is ppt_available
+    assert LabAI(settings).available() is lab_available

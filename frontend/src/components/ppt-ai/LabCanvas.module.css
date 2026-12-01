@@ -42,3 +42,10 @@
   color: var(--ink-500, #58636f);
   font-size: 12px;
 }
+
+.stage[data-wide] {
+  min-height: 420px;
+  display: grid;
+  align-items: center;
+  align-content: center;
+}

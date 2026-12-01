@@ -2,7 +2,7 @@ import { dot, label, line } from './calculusSandboxRules.ts';
 
 const mesh = `const s=upstream.find(v=>v.kind==="function")?.samples;
   if (s?.undefinedSample || !s?.radii?.every(Number.isFinite) || !s.profile?.every(Number.isFinite)) return {data:{},frames:[
-    {title:"等待有效轮廓",summary:"接入在 [0,1] 可取有限值的函数，半径或宽度取 |f|。"}
+    {title:"等待有效轮廓",summary:"接入在 [0,1] 可取有限值的函数，半径或宽度取 |f|。"+(s?.referenceError ?? "")}
   ]};`;
 const fmt = 'const fmt = (v, digits=5) => Number.isFinite(v) ? Number(v.toPrecision(digits)).toString() : "—";';
 const arrow = 'const arrow = (x1,y1,x2,y2,stroke) => ({...line(x1,y1,x2,y2,stroke),kind:"arrow",strokeWidth:2.5});';

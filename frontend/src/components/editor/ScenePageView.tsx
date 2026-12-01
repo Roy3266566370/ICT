@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { VectorLine, VectorControls } from './VectorLine';
+import { SlideDemoNode } from './SlideDemoNode';
 import {SlideDiagramNode} from './SlideDiagramNode';
 import {SlideWorkshopPluginNode} from './SlideWorkshopPluginNode';
 import { BasisRelationOverlay, useBasisPlayback } from './BasisComposition';
@@ -286,7 +287,7 @@ export function ScenePageView({page,scale,editing=false,editingId,preview,childr
     return result;
   };
   const vectors = visible.filter(node=>node.type==='vector');
-  const richNodes = visible.filter(node=>node.type==='diagram'||node.type==='workshop_plugin');
+  const richNodes = visible.filter(node=>node.type==='diagram'||node.type==='demo'||node.type==='workshop_plugin');
   const basisActive = relationEval.overlays.length > 0;
   const basisLabelIds = new Set(
     normalizedRelations
@@ -398,6 +399,7 @@ export function ScenePageView({page,scale,editing=false,editingId,preview,childr
           data-build-entry={buildStep!==undefined&&(node.style.anim_step??0)>0||undefined}
           onPointerDown={()=>{if(editing)onVectorSelect?.(node.id);}}>
           {node.type==='diagram'?<SlideDiagramNode key={`${node.id}:${resetVersion}`} {...props}/>:
+            node.type==='demo'?<SlideDemoNode key={`${node.id}:${resetVersion}`} {...props}/>:
             <SlideWorkshopPluginNode key={`${node.id}:${resetVersion}`} {...props} presentationKey={`${page.page_no}:${node.id}`}/>}
         </div>;
       })}

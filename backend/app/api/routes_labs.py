@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
+from ..cloud import enforce_ai_rate_limit
 from ..db.models import LabRecord, LabShareRecord
 from ..schemas.common import iso_after, to_iso, utc_now
 from ..schemas.errors import (
@@ -348,7 +349,11 @@ def _build_and_store(
         raise invalid_file(f"题目识别失败：{type(exc).__name__}") from exc
     if source.get("orchestrate"):
         from ..labs.orchestrator import solve_composite
-        _apply_composite(document, solve_composite(str(source.get("original_text") or "")))
+        result = solve_composite(
+            str(source.get("original_text") or ""),
+            before_model=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="lab_ai"),
+        )
+        _apply_composite(document, result)
     ai_ready = LabAI().available()
     document.setdefault("capabilities", {})["ai_configured"] = ai_ready
     document["capabilities"]["ai_note"] = (
@@ -457,7 +462,11 @@ def revise_composite(lab_id: str, request: Request, ctx: WriteDep, db: DBDep,
         return ok(request, _lab_payload(record))
     db.rollback()
     reusable = previous if (previous or {}).get("status") == "完成" and not (previous or {}).get("stale") else None
-    result = solve_composite(body.text, previous=reusable)
+    result = solve_composite(
+        body.text,
+        previous=reusable,
+        before_model=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="lab_ai"),
+    )
     if previous:
         result["previous_summary"] = {"version": previous.get("problem", {}).get("version"),
                                       "answers": previous.get("answers", [])}
@@ -491,7 +500,10 @@ def lab_capability_catalog(request: Request) -> JSONResponse:
 def labs_composite_solve(request: Request, ctx: WriteDep, body: CompositeSolveRequest) -> JSONResponse:
     from ..labs.orchestrator import solve_composite
     try:
-        result = solve_composite(body.text)
+        result = solve_composite(
+            body.text,
+            before_model=lambda: enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="lab_ai"),
+        )
     except (ValueError, TypeError, ArithmeticError) as exc:
         raise missing_field('当前题目未能完成调度：' + str(exc)) from exc
     return ok(request, result)
@@ -849,6 +861,9 @@ def lab_assistant(lab_id: str, request: Request, ctx: WriteDep, db: DBDep, body:
         evaluation = evaluate_problem(model, params)
     except Exception as exc:  # noqa: BLE001
         raise missing_field(f"当前参数无法计算：{type(exc).__name__}") from exc
+    ai = LabAI()
+    if body.use_ai and ai.available():
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="lab_ai")
     result = ask(
         problem,
         evaluation,
@@ -858,7 +873,7 @@ def lab_assistant(lab_id: str, request: Request, ctx: WriteDep, db: DBDep, body:
         selected=body.selected,
         hint_level=body.hint_level,
         use_ai=bool(body.use_ai),
-        ai=LabAI(),
+        ai=ai,
     )
     return ok(request, result)
 
@@ -934,6 +949,7 @@ def lab_walkthrough(lab_id: str, body: WalkthroughRequest, request: Request, ctx
         _AI_SOLVING.add(lab_id)
     try:
         db.rollback()
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="lab_ai")
         try:
             target['walkthrough'] = service.generate(target)
         except (PPTAIError, ValueError) as error:
@@ -976,6 +992,7 @@ def solve_lab_with_ai(lab_id: str, body: AISolveRequest, request: Request, ctx: 
         _AI_SOLVING.add(lab_id)
     try:
         db.rollback()
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="lab_ai")
         try:
             result = solve_with_ai(target, mode=body.mode, lab_id=lab_id)
         except (PPTAIError, ValueError) as exc:

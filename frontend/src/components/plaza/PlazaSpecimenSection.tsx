@@ -15,7 +15,6 @@ import {
   LAB408_ITEMS,
   DEEP_ITEMS,
   BUSINESS_ITEMS,
-  ALL_ITEMS,
   CatalogCard,
   type TemplateCategory,
 } from '@/pages/workshop/specimenCatalog';
@@ -50,7 +49,8 @@ export function countMatchingSpecimens(
   const normalizedQuery = query.trim().toLowerCase();
   const view = getCatalogView(category);
   const knownTopicIds = new Set(view.topics.map((topic) => topic.id));
-  const searchedItems = view.items.filter((item) => knownTopicIds.has(item.topic) && matchesQuery(item, normalizedQuery));
+  const catalogItems = category === 'all' && !normalizedQuery ? CORE_CATALOG : view.items;
+  const searchedItems = catalogItems.filter((item) => knownTopicIds.has(item.topic) && matchesQuery(item, normalizedQuery));
   const hideTopicRail = NO_TOPIC_CATEGORIES.has(category);
   const selectedTopicId = topicFilter && view.topics.some((topic) => topic.id === topicFilter) ? topicFilter : 'all';
   const activeTopicId = normalizedQuery || hideTopicRail ? 'all' : selectedTopicId;
@@ -60,17 +60,23 @@ export function countMatchingSpecimens(
 }
 
 const CATEGORY_PILLS: readonly (readonly [TemplateCategory, string])[] = [
-  ['all', '全部标本'],
+  ['all', '核心旗舰'],
   ['calculus', '高等数学'],
   ['linalg', '线性代数'],
-  ['mechanics', '大学物理'],
-  ['lab408', '408 专题'],
   ['deep', '深度学习'],
   ['business', '办公决策'],
 ];
 
+const EXTENDED_PILLS = [['mechanics', '大学物理'], ['lab408', '计算机 408']] as const;
+const FLAGSHIP_KEYS = ['ch07-ode-dynamics', 'la01-matrix-det-basis', 'dl-mlp-backprop', 'biz01-unit-economics'];
+const CORE_ITEMS = [...CALCULUS_ITEMS, ...LINALG_ITEMS, ...DEEP_ITEMS, ...BUSINESS_ITEMS];
+const CORE_CATALOG = [
+  ...FLAGSHIP_KEYS.flatMap(key => CORE_ITEMS.filter(item => item.key === key)),
+  ...CORE_ITEMS.filter(item => !FLAGSHIP_KEYS.includes(item.key)),
+];
+
 const CATEGORY_COUNTS: Record<TemplateCategory, number> = {
-  all: ALL_ITEMS.length,
+  all: CORE_ITEMS.length,
   calculus: CALCULUS_ITEMS.length,
   linalg: LINALG_ITEMS.length,
   mechanics: PHYSICS_ITEMS.length,
@@ -90,13 +96,15 @@ export function PlazaSpecimenSection({
   onSelectPage,
   onOpenTemplate,
 }: PlazaSpecimenSectionProps): JSX.Element {
+  const [ecologyOpen, setEcologyOpen] = useState(category === 'mechanics' || category === 'lab408');
   const [topicAliases, setTopicAliases] = useState<TopicAliases>(() => readTopicAliases());
   const sectionRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedQuery = query.trim().toLowerCase();
   const view = getCatalogView(category);
   const knownTopicIds = new Set(view.topics.map((topic) => topic.id));
-  const searchedItems = view.items.filter((item) => knownTopicIds.has(item.topic) && matchesQuery(item, normalizedQuery));
+  const catalogItems = category === 'all' && !normalizedQuery ? CORE_CATALOG : view.items;
+  const searchedItems = catalogItems.filter((item) => knownTopicIds.has(item.topic) && matchesQuery(item, normalizedQuery));
   const hideTopicRail = NO_TOPIC_CATEGORIES.has(category);
   const selectedTopicId = topicFilter && view.topics.some((topic) => topic.id === topicFilter) ? topicFilter : 'all';
   const activeTopicId = normalizedQuery || hideTopicRail ? 'all' : selectedTopicId;
@@ -151,6 +159,16 @@ export function PlazaSpecimenSection({
             </button>
           ))}
         </div>
+      </div>
+      <div className={styles.ecology}>
+        <button type="button" className={styles.ecologyToggle} aria-expanded={ecologyOpen}
+          onClick={() => setEcologyOpen(value => !value)}>扩展学科生态 {ecologyOpen ? '▴' : '▾'}</button>
+        {ecologyOpen && <div className={styles.filterPills} role="group" aria-label="扩展学科">
+          {EXTENDED_PILLS.map(([key, label]) => <button type="button" key={key}
+            aria-pressed={category === key} onClick={() => onSelectCategory(key)}>
+            {label} · {CATEGORY_COUNTS[key]}
+          </button>)}
+        </div>}
       </div>
       {!hideTopicRail && <div className={styles.topicFilters}>
         <span className={styles.filterLabel}>专题</span>
