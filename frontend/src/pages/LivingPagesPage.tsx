@@ -7,30 +7,48 @@ import { useDeleteMaterial, useInfiniteMaterials } from '@/api/hooks';
 import { importProjectPackage } from '@/api/projectPackage';
 import { uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
 import type { MaterialSummary } from '@/api/types';
-import matrixSample from '@/assets/samples/matrix.pptx?url';
-import roiSample from '@/assets/samples/roi.pptx?url';
+import spaceMatrixSample from '@/assets/samples/space_matrix_sample.pptx?url';
+import artOfLinearAlgebraSample from '@/assets/samples/art_of_linear_algebra_sample.pptx?url';
+import openIntroNormalSample from '@/assets/samples/openintro_normal_sample.pdf?url';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
-
-const BUILTIN_SAMPLES = [
-  {
-    url: matrixSample,
-    title: '线性代数 · 矩阵变换',
-    tag: '理工科数学样本',
-    desc: '一键体验矩阵变换原稿解析、连续插值实验与确定性重算核验',
-  },
-  {
-    url: roiSample,
-    title: '商业预算与 ROI 敏感性推演',
-    tag: '办公决策样本',
-    desc: '一键体验成本收益参数联动与动态敏感性推演',
-  },
-] as const;
 import { LivingIntroBanner, type TurnDirection } from '@/components/intros/LivingIntroBanner';
 import { DeleteContentDialog } from '@/components/ui/DeleteContentDialog';
 import { NewDeckModal } from '@/components/editor/NewDeckModal';
 import { SpaceCover } from './space/SpaceCard';
 import { materialItem, relativeAssetTime } from './space/spaceItems';
 import styles from './LivingPage.module.css';
+
+const PPTX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+const BUILTIN_SAMPLES = [
+  {
+    url: spaceMatrixSample,
+    fileName: '用空间视角理解矩阵运算.pptx',
+    mimeType: PPTX_MIME_TYPE,
+    title: '用空间视角理解矩阵运算',
+    tag: '中文精讲',
+    pagesLabel: '5 页',
+    desc: '从基向量的去向理解矩阵变换、SVD、行列式与求逆，动手调参观察几何变化。',
+  },
+  {
+    url: artOfLinearAlgebraSample,
+    fileName: 'The Art of Linear Algebra.pptx',
+    mimeType: PPTX_MIME_TYPE,
+    title: 'The Art of Linear Algebra',
+    tag: '英文原版',
+    pagesLabel: '5 页',
+    desc: '用经典英文原图理解行列向量、矩阵乘法与五种矩阵分解，可并排查看原稿与 AI 精讲。',
+  },
+  {
+    url: openIntroNormalSample,
+    fileName: 'OpenIntro Statistics - Normal Distribution.pdf',
+    mimeType: 'application/pdf',
+    title: 'OpenIntro Statistics：正态分布',
+    tag: '概率统计',
+    pagesLabel: '5 页',
+    desc: '节选自 OpenIntro Statistics（CC BY-SA），通过钟形曲线理解均值、标准差、Z 分数与百分位数。',
+  },
+] as const;
 
 function UploadGlyph(): JSX.Element {
   return (
@@ -131,9 +149,7 @@ export default function LivingPagesPage(): ReactNode {
     try {
       const response = await fetch(sample.url);
       if (!response.ok) throw new Error('内置样本载入失败，请稍后重试。');
-      const file = new File([await response.blob()], `${sample.title}.pptx`, {
-        type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      });
+      const file = new File([await response.blob()], sample.fileName, { type: sample.mimeType });
       navigate(await uploadTeachingMaterial([file]));
     } catch (e) {
       setError(errorMessage(e));
@@ -164,7 +180,10 @@ export default function LivingPagesPage(): ReactNode {
                 onClick={() => fileRef.current?.click()}>上传原稿 ↗</button>
               <button type="button" className={styles.bookLink} disabled={busy==='import'}
                 onClick={()=>importRef.current?.click()}>导入离线课件</button>
-              <a className={styles.bookLink} href="#living-mine-title">查看我的册</a>
+              <button type="button" className={styles.bookLink} onClick={() => {
+                listTitle.current?.focus({ preventScroll: true });
+                listTitle.current?.scrollIntoView({ block: 'start' });
+              }}>查看我的册</button>
             </div>
             <div className={styles.headMeta}>
               <div className={styles.headMetric}><b>{totalMaterials ?? '—'}</b><span>我的课件</span></div>
@@ -253,10 +272,10 @@ export default function LivingPagesPage(): ReactNode {
             </div>
           </div>
 
-          <div className={styles.sampleBar} role="region" aria-label="内置测试样本课件">
+          <div className={styles.sampleBar} role="region" aria-label="内置样本课件">
             <div className={styles.sampleHead}>
               <span className={styles.sampleEyebrow}>BUILTIN SAMPLES · 内置样本</span>
-              <span className={styles.sampleNote}>手头没有 PPT？直接点开内置样本进入工作台体验</span>
+              <span className={styles.sampleNote}>直接打开一份样本，在工作台翻页和生成实验</span>
             </div>
             <div className={styles.sampleGrid}>
               {BUILTIN_SAMPLES.map((sample) => {
@@ -270,7 +289,7 @@ export default function LivingPagesPage(): ReactNode {
                     onClick={() => void openBuiltinSample(sample)}
                   >
                     <span className={styles.sampleMeta}>
-                      <span className={styles.sampleTag}>{sample.tag}</span>
+                      <span className={styles.sampleTag}>{sample.tag} · {sample.pagesLabel}</span>
                       <span className={styles.sampleCta}>{loading ? '载入中…' : '一键体验 ↗'}</span>
                     </span>
                     <strong className={styles.sampleTitle}>{sample.title}</strong>

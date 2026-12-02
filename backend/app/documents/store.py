@@ -303,7 +303,7 @@ def validate_page_transition(transition):
     if transition is None:
         return None
     if (not isinstance(transition,dict) or set(transition)-{'kind','duration_ms'} or
-            transition.get('kind') not in ('none','fade','slide','push','zoom')):
+            transition.get('kind') not in ('none','fade','slide','push','zoom','rise','wipe','split')):
         raise ValueError('换页动画不合法')
     if 'duration_ms' in transition:_number(transition['duration_ms'],100,2000)
     return deepcopy(transition)

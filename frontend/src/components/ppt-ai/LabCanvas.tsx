@@ -84,11 +84,16 @@ export function LabCanvas({
       program:lab.program, input:values, timeoutMs:RUN_TIMEOUT_MS};
     target.postMessage(init, '*');
   }, [loaded, failed, values, lab.program, artifactId, revision, generation, stop]);
+  const sourceTexts = [
+    lab.verification?.source_trace?.page_title || '',
+    lab.verification?.source_trace?.source_text_excerpt || '',
+    lab.verification?.ai_proposal?.source_excerpt || '',
+  ].filter(Boolean);
   return <div className={styles.stage} data-wide={fitDialog || undefined}>
     {!failed && <iframe ref={iframeRef} className={styles.iframe} sandbox="allow-scripts"
       referrerPolicy="no-referrer" title="AI 交互隔离沙箱" tabIndex={-1} aria-hidden="true"
       srcDoc={SANDBOX_SRCDOC} onLoad={() => setLoaded(true)} />}
-    {ast ? <ViewAstRenderer ast={ast} className={styles.view} interactive={editable} onParamChange={editable ? onParamChange : undefined} /> : <p className={styles.stageNote} role="status">正在运行…</p>}
+    {ast ? <ViewAstRenderer ast={ast} className={styles.view} interactive={editable} sourceTexts={sourceTexts} onParamChange={editable ? onParamChange : undefined} /> : <p className={styles.stageNote} role="status">正在运行…</p>}
     {error && <p className={styles.error} role="alert">{error}</p>}
   </div>;
 }

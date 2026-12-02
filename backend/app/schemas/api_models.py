@@ -142,6 +142,7 @@ class SlidePage(_StrictModel):
     excerpt: str
     #: §2.2.7 的 TS 声明为 ``string | null``，因此这里允许 None（契约缺口见回报）。
     image_url: str | None
+    source_image_url: str | None = None
     #: 整页图字节数，前端用作缩略图/整页图的不可变缓存版本（``?v=``）。
     render_bytes: int | None = None
     width: float = 12192000

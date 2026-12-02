@@ -4,7 +4,7 @@
  * 直接复用定象坊的 CanvasBoard（交互仪器态），纯前端确定性计算，
  * 支持自由拖动、实时调参、时间轴播放，且离线导出 100% 保留交互。
  */
-import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { buildTemplateDoc } from '@/canvas/templateCatalog';
 import type { CanvasDoc } from '@/canvas/types';
@@ -13,9 +13,13 @@ import {
   applyPresetToDoc, defaultPresetsForTemplate, workshopParamRefs, WORKSHOP_PRESET_PREVIEW_EVENT, WORKSHOP_PRESET_SNAPSHOT_EVENT,
 } from '@/canvas/pluginPresets';
 import {
+  formatParamValue,
+  notifyPageExperimentsChanged,
   registerPageExperiment,
-  type AppliedExperimentAction,
+  type ActionParamDiff,
+  type ControllerApplyResult,
   type PageExperimentAction,
+  type RejectedExperimentAction,
 } from '@/components/ppt-ai/learning/pageExperimentBridge';
 import { richNodeStyle, type SlideRichNodeProps } from './SlideDiagramNode';
 import { PresentationSyncContext } from '@/components/presentation/usePresentationSync';
@@ -23,6 +27,13 @@ import { useWorkshopPluginPreview } from './useWorkshopPluginPreview';
 import './slideRichNodes.css';
 
 const CanvasBoard = lazy(() => import('@/canvas/CanvasBoard').then((m) => ({ default: m.CanvasBoard })));
+
+// Fixed design canvas: the embedded experiment is always laid out at this
+// comfortable widescreen size and then geometrically scaled into the slide
+// object.  This mirrors PowerPoint groups: resizing never causes reflow,
+// wrapping, clipping or responsive container-query layout changes.
+const LOGICAL_STAGE_WIDTH = 1120;
+const LOGICAL_STAGE_HEIGHT = 640;
 
 function PluginLiveRunner({
   plugin,
@@ -99,13 +110,96 @@ function PluginLiveRunner({
     };
   }, [authoring, nodeId, readOnly]);
 
+  const [aiPulse, setAiPulse] = useState(false);
+  const [focusBadge, setFocusBadge] = useState<string | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const tweenFrameRef = useRef<number | null>(null);
+
+  const cancelTween = useCallback(() => {
+    if (tweenFrameRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(tweenFrameRef.current);
+      tweenFrameRef.current = null;
+    }
+  }, []);
+
+  const triggerPulse = useCallback((focusTarget?: string) => {
+    if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+    setAiPulse(true);
+    setFocusBadge(focusTarget ? `聚焦：${focusTarget}` : null);
+    pulseTimerRef.current = window.setTimeout(() => {
+      setAiPulse(false);
+      setFocusBadge(null);
+      pulseTimerRef.current = null;
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelTween();
+      if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+    };
+  }, [cancelTween]);
+
   const handleSetDocRef = useRef<(next: CanvasDoc) => void>(() => {});
   handleSetDocRef.current = (next: CanvasDoc) => {
     if (readOnly) return;
     replace(next);
     onDocPersist?.(next);
     if (presentationKey) sync?.send({ kind: 'workshop', node: presentationKey, doc: next });
+    notifyPageExperimentsChanged();
   };
+
+  const animateWorkshopParams = useCallback(
+    (
+      baseDoc: CanvasDoc,
+      startValues: Record<string, number>,
+      targetValues: Record<string, number>,
+      allowedKeys?: string[],
+    ) => {
+      cancelTween();
+      const keys = Object.keys(targetValues).filter((k) => {
+        const sVal = startValues[k];
+        const tVal = targetValues[k];
+        return typeof sVal === 'number' && typeof tVal === 'number' && Math.abs(tVal - sVal) > 1e-6;
+      });
+      if (keys.length === 0 || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        const updated = applyPresetToDoc(baseDoc, { id: 'ai-control', label: 'AI 操控', params: targetValues }, allowedKeys);
+        if (updated !== baseDoc) handleSetDocRef.current(updated);
+        return;
+      }
+      const durationMs = 220;
+      const startedAt = performance.now();
+      const stepFrame = (now: number) => {
+        const progress = Math.min(1, (now - startedAt) / durationMs);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const frameParams: Record<string, number> = { ...targetValues };
+        for (const key of keys) {
+          const sVal = startValues[key];
+          const tVal = targetValues[key];
+          if (typeof sVal === 'number' && typeof tVal === 'number') {
+            frameParams[key] = Number((sVal + (tVal - sVal) * eased).toFixed(5));
+          }
+        }
+        const curDoc = latest.current ?? baseDoc;
+        const nextDoc = applyPresetToDoc(curDoc, { id: 'ai-control', label: 'AI 操控', params: frameParams }, allowedKeys);
+        if (nextDoc !== curDoc) {
+          replace(nextDoc);
+          if (progress >= 1) {
+            onDocPersist?.(nextDoc);
+            if (presentationKey) sync?.send({ kind: 'workshop', node: presentationKey, doc: nextDoc });
+            notifyPageExperimentsChanged();
+          }
+        }
+        if (progress < 1) {
+          tweenFrameRef.current = window.requestAnimationFrame(stepFrame);
+        } else {
+          tweenFrameRef.current = null;
+        }
+      };
+      tweenFrameRef.current = window.requestAnimationFrame(stepFrame);
+    },
+    [cancelTween, onDocPersist, presentationKey, sync],
+  );
 
   useEffect(() => {
     if (readOnly) return;
@@ -131,68 +225,307 @@ function PluginLiveRunner({
             step: ref.step,
           })),
           presets: presetList.map((p) => ({ id: p.id, label: p.label })),
+          focus_targets: refs.map((ref) => ref.key),
         };
       },
-      takeSnapshot: () => latest.current ? structuredClone(latest.current) : undefined,
+      takeSnapshot: () => (latest.current ? structuredClone(latest.current) : undefined),
       restoreSnapshot: (snap) => {
         const saved = snap as CanvasDoc | undefined;
         if (!saved) return;
+        cancelTween();
         setRequestedPreset(undefined);
         handleSetDocRef.current(saved);
       },
-      applyAction: (action: PageExperimentAction): AppliedExperimentAction | null => {
+      pulseHighlight: triggerPulse,
+      applyAction: (action: PageExperimentAction): ControllerApplyResult => {
         const current = latest.current;
         const title = plugin.title || current?.title || '定象坊实验';
         if (!current) return null;
+        const refs = workshopParamRefs(current).filter((ref) => !allowedKeys || allowedKeys.includes(ref.key));
+        const byKey = new Map(refs.map((ref) => [ref.key, ref]));
+        const availableParams = refs.map((ref) => (ref.displayLabel !== ref.key ? `${ref.displayLabel} (${ref.key})` : ref.key));
+
         if (action.type === 'reset') {
           if (!initialDoc) return null;
+          cancelTween();
           setRequestedPreset(undefined);
+          const initRefs = new Map(workshopParamRefs(initialDoc).map((r) => [r.key, r.value]));
+          const diffs: ActionParamDiff[] = refs
+            .filter((r) => initRefs.has(r.key) && Math.abs((initRefs.get(r.key) as number) - r.value) > 1e-6)
+            .map((r) => ({
+              key: r.key,
+              label: r.displayLabel,
+              before: Number(r.value.toFixed(4)),
+              after: Number((initRefs.get(r.key) as number).toFixed(4)),
+            }));
           handleSetDocRef.current(structuredClone(initialDoc));
-          return { node_id: nodeId, title, type: 'reset', description: '已重置为默认参数' };
+          return {
+            node_id: nodeId,
+            title,
+            type: 'reset',
+            description: '已重置为默认参数',
+            diffs: diffs.length ? diffs : undefined,
+          };
         }
-        if (action.type === 'apply_preset' && action.preset_id) {
-          const found = presetList.find((p) => p.id === action.preset_id);
-          if (!found) return null;
+
+        if (action.type === 'play' || action.type === 'pause' || action.type === 'set_time') {
+          return {
+            applied: null,
+            rejected: [
+              {
+                node_id: nodeId,
+                type: action.type,
+                reason: `定象坊插件「${title}」暂不支持对话端直接控制时间轴（${action.type}）`,
+              },
+            ],
+          };
+        }
+
+        if (action.type === 'focus') {
+          const target = (action.focus_target || '').trim();
+          const matched = refs.find(
+            (r) =>
+              r.key.toLowerCase() === target.toLowerCase() ||
+              r.displayLabel.toLowerCase().includes(target.toLowerCase()),
+          );
+          const label = matched ? matched.displayLabel : target;
+          if (!label) {
+            return {
+              applied: null,
+              rejected: [{ node_id: nodeId, type: 'focus', reason: '未指定高亮聚焦目标', available: availableParams }],
+            };
+          }
+          triggerPulse(label);
+          return {
+            node_id: nodeId,
+            title,
+            type: 'focus',
+            description: `已高亮聚焦「${label}」`,
+            focusTarget: label,
+          };
+        }
+
+        if (action.type === 'apply_preset') {
+          const found = action.preset_id ? presetList.find((p) => p.id === action.preset_id) : undefined;
+          if (!found) {
+            const availPresets = presetList.map((p) => p.label);
+            return {
+              applied: null,
+              rejected: [
+                {
+                  node_id: nodeId,
+                  type: 'apply_preset',
+                  reason: availPresets.length
+                    ? `未找到预设「${action.preset_id || ''}」，可用的有：${availPresets.join('、')}`
+                    : `实验「${title}」暂无可用预设`,
+                  available: availPresets,
+                },
+              ],
+            };
+          }
           setRequestedPreset({ ...found });
           const updated = applyPresetToDoc(current, found, allowedKeys);
+          const nextRefs = new Map(workshopParamRefs(updated).map((r) => [r.key, r.value]));
+          const diffs: ActionParamDiff[] = refs
+            .filter((r) => nextRefs.has(r.key) && Math.abs((nextRefs.get(r.key) as number) - r.value) > 1e-6)
+            .map((r) => ({
+              key: r.key,
+              label: r.displayLabel,
+              before: Number(r.value.toFixed(4)),
+              after: Number((nextRefs.get(r.key) as number).toFixed(4)),
+            }));
           if (updated !== current) handleSetDocRef.current(updated);
-          return { node_id: nodeId, title, type: 'apply_preset', description: `已切换至预设「${found.label}」` };
+          return {
+            node_id: nodeId,
+            title,
+            type: 'apply_preset',
+            description: `已切换至预设「${found.label}」`,
+            diffs: diffs.length ? diffs : undefined,
+          };
         }
-        if (action.type === 'set_params' && action.params) {
-          const refs = workshopParamRefs(current).filter((ref) => !allowedKeys || allowedKeys.includes(ref.key));
-          const byKey = new Map(refs.map((ref) => [ref.key, ref]));
+
+        if (action.type === 'compare' && action.compare_variants && action.compare_variants.length >= 2) {
+          const first = action.compare_variants[0];
+          if (!first) return null;
           const clampedParams: Record<string, number> = {};
-          const labels: string[] = [];
-          for (const [k, raw] of Object.entries(action.params)) {
+          const startValues: Record<string, number> = {};
+          const diffs: ActionParamDiff[] = [];
+          for (const [k, raw] of Object.entries(first.params || {})) {
             const ref = byKey.get(k);
             if (!ref || typeof raw !== 'number' || !Number.isFinite(raw)) continue;
             let v = raw;
             if (typeof ref.min === 'number' && Number.isFinite(ref.min)) v = Math.max(ref.min, v);
             if (typeof ref.max === 'number' && Number.isFinite(ref.max)) v = Math.min(ref.max, v);
+            startValues[k] = ref.value;
             clampedParams[k] = v;
-            labels.push(`${ref.displayLabel} = ${Number(v.toFixed(4))}`);
+            diffs.push({
+              key: k,
+              label: ref.displayLabel,
+              before: Number(ref.value.toFixed(4)),
+              after: Number(v.toFixed(4)),
+            });
           }
-          if (!labels.length) return null;
-          const updated = applyPresetToDoc(
-            current,
-            { id: 'ai-control', label: 'AI 操控', params: clampedParams },
-            allowedKeys,
-          );
-          if (updated !== current) handleSetDocRef.current(updated);
-          return { node_id: nodeId, title, type: 'set_params', description: labels.join('，') };
+          if (Object.keys(clampedParams).length > 0) {
+            animateWorkshopParams(current, startValues, clampedParams, allowedKeys);
+          }
+          return {
+            node_id: nodeId,
+            title,
+            type: 'compare',
+            description: `已载入对比组「${first.label}」，可随时切换 ${action.compare_variants.map((v) => v.label).join(' / ')}`,
+            diffs: diffs.length ? diffs : undefined,
+            compareVariants: action.compare_variants,
+            activeVariantIndex: 0,
+          };
+        }
+
+        if (action.type === 'set_params' || action.type === 'adjust_params') {
+          const clampedParams: Record<string, number> = {};
+          const startValues: Record<string, number> = {};
+          const diffs: ActionParamDiff[] = [];
+          const missing: string[] = [];
+
+          const clampRef = (val: number, ref: { min?: number; max?: number }) => {
+            let v = val;
+            if (typeof ref.min === 'number' && Number.isFinite(ref.min)) v = Math.max(ref.min, v);
+            if (typeof ref.max === 'number' && Number.isFinite(ref.max)) v = Math.min(ref.max, v);
+            return v;
+          };
+
+          if (action.type === 'set_params' && action.params) {
+            for (const [k, raw] of Object.entries(action.params)) {
+              const ref = byKey.get(k);
+              if (!ref) {
+                missing.push(k);
+                continue;
+              }
+              if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+              const v = clampRef(raw, ref);
+              startValues[k] = ref.value;
+              clampedParams[k] = v;
+              diffs.push({
+                key: k,
+                label: ref.displayLabel,
+                before: Number(ref.value.toFixed(4)),
+                after: Number(v.toFixed(4)),
+              });
+            }
+          } else if (action.type === 'adjust_params') {
+            for (const [k, delta] of Object.entries(action.deltas || {})) {
+              const ref = byKey.get(k);
+              if (!ref) {
+                missing.push(k);
+                continue;
+              }
+              if (typeof delta !== 'number' || !Number.isFinite(delta)) continue;
+              const v = clampRef(ref.value + delta, ref);
+              startValues[k] = ref.value;
+              clampedParams[k] = v;
+              diffs.push({
+                key: k,
+                label: ref.displayLabel,
+                before: Number(ref.value.toFixed(4)),
+                after: Number(v.toFixed(4)),
+              });
+            }
+            for (const [k, scale] of Object.entries(action.scales || {})) {
+              const ref = byKey.get(k);
+              if (!ref) {
+                if (!missing.includes(k)) missing.push(k);
+                continue;
+              }
+              if (typeof scale !== 'number' || !Number.isFinite(scale)) continue;
+              const base = clampedParams[k] ?? ref.value;
+              const v = clampRef(base * scale, ref);
+              startValues[k] = ref.value;
+              clampedParams[k] = v;
+              const idx = diffs.findIndex((d) => d.key === k);
+              const item: ActionParamDiff = {
+                key: k,
+                label: ref.displayLabel,
+                before: Number(ref.value.toFixed(4)),
+                after: Number(v.toFixed(4)),
+              };
+              if (idx >= 0) diffs[idx] = item;
+              else diffs.push(item);
+            }
+          }
+
+          const rejectedList: RejectedExperimentAction[] = missing.length
+            ? [
+                {
+                  node_id: nodeId,
+                  type: action.type,
+                  reason: `未找到参数 ${missing.join('、')}${availableParams.length ? `，可用的有：${availableParams.join('、')}` : ''}`,
+                  available: availableParams,
+                },
+              ]
+            : [];
+
+          if (!diffs.length) {
+            return {
+              applied: null,
+              rejected: rejectedList.length
+                ? rejectedList
+                : [{ node_id: nodeId, type: action.type, reason: '未匹配到可调节的有效参数', available: availableParams }],
+            };
+          }
+
+          animateWorkshopParams(current, startValues, clampedParams, allowedKeys);
+          return {
+            applied: {
+              node_id: nodeId,
+              title,
+              type: 'set_params',
+              description: diffs.map((d) => `${d.label} ${formatParamValue(d.before)} → ${formatParamValue(d.after)}`).join('，'),
+              diffs,
+              focusTarget: diffs.length === 1 ? diffs[0]?.label : undefined,
+            },
+            rejected: rejectedList.length ? rejectedList : undefined,
+          };
         }
         return null;
       },
     });
-  }, [defaults, initialDoc, nodeId, plugin.presets, plugin.title, plugin.visible_params, readOnly, templateKind]);
+  }, [animateWorkshopParams, cancelTween, defaults, initialDoc, nodeId, plugin.presets, plugin.title, plugin.visible_params, readOnly, templateKind, triggerPulse]);
+
+  const fitInlineStage = useCallback(() => {
+    if (fullscreen) return;
+    const host = inlineHost.current;
+    if (!host) return;
+    const width = host.clientWidth;
+    const height = host.clientHeight;
+    if (width <= 0 || height <= 0) return;
+    boardHost.style.width = `${LOGICAL_STAGE_WIDTH}px`;
+    boardHost.style.height = `${LOGICAL_STAGE_HEIGHT}px`;
+    boardHost.style.transform = `scale(${width / LOGICAL_STAGE_WIDTH}, ${height / LOGICAL_STAGE_HEIGHT})`;
+    boardHost.style.transformOrigin = '0 0';
+  }, [boardHost, fullscreen]);
 
   useLayoutEffect(() => {
     const parent = fullscreen ? fullscreenHost.current : inlineHost.current;
     if (parent) parent.appendChild(boardHost);
+    if (fullscreen) {
+      boardHost.style.width = '100%';
+      boardHost.style.height = '100%';
+      boardHost.style.transform = '';
+      boardHost.style.transformOrigin = '';
+    } else {
+      fitInlineStage();
+    }
     if (fullscreen && dialog.current && !dialog.current.open) dialog.current.showModal();
     if (!fullscreen && wasFullscreen.current) fullscreenButton.current?.focus();
     wasFullscreen.current = fullscreen;
-  }, [boardHost, fullscreen, doc !== undefined]);
+  }, [boardHost, fitInlineStage, fullscreen, doc !== undefined]);
+  useEffect(() => {
+    if (fullscreen) return;
+    const host = inlineHost.current;
+    if (!host) return;
+    fitInlineStage();
+    const observer = new ResizeObserver(fitInlineStage);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [fitInlineStage, fullscreen]);
   useLayoutEffect(() => () => boardHost.remove(), [boardHost]);
   useEffect(() => {
     if (!fullscreen) return;
@@ -208,11 +541,13 @@ function PluginLiveRunner({
 
   const handleSetDoc: React.Dispatch<React.SetStateAction<CanvasDoc>> = (update) => {
     if (readOnly || !latest.current) return;
+    cancelTween();
     const next = typeof update === 'function' ? update(latest.current) : update;
     if (next === latest.current) return;
     replace(next);
     onDocPersist?.(next);
     if (presentationKey) sync?.send({kind: 'workshop', node: presentationKey, doc: next});
+    notifyPageExperimentsChanged();
   };
 
   if (!doc) return <div className="slideDemoPreview"><strong>此定象坊作品的画布无法读取</strong></div>;
@@ -220,7 +555,8 @@ function PluginLiveRunner({
     {expandable && <div className="slideWorkshopPresentationToolbar">
       <button ref={fullscreenButton} type="button" aria-label="全屏展开演示" onClick={() => setFullscreen(true)}>⛶ 全屏展开演示</button>
     </div>}
-    <div className="slideWorkshopInlineHost" ref={inlineHost} />
+    {focusBadge && <div className="slideWorkshopAiFocusBadge" role="status">{focusBadge}</div>}
+    <div className="slideWorkshopInlineHost" data-ai-pulse={aiPulse || undefined} ref={inlineHost} />
     {fullscreen && createPortal(
       <dialog ref={dialog} aria-label="全屏定象坊演示" className="slideWorkshopFullScreen" data-workshop-fullscreen data-no-pan
         onClose={() => setFullscreen(false)} onCancel={event => { event.preventDefault(); setFullscreen(false); }}
@@ -258,7 +594,7 @@ function PluginLiveRunner({
   </>;
 }
 
-export function SlideWorkshopPluginNode({ node, editing, interactive, onPatch, presentationKey }: SlideRichNodeProps & {presentationKey?: string}): JSX.Element {
+export function SlideWorkshopPluginNode({ node, editing, interactive, clipPath, onPatch, presentationKey }: SlideRichNodeProps & {presentationKey?: string}): JSX.Element {
   const plugin = node.workshop_plugin;
   const title = plugin?.title || node.name || '定象坊插件';
   const category = plugin?.category || '定象坊插件';
@@ -278,7 +614,7 @@ export function SlideWorkshopPluginNode({ node, editing, interactive, onPatch, p
       data-transparent-bg={plugin?.transparent_bg || undefined}
       data-hide-border={plugin?.hide_border || undefined}
       data-instrument-theme={plugin?.theme ?? 'auto'}
-      style={richNodeStyle(node, showInstrument)}
+      style={richNodeStyle(node, showInstrument, clipPath)}
     >
       {editing && interactive && !node.locked && (
         <div className="slideRichGrip" title="拖动调整定象坊插件位置">
@@ -290,7 +626,8 @@ export function SlideWorkshopPluginNode({ node, editing, interactive, onPatch, p
         className="slideRichContent"
         ref={element => { if (element) element.inert = !interactive; }}
         onPointerDown={(e) => { if (interactive) e.stopPropagation(); }}
-        onKeyDown={(e) => { if (interactive) e.stopPropagation(); }}
+        onDoubleClick={(e) => { if (interactive) e.stopPropagation(); }}
+        onKeyDown={(e) => { if (interactive && e.key !== 'Escape') e.stopPropagation(); }}
       >
         {plugin ? (
           showInstrument ? (
@@ -299,7 +636,7 @@ export function SlideWorkshopPluginNode({ node, editing, interactive, onPatch, p
               plugin={plugin}
               nodeId={node.id}
               authoring={editing}
-              expandable={!editing && interactive}
+              expandable={interactive}
               presentationKey={editing ? undefined : presentationKey}
               readOnly={node.locked || (!editing && node.viewer_editable === false)}
               onDocPersist={

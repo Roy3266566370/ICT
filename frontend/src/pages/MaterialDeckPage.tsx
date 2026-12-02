@@ -9,7 +9,8 @@ import { DeckPlayer, DeckModeSwitch, type DeckMode } from '@/components/presenta
 import { DeckTopBar } from '@/components/presentation/DeckTopBar';
 import { fromFrozen } from '@/ppt-ai/runtime/snapshot';
 import { getLearningHealth, type PageLab } from '@/api/pptAI';
-import { PageLabDiscovery } from '@/components/ppt-ai/PageLabDiscovery';
+import { openPageLab, PageLabStageModal } from '@/components/ppt-ai/PageLabStageModal';
+import { pageDisplayUrl } from '@/components/presentation/pageUrls';
 import { createPayload, newNode } from '@/document/model';
 import { ensureDocumentPagesReady, getDocument, patchDocument, renameMaterial } from '@/api/documents';
 import type { MaterialDetail } from '@/api/types';
@@ -353,6 +354,28 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
     await queryClient.invalidateQueries({queryKey: keys.material(materialId)});
   };
   const modes = {mode, onChange: switchMode};
+  const [labTarget, setLabTarget] = useState<{
+    pageNo: number;
+    title: string;
+    imageUrl: string | null;
+    initial: Promise<PageLab>;
+  } | null>(null);
+  const handleGenerateLab = api.mode === 'http' ? () => {
+    const current = pages.find(item => item.page_no === pageNo) ?? pages[0];
+    if (!current) return;
+    const initial = (async () => {
+      if (controller && controller.getSnapshot().dirty) {
+        await controller.save();
+      }
+      return openPageLab(materialId, current.page_no);
+    })();
+    setLabTarget({
+      pageNo: current.page_no,
+      title: current.title || `第 ${current.page_no} 页`,
+      imageUrl: pageDisplayUrl(current.image_url, 'render_bytes' in current ? current.render_bytes : undefined) ?? null,
+      initial,
+    });
+  } : undefined;
   const frozenAi = detail.forked_ppt_ai && sceneDocument?.revision === 0 ? fromFrozen(detail.forked_ppt_ai) : null;
   return <div ref={wrapper} className={styles.workbench}>
     {!presenter && mode !== 'present' && <DeckTopBar title={detail.material.title}
@@ -373,7 +396,8 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
     <div className={styles.surface}>
       {mode === 'edit' && <Suspense fallback={<div className="page-container" role="status">正在打开编辑器…</div>}>
         {controller ? <FreeDeckEditor materialId={materialId} material={detail} controller={controller}
-          activePageNo={pageNo} onSelectPage={selectPage} zoom={zoom} onZoom={setZoom} headerActionsHost={headerActionsHost}/> :
+          activePageNo={pageNo} onSelectPage={selectPage} zoom={zoom} onZoom={setZoom}
+          headerActionsHost={headerActionsHost} onGenerateLab={handleGenerateLab}/> :
           <div className="page-container">
             {loadError ? <div role="alert"><h2>编辑器暂时无法打开</h2><p>{loadError}</p>
               <button onClick={() => setLoadAttempt(value => value + 1)}>重新载入</button></div> :
@@ -381,10 +405,6 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
           </div>}
       </Suspense>}
       <div className={styles.preview} hidden={mode === 'edit'}>
-        {!presenter && mode === 'preview' && api.mode === 'http' &&
-          <PageLabDiscovery key={materialId} materialId={materialId} pages={pages.filter(page => detail.slides.some(slide => slide.page_no === page.page_no))}
-            pageNo={pageNo} onSelect={selectPage}
-            mountDisabled={detail.material.status === 'processing' || snapshot?.saving} onMount={mountLab}/>}
         <div className={styles.playerSurface}>
         <DeckPlayer title={detail.material.title} pages={pages} specs={specs}
           identity={`${materialId}.r${detail.edit_revision ?? 0}${presenter ? '.presenter.' + presenter : ''}`}
@@ -397,5 +417,17 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
         </div>
       </div>
     </div>
+    {labTarget && (
+      <PageLabStageModal
+        materialId={materialId}
+        pageNo={labTarget.pageNo}
+        title={labTarget.title}
+        imageUrl={labTarget.imageUrl}
+        initial={labTarget.initial}
+        mountDisabled={detail.material.status === 'processing' || snapshot?.saving}
+        onMount={(lab) => mountLab(labTarget.pageNo, lab)}
+        onClose={() => setLabTarget(null)}
+      />
+    )}
   </div>;
 }

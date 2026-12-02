@@ -37,6 +37,8 @@
 .menu button[aria-expanded='true'] { background: #e7edf8; }
 .menu:not([data-overlap]) > [data-return] { display: none; }
 .menu button[aria-checked='true']::after { content: '✓'; }
+.pointerOption > span { display: inline-flex; align-items: center; gap: 8px; }
+.menu .pointerOption[aria-checked='true'] { background: #e4efe9; color: #22584a; }
 .swatch { width: 14px; height: 14px; border: 1px solid #0003; border-radius: 50%; margin-inline-end: auto; }
 .separator { border-top: 1px solid #e2e6ed; margin: 4px; }
 .slideMenu { width: min(600px, calc(100vw - 16px)); }

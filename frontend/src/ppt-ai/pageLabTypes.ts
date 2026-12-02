@@ -83,9 +83,18 @@ export interface PageLabVerification {
   };
 }
 
+export interface PageLabPreset {
+  id: string;
+  label: string;
+  params: Record<string, number>;
+}
+
 export interface PageLab {
   verification?: PageLabVerification;
   timeline?: { duration_s: number; stops: Array<{t: number; label: string}> };
+  presets?: PageLabPreset[];
+  recipe_id?: string;
+  data_origin?: 'extracted' | 'sample' | 'model';
   public_params?: string[];
   version: string;
   page_no: number;
@@ -95,6 +104,6 @@ export interface PageLab {
   params: PageLabParam[];
   program: string;
   content_hash: string;
-  generator: { model: string; attempts: number };
+  generator: { model: string; attempts: number; pipeline?: string; recipe_id?: string };
   created_at: string;
 }

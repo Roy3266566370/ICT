@@ -8,9 +8,12 @@ test('从积木库连续添加积木会留出前一张卡片的标题', async ({
   for (let i = 0; i < 6; i++) await add.click();
   const cards = page.locator('[data-node-type="slider"]');
   await expect(cards).toHaveCount(6);
-  const positions = await cards.evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).offsetTop));
-  for (let i = 1; i < positions.length; i++) {
-    expect(positions[i]! - positions[i - 1]!).toBeGreaterThanOrEqual(40);
+  const positions = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  for (const [index, card] of positions.entries()) {
+    for (const other of positions.slice(0, index)) {
+      expect(card.left >= other.right || card.right <= other.left
+          || card.top >= other.bottom || card.bottom <= other.top).toBe(true);
+    }
   }
 });
 

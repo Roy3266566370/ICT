@@ -149,8 +149,8 @@ export default defineConfig({
         changeOrigin: true,
       },
     },
-    // 不开放 server.fs.allow：fixtures 由上面的插件用 fs.readFile 直接读（白名单只放行 .json），
-    // 因此无需把仓库根加入 Vite 的文件服务允许列表，保持最小暴露面。
+    // 只允许跨目录读取共享的配色表；fixtures 仍由插件按白名单提供。
+    fs: {allow:[here,path.join(repoRoot,'contracts','deck-themes.json')]},
   },
   preview: {
     port: 4173,

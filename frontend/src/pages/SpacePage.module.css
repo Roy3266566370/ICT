@@ -322,19 +322,17 @@
   opacity: 0.35;
 }
 
-/* ================= 方案 A：12 栏 Bento Grid ================= */
+/* ================= 个人主页三栏顶行 + 全宽广场 Bento Grid ================= */
 .bentoGrid {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
 }
-.bentoProfile { grid-column: span 5; display: flex; flex-direction: column; }
-.bentoHeroPin { grid-column: span 7; display: flex; flex-direction: column; }
-.bentoStats { grid-column: span 4; display: flex; flex-direction: column; }
-.bentoPrefs { grid-column: span 4; display: flex; flex-direction: column; }
-.bentoAssets { grid-column: span 4; display: flex; flex-direction: column; }
-.bentoPublicWorks { grid-column: span 12; display: flex; flex-direction: column; }
+.bentoProfile { grid-column: auto; display: flex; flex-direction: column; }
+.bentoPrefs { grid-column: auto; display: flex; flex-direction: column; }
+.bentoAssets { grid-column: auto; display: flex; flex-direction: column; }
+.bentoPublicWorks { grid-column: 1 / -1; display: flex; flex-direction: column; }
 
 .publicWorksHead {
   display: flex;
@@ -946,6 +944,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  margin-top: auto;
 }
 .assetActions .btn {
   width: 100%;
@@ -1293,13 +1292,15 @@
 }
 
 @media (max-width: 1024px) {
-  .bentoProfile, .bentoHeroPin, .bentoAssets, .bentoPublicWorks { grid-column: span 12; }
-  .bentoStats, .bentoPrefs { grid-column: span 6; }
+  .bentoGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bentoProfile, .bentoPublicWorks { grid-column: 1 / -1; }
+  .bentoPrefs, .bentoAssets { grid-column: auto; }
   .settingsSplit { grid-template-columns: 1fr; }
   .stickySide { position: static; }
 }
 @media (max-width: 680px) {
-  .bentoStats, .bentoPrefs { grid-column: span 12; }
+  .bentoGrid { grid-template-columns: 1fr; }
+  .bentoProfile, .bentoPrefs, .bentoAssets, .bentoPublicWorks { grid-column: auto; }
   .formGrid, .themeCardGrid, .pptThemeGrid { grid-template-columns: 1fr; }
 }
 

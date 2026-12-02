@@ -3,8 +3,8 @@ import type {NodePatch,SceneNode} from '@/document/types';
 import type {DiagramDoc} from '@/living/diagram';
 import './slideRichNodes.css';
 const DiagramCanvas = lazy(() => import('@/components/living/DiagramCanvas'));
-export interface SlideRichNodeProps {node:SceneNode;editing:boolean;interactive:boolean;onPatch:(patch:NodePatch,key?:string)=>void}
-export function richNodeStyle(node:SceneNode,interactive:boolean) {return {position:'absolute' as const,left:node.x,top:node.y,width:node.width,height:node.height,transform:`rotate(${node.rotation}deg)`,opacity:node.opacity,zIndex:node.z+10001,pointerEvents:interactive?'auto' as const:'none' as const};}
+export interface SlideRichNodeProps {node:SceneNode;editing:boolean;interactive:boolean;clipPath?:string;onPatch:(patch:NodePatch,key?:string)=>void}
+export function richNodeStyle(node:SceneNode,interactive:boolean,clipPath?:string) {return {position:'absolute' as const,left:node.x,top:node.y,width:node.width,height:node.height,transform:`rotate(${node.rotation}deg)`,opacity:node.opacity,zIndex:node.z+10001,pointerEvents:interactive?'auto' as const:'none' as const,clipPath};}
 export function DiagramPreview({doc}:{doc:DiagramDoc}) {
  return <svg className="slideDiagramPreview" viewBox="0 0 1000 620" role="img" aria-label="流程图预览">
  {doc.edges.map((edge,i)=>{const a=doc.nodes.find(n=>n.id===edge.from),b=doc.nodes.find(n=>n.id===edge.to);return a&&b?<line key={i} x1={a.x*850+75} y1={a.y*520+32} x2={b.x*850+75} y2={b.y*520+32} stroke="#64748b" strokeWidth={3}/>:null;})}
@@ -24,10 +24,10 @@ class DiagramErrorBoundary extends Component<{fallback:ReactNode;onRetry:()=>voi
     </div>;
   }
 }
-export function SlideDiagramNode({node,editing,interactive,onPatch}:SlideRichNodeProps) {
+export function SlideDiagramNode({node,editing,interactive,clipPath,onPatch}:SlideRichNodeProps) {
  const [retryKey,setRetryKey]=useState(0);
  if(!node.diagram)return null;
- return <div className="slideRichNode" data-no-pan data-scene-diagram={node.id} data-presentation-snapshot={node.id} style={richNodeStyle(node,interactive||editing)}>
+ return <div className="slideRichNode" data-no-pan data-scene-diagram={node.id} data-presentation-snapshot={node.id} style={richNodeStyle(node,interactive||editing,clipPath)}>
  {editing&&interactive&&!node.locked&&<div className="slideRichGrip" title="拖动整个流程图">⠿ 流程图</div>}
  <div className="slideRichContent" onPointerDown={e=>{if(interactive)e.stopPropagation();}} onKeyDown={e=>{if(interactive)e.stopPropagation();}}>
  {interactive?<DiagramErrorBoundary key={retryKey} fallback={<DiagramPreview doc={node.diagram}/>} onRetry={()=>setRetryKey(k=>k+1)}>

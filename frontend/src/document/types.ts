@@ -166,7 +166,7 @@ export type PageBackground =
   | {kind:'solid';color:string}
   | {kind:'gradient';gradient:NonNullable<TextStyle['linear_gradient']>}
   | {kind:'image';image_data:string;image_opacity?:number;overlay_color?:string};
-export interface PageTransition {kind:'none'|'fade'|'slide'|'push'|'zoom';duration_ms?:number}
+export interface PageTransition {kind:'none'|'fade'|'slide'|'push'|'zoom'|'rise'|'wipe'|'split';duration_ms?:number}
 export interface DeckTheme {
   id:string; name:string; aspect_ratio:'16:9'|'4:3';
   palette:Record<'background'|'surface'|'primary'|'secondary'|'accent'|'text'|'muted'|'border',string>;

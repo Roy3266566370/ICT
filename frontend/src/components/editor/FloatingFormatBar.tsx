@@ -11,10 +11,11 @@ interface Props {
   onStyle:(style:Partial<TextStyle>)=>void;
   onAlign:(mode:string)=>void;onDistribute:(axis:'h'|'v')=>void;onGroup:(ungroup:boolean)=>void;
   onCrop?:()=>void;onReplace?:()=>void;onDelete:()=>void;onDuplicate:()=>void;onPainter:(repeat:boolean)=>void;
+  workshopActive?:boolean;onWorkshopToggle?:()=>void;onWorkshopFill?:()=>void;
 }
 
 export function FloatingFormatBar({node,box,scale,frame,viewport,unlockedCount,hasGroup,canMoveInside,painterActive,
-  onStyle,onAlign,onDistribute,onGroup,onCrop,onReplace,onDelete,onDuplicate,onPainter}:Props){
+  onStyle,onAlign,onDistribute,onGroup,onCrop,onReplace,onDelete,onDuplicate,onPainter,workshopActive,onWorkshopToggle,onWorkshopFill}:Props){
   const bar=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{
     const toolbar=bar.current, slide=frame.current, view=viewport.current;
@@ -70,6 +71,12 @@ export function FloatingFormatBar({node,box,scale,frame,viewport,unlockedCount,h
         {iconButton('distributeV','纵向等距',()=>onDistribute('v'))}
       </>}
       {(unlockedCount>=2||hasGroup)&&iconButton(hasGroup?'ungroup':'group',hasGroup?'取消组合':'组合',()=>onGroup(hasGroup))}
+      {node?.type==='workshop_plugin'&&<>
+        {onWorkshopToggle&&<button type="button" className={styles.insideAction} aria-pressed={!!workshopActive}
+          onClick={onWorkshopToggle}><EditorIcon name="inside"/>{workshopActive?'退出内部操作':'操作内部实验'}</button>}
+        {onWorkshopFill&&<button type="button" className={styles.insideAction}
+          onClick={onWorkshopFill}><EditorIcon name="fillSlide"/>铺满幻灯片</button>}
+      </>}
       {canMoveInside&&<button type="button" className={styles.insideAction} onClick={()=>onAlign('inside-slide')}><EditorIcon name="inside"/>移入幻灯片</button>}
     </div>
     <div className={styles.formatGroup}>

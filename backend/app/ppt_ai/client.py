@@ -20,7 +20,7 @@ import struct
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Mapping, Protocol
+from typing import Any, Callable, Iterator, Literal, Mapping, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -303,6 +303,106 @@ class HttpxTransport:
             raise PPTAIError("invalid_json", "模型服务响应不是对象", status=response.status_code)
         return response.status_code, payload
 
+    def stream_post(
+        self, url: str, *, headers: Mapping[str, str], json_body: Mapping[str, Any], timeout: float
+    ) -> Iterator[str]:
+        """以 SSE 流式方式 POST 到 OpenAI 兼容接口，逐块产出 delta 文本片段。"""
+        import httpx
+
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        is_https = parsed.scheme.lower() == "https" and bool(host)
+        stream_timeout = httpx.Timeout(timeout, connect=min(15.0, timeout), read=timeout)
+
+        def _consume_stream(client: httpx.Client, target_url: str, req_headers: dict[str, str], extensions: dict[str, Any] | None = None) -> Iterator[str]:
+            kwargs: dict[str, Any] = {
+                "headers": req_headers,
+                "json": dict(json_body),
+            }
+            if extensions:
+                kwargs["extensions"] = extensions
+            with client.stream("POST", target_url, **kwargs) as resp:
+                status = resp.status_code
+                if status in (401, 403):
+                    raise PPTAIError("auth", "模型服务鉴权失败，请检查后端配置", status=status)
+                if status == 429:
+                    raise PPTAIError("rate_limit", "模型服务限流，请稍后重试", retryable=True, status=status)
+                if status >= 400:
+                    raise PPTAIError(
+                        "transport",
+                        f"模型服务拒绝了流式请求（HTTP {status}）",
+                        retryable=status >= 500,
+                        status=status,
+                    )
+                for raw_line in resp.iter_lines():
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                    if not isinstance(delta, dict):
+                        continue
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        yield content
+
+        def _direct_stream(local_ip: str, real_ip: str) -> Iterator[str]:
+            netloc = f"{real_ip}:{parsed.port}" if parsed.port else real_ip
+            direct_url = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+            host_header = f"{host}:{parsed.port}" if parsed.port else host
+            merged_headers = _clean_json_headers(headers, extra_host=host_header)
+            transport = httpx.HTTPTransport(local_address=local_ip)
+            with httpx.Client(transport=transport, trust_env=False, timeout=stream_timeout, follow_redirects=False) as client:
+                yield from _consume_stream(client, direct_url, merged_headers, extensions={"sni_hostname": host})
+
+        # 优先命中已探测的 Fake-IP 直连路由缓存
+        if is_https:
+            cached = _DIRECT_ROUTE_CACHE.get(host)
+            if cached and cached[2] > time.monotonic() and _host_resolves_to_fake_ip(host):
+                yielded_any = False
+                try:
+                    for piece in _direct_stream(cached[0], cached[1]):
+                        yielded_any = True
+                        yield piece
+                    return
+                except httpx.TransportError:
+                    _DIRECT_ROUTE_CACHE.pop(host, None)
+                    if yielded_any:
+                        raise
+
+        yielded_any = False
+        try:
+            with _new_http_client(timeout=timeout) as client:
+                client.timeout = stream_timeout
+                for piece in _consume_stream(client, url, _clean_json_headers(headers)):
+                    yielded_any = True
+                    yield piece
+        except httpx.TransportError as primary_exc:
+            if yielded_any or not is_https or not _host_resolves_to_fake_ip(host):
+                raise
+            route = _probe_direct_route(host)
+            if not route:
+                raise
+            local_ip, real_ip = route
+            try:
+                for piece in _direct_stream(local_ip, real_ip):
+                    yield piece
+            except httpx.TransportError:
+                raise primary_exc from None
+            _DIRECT_ROUTE_CACHE[host] = (local_ip, real_ip, time.monotonic() + _DIRECT_ROUTE_TTL_S)
+            logger.info("流式请求检测到 Fake-IP 拦截 %s，已回退物理网卡 %s 直连 %s", host, local_ip, real_ip)
+
 
 @dataclass(frozen=True, slots=True)
 class PPTAIResponse:
@@ -584,6 +684,88 @@ class PPTAIClient:
             dcs.set_json("ppt_ai_llm", cache_key, {"data": data, "raw": last_content}, ttl_s=cache_ttl)
         return PPTAIResponse(data, last_content, budget.used_calls, usage.prompt_tokens,
                              usage.completion_tokens, last_reason, model=active_model)
+
+    def stream_text(
+        self,
+        *,
+        system_prompt: str,
+        user_content: str,
+        target_role: Literal["auto", "text", "vision"] = "auto",
+        image_urls: list[str] | None = None,
+        max_output_tokens: int | None = None,
+        timeout_s: float | None = None,
+        thinking: bool | None = None,
+        temperature: float = 0.2,
+    ) -> Iterator[str]:
+        """流式生成自然语言/Markdown 回答，按 SSE delta 逐块产出文本片段。"""
+        target = self._active_target(role=target_role)
+        if target is None:
+            raise PPTAIError("disabled", "未配置可用的模型服务")
+        _, active_model, active_base_url, active_api_key, active_timeout_s = target
+        endpoint = _endpoint(active_base_url)
+        if not endpoint:
+            raise PPTAIError("disabled", "模型端点地址无效")
+
+        content: Any = user_content
+        if image_urls:
+            content = [{"type": "image_url", "image_url": {"url": uri}} for uri in image_urls] + [
+                {"type": "text", "text": user_content}
+            ]
+
+        body: dict[str, Any] = {
+            "model": active_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ],
+            "temperature": temperature,
+            "max_tokens": int(max_output_tokens or min(self.settings.ppt_ai_max_llm_tokens, 1200)),
+            "stream": True,
+        }
+        if thinking is not None:
+            body["thinking"] = {"type": "enabled" if thinking else "disabled"}
+
+        headers = {
+            "Authorization": f"Bearer {active_api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        effective_timeout = float(timeout_s or active_timeout_s)
+
+        stream_fn = getattr(self.transport, "stream_post", None)
+        if callable(stream_fn):
+            try:
+                yield from stream_fn(endpoint, headers=headers, json_body=body, timeout=effective_timeout)
+                return
+            except PPTAIError:
+                raise
+            except (TimeoutError, httpx.TimeoutException) as error:
+                raise PPTAIError("timeout", "模型流式响应超时", retryable=True) from error
+            except Exception as error:  # noqa: BLE001
+                raise PPTAIError("transport", f"模型流式调用失败：{type(error).__name__}", retryable=True) from error
+
+        # 兼容仅实现 post() 的测试/自定义 Transport：自动回落非流式请求并产出完整文本
+        body["stream"] = False
+        try:
+            status, raw = self.transport.post(endpoint, headers=headers, json_body=body, timeout=effective_timeout)
+        except PPTAIError:
+            raise
+        except (TimeoutError, httpx.TimeoutException) as error:
+            raise PPTAIError("timeout", "模型调用超时", retryable=True) from error
+        except Exception as error:  # noqa: BLE001
+            raise PPTAIError("transport", f"模型调用失败：{type(error).__name__}", retryable=True) from error
+        if status in (401, 403):
+            raise PPTAIError("auth", "模型服务鉴权失败，请检查后端配置", status=status)
+        if status == 429:
+            raise PPTAIError("rate_limit", "模型服务限流，请稍后重试", retryable=True, status=status)
+        if status >= 400:
+            raise PPTAIError("transport", f"模型服务拒绝了请求（HTTP {status}）", retryable=status >= 500, status=status)
+        choices = raw.get("choices") or []
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message")
+        text = str(message.get("content") or "") if isinstance(message, dict) else ""
+        if text:
+            yield text
 
 
 __all__ = [

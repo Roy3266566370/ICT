@@ -334,9 +334,24 @@ def import_project_archive(
         if not file_name.startswith("pages/") or file_name not in names:
             raise ProjectPackageError(f"页面图缺失：{file_name}")
         page_bytes[str(page.get("page_no"))] = _read(file_name)
-    if not page_bytes:
-        raise ProjectPackageError("工程包没有页面图片")
     referenced_figures, rendered = _document_resources(document)
+    page_numbers = [
+        int(page.get("page_no") or index + 1)
+        for index, page in enumerate(pages)
+        if isinstance(page, Mapping) and str(page.get("page_no")) in page_bytes
+    ]
+    if not page_bytes:
+        # 原生课件的页面由场景节点绘制，自带底图的课件仍须提供原稿页图。
+        native_pages = document.get("pages", [])
+        if (pages or "source/original.pptx" in names or not native_pages
+                or any("source_page_no" not in page or page["source_page_no"] is not None
+                       or page.get("rendered_only") or not isinstance(page.get("nodes"), list)
+                       for page in native_pages)):
+            raise ProjectPackageError("工程包没有页面图片")
+        page_numbers = [page.get("page_no") for page in native_pages]
+        if (any(type(number) is not int or not 1 <= number <= 10000 for number in page_numbers)
+                or len(set(page_numbers)) != len(page_numbers)):
+            raise ProjectPackageError("工程包的原生页码不合法")
     if any(str(page_no) not in page_bytes for page_no in set(referenced_figures.values()) | rendered.keys()):
         raise ProjectPackageError("工程包图示所在的页面原图缺失")
     figure_names = [name for name in names if name.startswith("figures/")]
@@ -372,7 +387,7 @@ def import_project_archive(
         session_id=session_id,
         title=str(material_info.get("title") or "导入的工程"),
         status="ready",
-        page_count=len(page_bytes),
+        page_count=len(page_numbers),
         source_filename=str(material_info.get("source_filename") or ""),
         clone_of_example_id=None,
         candidates=[],
@@ -380,12 +395,7 @@ def import_project_archive(
         expires_at=iso_after(get_settings().material_retention_hours, base=now),
     )
     db.add(material)
-    for index, page in enumerate(pages):
-        if not isinstance(page, Mapping):
-            continue
-        page_no = int(page.get("page_no") or index + 1)
-        if str(page_no) not in page_bytes:
-            continue
+    for page_no in page_numbers:
         db.add(
             PageRecord(
                 id=f"page_{uuid4().hex}",
@@ -459,7 +469,7 @@ def import_project_archive(
         target_source = UPLOAD_DIR / material_id
         target_source.mkdir(parents=True, exist_ok=True)
         (target_source / ORIGINAL_FILE_NAME).write_bytes(source_content)
-    return {"material_id": material_id, "page_count": len(page_entries), "title": material.title}
+    return {"material_id": material_id, "page_count": material.page_count, "title": material.title}
 
 
 def _decode_data_image(raw: Any, budget: list[int]) -> bytes | None:

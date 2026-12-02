@@ -21,26 +21,39 @@ def _clip(text: str, limit: int) -> str:
 _METRIC_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
 
 
-def normalize_math_checks(raw: Any) -> list[dict[str, Any]]:
+def normalize_math_checks(raw: Any, *, tolerant: bool = False) -> list[dict[str, Any]]:
     if raw in (None, []):
         return []
-    if not isinstance(raw, list) or len(raw) > 4:
+    if not isinstance(raw, list):
+        if tolerant:
+            return []
+        raise MathRecheckError("math_checks 必须是 0~4 条数组")
+    if len(raw) > 4 and not tolerant:
         raise MathRecheckError("math_checks 必须是 0~4 条数组")
     checks: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw:
+    for item in raw[:4]:
         if not isinstance(item, Mapping):
+            if tolerant:
+                continue
             raise MathRecheckError("math_checks 每项必须是对象")
-        key = str(item.get("key") or "")
+        key = str(item.get("key") or "").strip()
         if not _METRIC_KEY.match(key) or key in seen:
+            if tolerant:
+                continue
             raise MathRecheckError(f"math_checks.key 不合法或重复：{key!r}")
-        seen.add(key)
         formula = str(item.get("formula") or "").strip()
-        if not 3 <= len(formula) <= 240:
-            raise MathRecheckError("math_checks.formula 必须是 3~240 字符")
+        if not 1 <= len(formula) <= 480:
+            if tolerant:
+                continue
+            raise MathRecheckError("math_checks.formula 必须是 1~480 字符")
         tolerance = item.get("tolerance", 1e-6)
         if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not 0 < float(tolerance) <= 1:
-            raise MathRecheckError("math_checks.tolerance 必须是 0~1 的有限正数")
+            if tolerant:
+                tolerance = 1e-6
+            else:
+                raise MathRecheckError("math_checks.tolerance 必须是 0~1 的有限正数")
+        seen.add(key)
         checks.append({
             "key": key,
             "formula": formula,

@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ..cloud import enforce_ai_rate_limit
@@ -23,7 +24,12 @@ from ..ppt_ai.learning import build_learning_page
 from ..ppt_ai.learning_practices import list_practices
 from ..ppt_ai.learning_types import LearningContext, LearningPublishSelection
 from ..ppt_ai.client import PPTAIError
-from ..ppt_ai.page_qa import answer_question, collect_pages
+from ..ppt_ai.page_qa import (
+    answer_question,
+    collect_pages,
+    generate_starter_questions,
+    stream_page_question,
+)
 from ..ppt_ai.tasks import dispatch_async, enqueue_task
 from ..ppt_ai.util import now_iso
 
@@ -84,15 +90,20 @@ class PageExperimentContext(StrictBody):
     presets: list[PageExperimentPresetContext] = Field(default_factory=list, max_length=12)
     has_timeline: bool | None = None
     timeline_t: float | None = None
+    playing: bool | None = None
+    focus_targets: list[str] = Field(default_factory=list, max_length=16)
 
 
 class PageQuestionBody(StrictBody):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     history: list[PageQuestionTurn] = Field(default_factory=list, max_length=4)
     experiments: list[PageExperimentContext] = Field(default_factory=list, max_length=8)
+    last_user_action: str | None = Field(default=None, max_length=200)
+    applied_local_actions: list[str] = Field(default_factory=list, max_length=8)
 
 
 PAGE_QA_PATH = f"{API_PREFIX}/materials/{{material_id}}/pages/{{page_no}}/learning-qa"
+PAGE_QA_STREAM_PATH = f"{PAGE_QA_PATH}/stream"
 
 
 def _page_qa_context(db: DBDep, material_id: str, page_no: int):
@@ -107,13 +118,20 @@ def _page_qa_context(db: DBDep, material_id: str, page_no: int):
 def prepare_page_question(material_id: str, page_no: int, request: Request, ctx: SessionDep, db: DBDep) -> JSONResponse:
     material = owned_material(db, ctx, material_id)
     pages = _page_qa_context(db, material.id, page_no)
-    return ok(request, {"pages": [
-        {"page_no": page["page_no"], "title": page["title"], "has_image": bool(page["_image"])}
-        for page in pages
-    ]})
+    suggested_questions = generate_starter_questions(page_no, pages)
+    return ok(
+        request,
+        {
+            "pages": [
+                {"page_no": page["page_no"], "title": page["title"], "has_image": bool(page["_image"])}
+                for page in pages
+            ],
+            "suggested_questions": suggested_questions,
+        },
+    )
 
 
-@router.post(PAGE_QA_PATH, summary="用视觉模型回答课件问题")
+@router.post(PAGE_QA_PATH, summary="用视觉/文本模型回答课件问题（非流式兼容接口）")
 def ask_page_question(material_id: str, page_no: int, body: PageQuestionBody, request: Request, ctx: WriteDep, db: DBDep) -> JSONResponse:
     material = owned_material(db, ctx, material_id)
     pages = _page_qa_context(db, material.id, page_no)
@@ -126,10 +144,65 @@ def ask_page_question(material_id: str, page_no: int, body: PageQuestionBody, re
             body.question,
             [turn.model_dump() for turn in body.history],
             experiments=[exp.model_dump() for exp in body.experiments] if body.experiments else None,
+            material_id=material.id,
+            last_user_action=body.last_user_action,
         )
     except PPTAIError as error:
         raise model_unavailable(str(error)) from error
     return ok(request, answer.model_dump())
+
+
+def _encode_sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.post(PAGE_QA_STREAM_PATH, summary="流式（SSE）回答本页课件问题并拆分实验动作路径")
+def ask_page_question_stream(
+    material_id: str, body: PageQuestionBody, page_no: int, request: Request, ctx: WriteDep, db: DBDep
+) -> StreamingResponse:
+    material = owned_material(db, ctx, material_id)
+    pages = _page_qa_context(db, material.id, page_no)
+    db.rollback()  # 流式调用期间不占用数据库连接
+    enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="learning_qa")
+
+    history_dump = [turn.model_dump() for turn in body.history]
+    experiments_dump = [exp.model_dump() for exp in body.experiments] if body.experiments else None
+    last_user_action = body.last_user_action
+    applied_local_actions = list(body.applied_local_actions or [])
+    question = body.question
+    mat_id = material.id
+
+    def _event_stream():
+        try:
+            for event_name, payload in stream_page_question(
+                page_no,
+                pages,
+                question,
+                history_dump,
+                experiments=experiments_dump,
+                material_id=mat_id,
+                last_user_action=last_user_action,
+                applied_local_actions=applied_local_actions or None,
+            ):
+                yield _encode_sse(event_name, payload)
+        except PPTAIError as error:
+            yield _encode_sse("error", {"code": error.code, "message": str(error), "retryable": error.retryable})
+        except Exception as error:  # noqa: BLE001
+            logger.exception("本页学习 SSE 流式问答异常")
+            yield _encode_sse(
+                "error",
+                {"code": "MODEL_UNAVAILABLE", "message": f"问答服务暂时不可用：{type(error).__name__}", "retryable": True},
+            )
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 class PrepareBody(StrictBody):

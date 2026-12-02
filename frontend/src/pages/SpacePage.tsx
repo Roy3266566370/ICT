@@ -19,7 +19,6 @@ import {
   type CustomBlockRecord,
 } from '@/canvas/customBlocks';
 import { AvatarCropper } from '@/components/account/AvatarCropper';
-import { NewDeckModal } from '@/components/editor/NewDeckModal';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
 import { readApiError } from '@/components/upload/errorCopy';
 import { THEMES } from '@/document/themes';
@@ -39,19 +38,14 @@ import {
 } from '@/state/spacePreferences';
 import { SpacePublicWorks } from './space/SpacePublicWorks';
 import { SpaceCreatorCard } from './space/SpaceCreatorCard';
-import {
-  buildSpaceItems,
-  findEarliestExpiry,
-  type SpaceItem,
-} from './space/spaceItems';
-import { CreatorPosterModal, PinShowcaseModal, spaceItemKey } from './space/SpaceModals';
+import { findEarliestExpiry } from './space/spaceItems';
+import { CreatorPosterModal } from './space/SpaceModals';
 import {
   normalizePhone,
   PHONE_ERROR,
   SpaceSettingsPanel,
   type ProfileFormState,
 } from './space/SpaceSettingsPanel';
-import { SpaceShowcaseHero } from './space/SpaceShowcaseHero';
 import { IconArrowUpRight, IconDownload, IconUpload } from './space/SpaceIcons';
 import styles from './SpacePage.module.css';
 
@@ -141,7 +135,6 @@ function SpaceStudio({
   const materials = materialsQuery.data?.items ?? EMPTY_MATERIALS;
   const materialTotal = materialsQuery.data?.total ?? materials.length;
   const works = worksQuery.data?.works ?? EMPTY_WORKS;
-  const items = useMemo(() => buildSpaceItems(materials, works, blocks), [materials, works, blocks]);
 
   const totalSlides = useMemo(
     () => materialsQuery.data?.total_slides ?? materials.reduce((sum, item) => sum + Math.max(0, item.page_count), 0),
@@ -214,9 +207,7 @@ function SpaceStudio({
   const [importError, setImportError] = useState('');
 
   // 弹窗与提示
-  const [pinModalOpen, setPinModalOpen] = useState(false);
   const [posterModalOpen, setPosterModalOpen] = useState(false);
-  const [newDeckOpen, setNewDeckOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [toast, setToast] = useState('');
@@ -296,37 +287,6 @@ function SpaceStudio({
       form.interests.length > 0,
     ].filter(Boolean).length;
   }, [authenticated, user?.avatar_url, form.displayName, form.bio, form.occupation, form.school, form.interests.length]);
-
-  // 置顶展品解析（优先使用用户手动置顶，不足 3 项自动补足最新作品）
-  const pinnedItems = useMemo<SpaceItem[]>(() => {
-    const byKey = new Map(items.map((item) => [spaceItemKey(item), item]));
-    const picked: SpaceItem[] = [];
-    for (const key of savedPrefs.pinnedKeys) {
-      const found = byKey.get(key);
-      if (found) picked.push(found);
-    }
-    if (picked.length < 3) {
-      for (const item of items) {
-        if (picked.length >= 3) break;
-        if (!picked.includes(item)) picked.push(item);
-      }
-    }
-    return picked;
-  }, [items, savedPrefs.pinnedKeys]);
-
-  const heroItem = pinnedItems[0] ?? null;
-
-  // 内容分布比例
-  const distribution = useMemo(() => {
-    const total = materialTotal + works.length + blocks.length;
-    if (total === 0) return null;
-    const pct = (n: number) => Math.round((n / total) * 100);
-    return [
-      { label: '通文册课件', count: materialTotal, pct: pct(materialTotal), color: '#b84423' },
-      { label: '定象坊沙盘', count: works.length, pct: pct(works.length), color: '#2e457a' },
-      { label: '自研积木', count: blocks.length, pct: pct(blocks.length), color: '#116f68' },
-    ].filter((seg) => seg.count > 0);
-  }, [materialTotal, works.length, blocks.length]);
 
   const activePptTheme = useMemo(
     () => THEMES.find(([id]) => id === prefsDraft.defaultPptTheme) ?? THEMES[0],
@@ -443,16 +403,6 @@ function SpaceStudio({
     setPrefsDraft(savedPrefs);
     setSaveError(null);
     showToast('已重置未保存的修改');
-  };
-
-  // 保存置顶（立即落盘）
-  const handleSavePins = (pinnedKeys: string[]): void => {
-    const nextSaved = { ...savedPrefs, pinnedKeys };
-    writeSpacePreferences(scope, nextSaved);
-    setSavedPrefs(nextSaved);
-    setPrefsDraft((prev) => ({ ...prev, pinnedKeys }));
-    setPinModalOpen(false);
-    showToast(pinnedKeys.length ? `✓ 已更新 ${pinnedKeys.length} 项置顶代表作` : '已恢复自动推荐展品');
   };
 
   // 导出自研积木蓝图包（与定象坊画布导入格式严格一致）
@@ -616,65 +566,6 @@ function SpaceStudio({
             onOpenPoster={() => setPosterModalOpen(true)}
             onEditProfile={() => switchTab('settings')}
           />
-
-          <SpaceShowcaseHero
-            heroItem={heroItem}
-            totalItems={items.length}
-            now={now}
-            reducedMotion={prefsDraft.reducedMotion}
-            onManagePins={() => setPinModalOpen(true)}
-            onCreateDeck={() => setNewDeckOpen(true)}
-            onCreateCanvas={() => navigate('/canvas', { state: { blank: true } })}
-          />
-
-          <section className={`${styles.card} ${styles.bentoStats}`} aria-label="教学资产画像">
-            <div className={styles.cardPad}>
-              <div className={styles.cardHead}>
-                <div>
-                  <p className={`${styles.kicker} ${styles.kickerMuted}`}>CREATOR PROFILE · 教学资产画像</p>
-                  <h3 className={styles.cardTitle}>创作沉淀</h3>
-                </div>
-              </div>
-              <div className={styles.metricRow}>
-                <div className={styles.metricBox}>
-                  <strong>{totalSlides}</strong>
-                  <span>课件页数</span>
-                </div>
-                <div className={styles.metricBox}>
-                  <strong>{works.length}</strong>
-                  <span>交互沙盘</span>
-                </div>
-                <div className={styles.metricBox}>
-                  <strong>{blocks.length}</strong>
-                  <span>自研积木</span>
-                </div>
-              </div>
-              <p className={styles.subLabel}>创作类型构成</p>
-              {distribution ? (
-                <>
-                  <div className={styles.distBar} aria-label="创作类型分布">
-                    {distribution.map((seg) => (
-                      <span
-                        key={seg.label}
-                        style={{ width: `${Math.max(seg.pct, 6)}%`, background: seg.color }}
-                        title={`${seg.label} ${seg.count} 项 (${seg.pct}%)`}
-                      />
-                    ))}
-                  </div>
-                  <div className={styles.distLegend}>
-                    {distribution.map((seg) => (
-                      <span key={seg.label}>
-                        <i style={{ background: seg.color }} />
-                        {seg.label} {seg.pct}%
-                      </span>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <p className={styles.emptySmall}>开始制作第一份课件或交互沙盘后，这里会自动汇总你的创作画像。</p>
-              )}
-            </div>
-          </section>
 
           {prefsSummaryCard}
 
@@ -859,16 +750,6 @@ function SpaceStudio({
         />
       ) : null}
 
-      {pinModalOpen ? (
-        <PinShowcaseModal
-          items={items}
-          pinnedKeys={savedPrefs.pinnedKeys}
-          now={now}
-          onClose={() => setPinModalOpen(false)}
-          onSave={handleSavePins}
-        />
-      ) : null}
-
       {posterModalOpen && authenticated && user ? (
         <CreatorPosterModal
           draft={form}
@@ -882,17 +763,6 @@ function SpaceStudio({
           onClose={() => setPosterModalOpen(false)}
           onCoverChange={saveCoverImage}
           onDownloaded={() => showToast('✓ 已下载高清 PNG 创作者名片')}
-        />
-      ) : null}
-
-      {newDeckOpen ? (
-        <NewDeckModal
-          onClose={() => setNewDeckOpen(false)}
-          onCreated={(id) => {
-            setNewDeckOpen(false);
-            void queryClient.invalidateQueries({ queryKey: keys.materialsRoot() });
-            navigate(`/materials/${encodeURIComponent(id)}/work?mode=edit&page=1`);
-          }}
         />
       ) : null}
     </>

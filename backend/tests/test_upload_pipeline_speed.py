@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -13,7 +14,11 @@ from app.db.models import JobRecord, MaterialRecord, PageRecord
 from app.documents import auto_vectors
 
 
-def test_upload_pipeline_seeds_pages_before_render_and_skips_blocking_vectors(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('filename', 'expected_title'), [
+    ('原始文件名.pptx', '测试并发课件'),
+    ('原始文件名.PDF', '原始文件名'),
+])
+def test_upload_pipeline_seeds_pages_before_render_and_skips_blocking_vectors(tmp_path, monkeypatch, filename, expected_title):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
 
@@ -67,6 +72,7 @@ def test_upload_pipeline_seeds_pages_before_render_and_skips_blocking_vectors(tm
             id="mat_fast_upload",
             session_id="ses_test",
             title="原始文件名",
+            source_filename=filename,
             status="processing",
             page_count=3,
             candidates=[],
@@ -94,7 +100,7 @@ def test_upload_pipeline_seeds_pages_before_render_and_skips_blocking_vectors(tm
         assert parse_called.is_set()
         assert job.stage == "awaiting_confirmation"
         assert material.status == "awaiting_confirmation"
-        assert material.title == "测试并发课件"
+        assert material.title == expected_title
         assert material.page_count == 3
         pages = db.scalars(
             select(PageRecord).where(PageRecord.material_id == material.id).order_by(PageRecord.page_no.asc())

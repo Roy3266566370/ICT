@@ -7,9 +7,9 @@ test('direct specimen visits use the preferred subject unless the URL selects on
   const subject = (name: RegExp) => page.getByRole('group', { name: '学科分类' }).getByRole('button', { name });
   await page.goto('/plaza?tab=specimens');
   await expect(subject(/^深度学习 ·/)).toHaveAttribute('aria-pressed', 'true');
-  await subject(/^全部标本 ·/).click();
+  await subject(/^核心旗舰 ·/).click();
   await page.reload();
-  await expect(subject(/^全部标本 ·/)).toHaveAttribute('aria-pressed', 'true');
+  await expect(subject(/^核心旗舰 ·/)).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/plaza?tab=specimens&subject=calculus');
   await expect(subject(/^高等数学 ·/)).toHaveAttribute('aria-pressed', 'true');
 });

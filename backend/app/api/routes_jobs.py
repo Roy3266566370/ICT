@@ -700,7 +700,9 @@ def _run_upload_pipeline(
     _persist_candidates(material, list(candidates or []))
     if isinstance(material_payload, Mapping):
         title = material_payload.get("title")
-        if isinstance(title, str) and title.strip():
+        # PDF 已在上传时按用户文件名命名，解析器读取的是转换后的临时 PPTX。
+        if (not (material.source_filename or "").lower().endswith(".pdf")
+                and isinstance(title, str) and title.strip()):
             material.title = title.strip()
         parsed_page_count = material_payload.get("page_count")
         if isinstance(parsed_page_count, int) and parsed_page_count >= 0:

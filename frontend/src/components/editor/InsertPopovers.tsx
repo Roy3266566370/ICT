@@ -75,7 +75,8 @@ export function DataInsertPopover({ onInsert }: { onInsert: (type: 'table' | 'ch
 export function ShortcutHelp(){
   const shortcuts = [
     ['框选对象','拖动空白处'],['增减选','Shift + 点击'],['暂停吸附','Alt'],
-    ['平移画布','空格 / 鼠标中键'],['撤销 / 重做','Ctrl+Z / Ctrl+Shift+Z'],
+    ['平移画布','空格 / 鼠标中键'],['页面栏显示/隐藏','Ctrl+B'],
+    ['切换上一页 / 下一页','PageUp / PageDown'],['撤销 / 重做','Ctrl+Z / Ctrl+Shift+Z'],
     ['组合 / 取消组合','Ctrl+G / Ctrl+Shift+G'],['删除对象','Delete'],['缩放画布','Ctrl + 滚轮'],
   ];
   return <div className={styles.help}><strong>编辑快捷键</strong>

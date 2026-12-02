@@ -6,7 +6,7 @@ test('canvas palette keeps the split calculus groups and the 408 group selectabl
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/canvas');
 
-  await page.locator('summary', { hasText: '添加对象' }).click();
+  await page.getByRole('button', { name: /积木库/ }).click();
   const palette = page.locator('section[aria-label="积木库"]');
   await expect(palette).toBeVisible();
 

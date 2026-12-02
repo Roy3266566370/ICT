@@ -1,6 +1,25 @@
 import {requestJson} from './client';
-import type {NodeChange,SceneDocument} from '@/document/types';
-export const createBlankMaterial=(body:{title:string;aspect_ratio:'16:9'|'4:3';template_id:string;theme_id?:string;outline?:string})=>
+import type {DeckTheme,NodeChange,SceneDocument,ScenePage} from '@/document/types';
+
+export interface DeckTemplatePreview {
+  theme:DeckTheme;
+  pages:{label:string;interactive:boolean;page:ScenePage}[];
+}
+export interface DeckTemplate {
+  id:string; name:string; category:string; title:string; description:string; use_case:string; themes:string[];
+  page_count:number; interactive_count:number; preview:DeckTemplatePreview;
+}
+export interface DeckTemplateCatalog {
+  recommended:string; categories:Record<string,string>; templates:DeckTemplate[];
+}
+export const getDeckTemplates=(signal?:AbortSignal)=>
+  requestJson<DeckTemplateCatalog>('/api/v1/materials/templates',{signal});
+export const getDeckTemplatePreview=(id:string,ratio:DeckTheme['aspect_ratio'],theme:string,signal?:AbortSignal)=>
+  requestJson<DeckTemplatePreview>(`/api/v1/materials/templates/${encodeURIComponent(id)}?${new URLSearchParams({
+    aspect_ratio:ratio,theme_id:theme,
+  })}`,{signal});
+
+export const createBlankMaterial=(body:{title:string;aspect_ratio:'16:9'|'4:3';template_id:string;theme_id?:string})=>
   requestJson<{material_id:string;title:string;page_count:number}>('/api/v1/materials/blank',{method:'POST',body:JSON.stringify(body)});
 export const renameMaterial=(id:string,title:string)=>requestJson<{title:string}>(`/api/v1/materials/${encodeURIComponent(id)}`,{
   method:'PATCH',body:JSON.stringify({title}),

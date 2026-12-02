@@ -41,11 +41,23 @@ def validate_scene_demo(value):
     if value is None: return None
     if not isinstance(value, dict): raise ValueError('演示程序配置不合法')
     from ..ppt_ai.page_lab import validate_lab
-    allowed = {'version', 'page_no', 'title', 'summary', 'explain', 'params', 'program', 'content_hash',
-               'generator', 'created_at', 'timeline', 'public_params', 'context_hash'}
-    if set(value)-allowed: raise ValueError('演示程序包含未知字段')
+    allowed = {
+        'version', 'page_no', 'title', 'summary', 'explain', 'params', 'program', 'content_hash',
+        'generator', 'created_at', 'timeline', 'public_params', 'context_hash',
+        'presets', 'recipe_id', 'data_origin', 'math_checks',
+    }
+    unknown = set(value) - allowed
+    if unknown:
+        raise ValueError(f'演示程序包含未知字段：{", ".join(sorted(unknown))}')
+    if value.get('recipe_id') is not None and (not isinstance(value['recipe_id'], str) or len(value['recipe_id']) > 64):
+        raise ValueError('演示程序配方标识不合法')
+    if value.get('data_origin') is not None and value['data_origin'] not in ('extracted', 'sample', 'model'):
+        raise ValueError('演示程序数据来源不合法')
     checked = validate_lab(value)
-    return {**deepcopy(value), **checked}
+    checked.pop('_probe_samples', None)
+    merged = {**deepcopy(value), **checked}
+    merged.pop('_probe_samples', None)
+    return merged
 
 
 def diagram_from_text(text):

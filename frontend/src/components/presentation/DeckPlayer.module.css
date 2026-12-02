@@ -83,66 +83,133 @@
 .presenterNotes { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .annotateDock {
-  position: fixed;
+  --annotation-ink: #263831;
+  --annotation-muted: #53635b;
+  --annotation-accent: #22584a;
+  --annotation-selection: #e4efe9;
+  --annotation-rule: #dce5df;
+  position: absolute;
   left: 50%;
-  bottom: 22px;
+  top: 10px;
   transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 12px);
   z-index: 40;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid var(--hairline-strong, #d9cfbe);
-  box-shadow: 0 10px 28px rgba(18, 27, 39, 0.16);
-  backdrop-filter: blur(10px);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 16px;
+  background: #fefefb;
+  border: 1px solid var(--annotation-rule);
+  box-shadow: 0 8px 24px #1e35271c, 0 2px 4px #1e35270d;
 }
 
+.annotateDock[data-collapsed] { grid-template-columns: auto; border-radius: 999px; }
+
 .annotateDock button {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
+  min-width: 32px;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
   background: transparent;
-  color: var(--ink-700, #2f3a49);
-  font-size: 12.5px;
-  white-space: nowrap;
+  color: var(--annotation-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.annotateDock button:hover { background: #edf2ef; }
+.annotateDock button:focus-visible { outline: 2px solid var(--annotation-accent); outline-offset: 1px; }
+.annotateDock button[aria-pressed='true'] { color: var(--annotation-accent); background: var(--annotation-selection); }
+
+.annotateDock .annotateHandle {
+  width: 36px;
+  padding: 0;
+  color: var(--annotation-muted);
+  cursor: grab;
+  touch-action: none;
+}
+
+.annotateDock .annotateHandle:active { cursor: grabbing; }
+.annotateDock[data-collapsed] .annotateHandle { border-radius: 50%; color: var(--annotation-accent); background: var(--annotation-selection); }
+
+.annotationCommands, .annotationTools, .annotationActions {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
 
-.annotateDock button:hover {
-  background: rgba(79, 70, 229, 0.08);
+.annotationCommands { justify-content: space-between; gap: 4px 8px; }
+.annotationActions { margin-inline-start: auto; }
+.annotationActions button { color: var(--annotation-muted); }
+.annotationActions .annotationDone { background: var(--annotation-accent); color: #fff; }
+.annotationActions .annotationDone:hover { background: #19463a; }
+
+.annotationSettings {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 4px 0;
+  border-top: 1px solid var(--annotation-rule);
 }
 
-.annotateDock button[aria-pressed='true'] {
-  background: #4f46e5;
-  color: #ffffff;
+.inkPalette, .inkWidth {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
 }
 
-.annotateDivider {
-  width: 1px;
-  height: 18px;
-  background: var(--hairline, #e7e0d3);
-  margin: 0 2px;
+.annotateDock .colorDot {
+  min-width: 0;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
 }
 
-.colorDot {
-  width: 20px !important;
-  height: 20px !important;
-  min-width: 20px;
-  padding: 0 !important;
-  border-radius: 50% !important;
-  border: 2px solid rgba(255, 255, 255, 0.9) !important;
-  box-shadow: 0 0 0 1px rgba(18, 27, 39, 0.22);
+.colorDot span {
+  width: 16px;
+  height: 16px;
+  border: 1px solid #26383138;
+  border-radius: 50%;
 }
 
-.colorDot[aria-pressed='true'] {
-  box-shadow: 0 0 0 2px #4f46e5;
-  transform: scale(1.12);
+.annotateDock .colorDot:hover { background: #edf2ef; }
+.annotateDock .colorDot[aria-pressed='true'] { background: transparent; }
+.colorDot[aria-pressed='true'] span {
+  box-shadow: 0 0 0 2px #fefefb, 0 0 0 3px var(--annotation-accent);
 }
+
+.inkWidth {
+  max-width: 100%;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  background: #f0f4f1;
+}
+
+.inkWidth button {
+  min-width: 28px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+}
+
+.inkWidth button:hover { background: #e8eeea; }
 
 .editLink {
   background: var(--color-indigo-softer, #f4f3fd) !important;
@@ -407,10 +474,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
-  height: 100%;
+  min-width: 100%;
+  min-height: 100%;
   padding: 14px;
   box-sizing: border-box;
+  flex-shrink: 0;
 }
 .canvasArea[data-comparing='true'] { gap:24px; }
 .comparisonFigure { position:relative; flex:none; margin:0; }
@@ -1021,15 +1089,6 @@
 }
 .stageIdentity { min-width: 0; display: flex; align-items: center; gap: 10px; }
 .stageIdentity h1 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 620; }
-.slide[data-transition] { animation-timing-function: ease-out; }
-.slide[data-transition='fade'] { animation-name: slideFade; }
-.slide[data-transition='slide'] { animation-name: slideDrift; }
-.slide[data-transition='push'] { animation-name: slidePush; }
-.slide[data-transition='zoom'] { animation-name: slideZoom; }
-@keyframes slideFade { from { opacity:0; } }
-@keyframes slideDrift { from { opacity:.25; transform:translateX(12%); } }
-@keyframes slidePush { from { transform:translateX(100%); } }
-@keyframes slideZoom { from { opacity:.25; transform:scale(.92); } }
 .deckTitleButton {
   max-width: 100%; padding: 3px 5px; border: 0; border-radius: 4px; background: transparent;
   color: inherit; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text;
@@ -1170,8 +1229,6 @@
 .shortcutHelp { display: grid; grid-template-columns: auto minmax(72px, 1fr); gap: 7px 12px; margin: 7px; font-size: 11px; }
 .shortcutHelp dt { font: 600 11px/1.3 system-ui, sans-serif; white-space: nowrap; }
 .shortcutHelp dd { margin: 0; }
-.annotateDock { position: absolute; top: 10px; bottom: auto; max-width: calc(100% - 36px); }
-.annotateDock button { white-space: nowrap; }
 
 @media (max-width: 1100px) {
   .thumbnails { width: 158px; }
@@ -1188,10 +1245,36 @@
   .railFilters button, .railCollapse { padding-inline: 3px; font-size: 10px; }
   .railList { padding-inline: 3px; }
   .stageCapsule { right: 6px; }
-  .annotateDock { gap: 2px; overflow-x: auto; max-width: calc(100% - 12px); }
+  .annotationTools button span, .annotationDone span { display: none; }
+  .annotationTools button, .annotationActions button { min-width: 30px; padding: 0; }
+  .annotationCommands { column-gap: 4px; }
 }
 @media (max-width: 430px) {
   .stageTopbar { gap: 4px; }
   .stageIdentity h1 { display: none; }
   .previewActions { gap: 2px; }
+}
+
+/* 点击本页学习回答里的「依据第 N 页」跳转后对目标页进行短暂高亮提示 */
+.slide[data-zoom-anim='true'] {
+  transition: width 0.16s cubic-bezier(0.22, 1, 0.36, 1), height 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.slide[data-zoom-anim='true'] [data-scene-page] {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide[data-zoom-anim='true'],
+  .slide[data-zoom-anim='true'] [data-scene-page] {
+    transition: none;
+  }
+}
+
+.slide[data-citation-flash='true'] {
+  box-shadow: 0 0 0 3px rgba(29, 53, 107, 0.72), 0 0 28px rgba(79, 70, 229, 0.35);
+  animation: deckCitationFlash 1.45s ease-out;
+}
+@keyframes deckCitationFlash {
+  0% { box-shadow: 0 0 0 0 rgba(29, 53, 107, 0.85), 0 0 0 rgba(79, 70, 229, 0.35); }
+  35% { box-shadow: 0 0 0 5px rgba(29, 53, 107, 0.72), 0 0 32px rgba(79, 70, 229, 0.38); }
+  100% { box-shadow: 0 0 0 0 rgba(29, 53, 107, 0), 0 0 0 rgba(79, 70, 229, 0); }
 }

@@ -474,6 +474,66 @@ export async function requestJson<T>(
   return unwrap<T>(raw, responseRequestId);
 }
 
+/** 鉴权流式请求（SSE）：沿用与 requestJson 相同的访客会话、Cookie 与 CSRF 校验规则。 */
+export async function requestStream(
+  path: string,
+  init?: RequestInit,
+  options?: RequestJsonOptions,
+): Promise<Response> {
+  await ensureHttpSession();
+  const requestId = newRequestId();
+  const headers = buildHeaders(init, options?.csrfOverride);
+  headers.set('Accept', 'text/event-stream');
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase()}${path}`, {
+      ...init,
+      credentials: 'include',
+      headers,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw error;
+    }
+    throw new ApiRequestError({
+      code: 'MODEL_UNAVAILABLE',
+      message: '无法连接服务，请确认后端已启动或检查网络',
+      retryable: true,
+      status: 0,
+      requestId,
+    });
+  }
+
+  const responseRequestId = response.headers.get('X-Request-Id') ?? requestId;
+  if (!response.ok) {
+    let raw: unknown = null;
+    try {
+      raw = await response.json();
+    } catch {
+      raw = null;
+    }
+    const body = readErrorBody(raw);
+    if (body !== null) {
+      throw new ApiRequestError({
+        code: body.code,
+        message: body.message,
+        retryable: body.retryable,
+        status: response.status,
+        requestId: readRequestId(raw, responseRequestId),
+        ...(body.details === undefined ? {} : { details: body.details }),
+      });
+    }
+    throw new ApiRequestError({
+      code: 'MODEL_UNAVAILABLE',
+      message: `流式请求失败（HTTP ${response.status}）`,
+      retryable: response.status >= 500 || response.status === 429,
+      status: response.status,
+      requestId: responseRequestId,
+    });
+  }
+  return response;
+}
+
 /** Authenticated file response: preserve the same visitor session and CSRF rules. */
 export async function requestDownload(path:string,body?:unknown):Promise<Blob> {
   await ensureHttpSession();

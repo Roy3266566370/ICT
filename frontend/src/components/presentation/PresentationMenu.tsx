@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { EditorIcon } from '../editor/EditorIcons';
 import type { AnnotateTool } from './PresentationAnnotator';
 import { SceneThumbnail, type ThumbnailRailItem } from './ThumbnailRail';
 import { pageThumbUrl } from './pageUrls';
@@ -12,6 +13,9 @@ interface Props {
   index: number;
   tool: AnnotateTool;
   color: string;
+  colors: readonly (readonly [string, string])[];
+  size: number;
+  widths: readonly (readonly [number, string])[];
   zoomed: boolean;
   screen: PresentationScreen;
   onClose: () => void;
@@ -19,6 +23,7 @@ interface Props {
   onZoom: () => void;
   onTool: (tool: AnnotateTool) => void;
   onColor: (color: string) => void;
+  onSize: (size: number) => void;
   onClear: () => void;
   onScreen: (screen: PresentationScreen) => void;
   onPresenter?: () => void;
@@ -28,7 +33,8 @@ interface Props {
 const pointerOptions: ReadonlyArray<[AnnotateTool, string]> = [
   ['off', '箭头'], ['laser', '激光笔'], ['pen', '笔'], ['highlighter', '荧光笔'], ['eraser', '橡皮擦'],
 ];
-const inkColors = [['#dc2626', '红色'], ['#2563eb', '蓝色'], ['#15803d', '绿色'], ['#111827', '黑色'], ['#ffffff', '白色']] as const;
+const inkMenuOptions = ['墨迹颜色', '笔迹粗细'] as const;
+type InkMenuKind = typeof inkMenuOptions[number];
 
 function canOpenBeside(anchor: HTMLButtonElement) {
   const panel = anchor.closest('[role="menu"]')?.getBoundingClientRect();
@@ -98,30 +104,31 @@ function MenuPanel({label, point, anchor, focus, onBack, className = '', childre
   </div>;
 }
 
-export function PresentationMenu({point, pages, index, tool, color, zoomed, screen, onClose, onGo, onZoom, onTool, onColor, onClear, onScreen, onPresenter, onEnd}: Props) {
+export function PresentationMenu({point, pages, index, tool, color, colors, size, widths, zoomed, screen,
+  onClose, onGo, onZoom, onTool, onColor, onSize, onClear, onScreen, onPresenter, onEnd}: Props) {
   const [submenu, setSubmenu] = useState<{kind: 'pointer' | 'screen'; anchor: HTMLButtonElement; focus: boolean}>();
-  const [palette, setPalette] = useState<{anchor: HTMLButtonElement; focus: boolean}>();
+  const [inkMenu, setInkMenu] = useState<{kind: InkMenuKind; anchor: HTMLButtonElement; focus: boolean}>();
   const [overview, setOverview] = useState(false);
   const run = (action: () => void) => () => { onClose(); action(); };
   const openSubmenu = (kind: 'pointer' | 'screen', anchor: HTMLButtonElement, focus: boolean) => {
     if (!focus && !canOpenBeside(anchor)) return;
-    setPalette(undefined);
+    setInkMenu(undefined);
     setSubmenu({kind, anchor, focus});
   };
   const backToMain = () => {
     submenu?.anchor.focus();
-    setPalette(undefined);
+    setInkMenu(undefined);
     setSubmenu(undefined);
   };
   const backToPointer = () => {
-    palette?.anchor.focus();
-    setPalette(undefined);
+    inkMenu?.anchor.focus();
+    setInkMenu(undefined);
   };
   return <div data-no-pan className={styles.backdrop} onClick={event => { event.stopPropagation(); onClose(); }}>
     {!overview && <MenuPanel label="放映菜单" point={point} focus>
         <button type="button" role="menuitem" disabled={index === pages.length - 1} onClick={run(() => onGo(index + 1))}>下一张</button>
         <button type="button" role="menuitem" disabled={index === 0} onClick={run(() => onGo(index - 1))}>上一张</button>
-        <button type="button" role="menuitem" onClick={() => { setSubmenu(undefined); setPalette(undefined); setOverview(true); }}>查看所有幻灯片</button>
+        <button type="button" role="menuitem" onClick={() => { setSubmenu(undefined); setInkMenu(undefined); setOverview(true); }}>查看所有幻灯片</button>
         <button type="button" role="menuitem" onClick={run(onZoom)}>{zoomed ? '恢复适应窗口' : '放大幻灯片'}</button>
         <div role="separator" className={styles.separator}/>
         <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu?.kind === 'screen'}
@@ -149,22 +156,25 @@ export function PresentationMenu({point, pages, index, tool, color, zoomed, scre
     </MenuPanel>}
     {submenu?.kind === 'pointer' && <MenuPanel label="指针选项" point={point} anchor={submenu.anchor} focus={submenu.focus} onBack={backToMain}>
         <button type="button" role="menuitem" data-return onClick={backToMain}>‹ 返回放映菜单</button>
-        {pointerOptions.map(([value, name]) => <button key={value} type="button" role="menuitemradio"
-          aria-checked={tool === value} onClick={run(() => onTool(value))}>{name}</button>)}
-        <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={!!palette}
+        {pointerOptions.map(([value, name]) => <button key={value} type="button" role="menuitemradio" aria-label={name}
+          className={styles.pointerOption} aria-checked={tool === value} onClick={run(() => onTool(value))}>
+          <span><EditorIcon name={value === 'off' ? 'pointer' : value}/>{name}</span>
+        </button>)}
+        {inkMenuOptions.map(kind => <button key={kind} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={inkMenu?.kind === kind}
           onMouseEnter={event => {
-            if (canOpenBeside(event.currentTarget)) setPalette({anchor: event.currentTarget, focus: false});
+            if (canOpenBeside(event.currentTarget)) setInkMenu({kind, anchor: event.currentTarget, focus: false});
           }}
-          onClick={event => setPalette({anchor: event.currentTarget, focus: true})}>墨迹颜色 <span aria-hidden="true">›</span></button>
+          onClick={event => setInkMenu({kind, anchor: event.currentTarget, focus: true})}>{kind} <span aria-hidden="true">›</span></button>)}
         <div role="separator" className={styles.separator}/>
         <button type="button" role="menuitem" onClick={run(onClear)}>擦除幻灯片上的所有墨迹</button>
     </MenuPanel>}
-    {palette && <MenuPanel label="墨迹颜色" point={point} anchor={palette.anchor} focus={palette.focus} onBack={backToPointer}>
+    {inkMenu && <MenuPanel key={inkMenu.kind} label={inkMenu.kind} point={point} anchor={inkMenu.anchor} focus={inkMenu.focus} onBack={backToPointer}>
       <button type="button" role="menuitem" data-return onClick={backToPointer}>‹ 返回指针选项</button>
-      {inkColors.map(([value, name]) => <button type="button" key={value} role="menuitemradio"
+      {inkMenu.kind === '墨迹颜色' ? colors.map(([value, name]) => <button type="button" key={value} role="menuitemradio"
         aria-checked={color === value} onClick={run(() => onColor(value))}>
         <span className={styles.swatch} style={{backgroundColor: value}} aria-hidden="true"/>{name}
-      </button>)}
+      </button>) : widths.map(([value, name]) => <button type="button" key={value} role="menuitemradio"
+        aria-checked={size === value} onClick={run(() => onSize(value))}>{name}</button>)}
     </MenuPanel>}
     {submenu?.kind === 'screen' && <MenuPanel label="屏幕" point={point} anchor={submenu.anchor} focus={submenu.focus} onBack={backToMain}>
         <button type="button" role="menuitem" data-return onClick={backToMain}>‹ 返回放映菜单</button>

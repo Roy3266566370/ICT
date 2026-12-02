@@ -66,13 +66,13 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   const toolbar = editor.getByRole('toolbar', {name:'编辑与插入'});
   const initialToolbarBounds = await toolbar.boundingBox();
   const inspector = editor.getByRole('complementary', {name:'对象属性'});
-  await expect(inspector.getByRole('tab', {name:'本页'})).toHaveAttribute('aria-selected', 'true');
+  await expect(inspector.getByRole('tab', {name:'本页'})).toHaveCount(0);
   await expect(inspector.getByLabel('页面背景色')).toBeVisible();
   await expect(inspector.getByRole('button', {name:'晨雾', exact:true})).toBeVisible();
-  await inspector.getByRole('tab', {name:'母版'}).click();
+  await inspector.getByText('主题母版', {exact:true}).click();
   await expect(inspector.getByLabel('标题字体')).toBeVisible();
-  await expect(inspector.getByLabel('页面背景色')).toBeHidden();
-  await inspector.getByRole('tab', {name:'本页'}).click();
+  await expect(inspector.getByLabel('页面背景色')).toBeVisible();
+  await inspector.getByText('主题母版', {exact:true}).click();
 
   await toolbar.getByRole('button', {name:'表格与图表'}).click();
   const dataMenu = page.getByRole('region', {name:'表格与图表'});
@@ -80,7 +80,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   await toolbar.getByRole('button', {name:'插入公式'}).click();
   await expect(dataMenu).toBeHidden();
   await expect(page.getByLabel('LaTeX 公式')).toBeFocused();
-  await inspector.getByRole('tab', {name:'本页'}).click();
+  await inspector.getByRole('heading', {name:'页面设置'}).click();
   await expect(page.getByLabel('LaTeX 公式')).toBeHidden();
 
   await toolbar.getByRole('button', {name:'插入定象坊插件', exact:true}).click();
@@ -153,11 +153,23 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   await expect(editPlugin.locator('[inert]')).toHaveCount(1);
   const chart = editStage.locator('[data-stage-chart]');
   const chartSize = await chart.evaluate(element => [element.clientWidth, element.clientHeight]);
-  await editPlugin.click();
+  const pluginBox = (await editPlugin.boundingBox())!;
+  const originalLeft = await editPlugin.evaluate(element => parseFloat(element.style.left));
+  await page.mouse.move(pluginBox.x + pluginBox.width / 2, pluginBox.y + pluginBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pluginBox.x + pluginBox.width / 2 + 32, pluginBox.y + pluginBox.height / 2 + 18, {steps: 4});
+  await page.mouse.up();
+  expect(await editPlugin.evaluate(element => parseFloat(element.style.left))).toBeGreaterThan(originalLeft);
+  await expect(editPlugin.locator('[inert]')).toHaveCount(1);
+  await editPlugin.dblclick();
   await expect(editPlugin.getByTitle('拖动调整定象坊插件位置')).toBeVisible();
   await expect(editPlugin.locator('[inert]')).toHaveCount(0);
   expect(await editStage.evaluate((node, original) => node === original, stageElement)).toBe(true);
   expect(await chart.evaluate(element => [element.clientWidth, element.clientHeight])).toEqual(chartSize);
+  await page.keyboard.press('Escape');
+  await expect(editPlugin.locator('[inert]')).toHaveCount(1);
+  await editPlugin.dblclick();
+  await expect(editPlugin.locator('[inert]')).toHaveCount(0);
   await modeSwitch.getByRole('button', {name: '互动预览'}).click();
   const previewZoom = page.getByRole('group', {name:'翻页与缩放'}).locator('output');
   await page.getByRole('button', {name:'放大画布'}).click();

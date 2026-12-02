@@ -233,7 +233,7 @@ def _write_text(frame,node,changed_style):
                     continue
                 run=out.add_run()
                 run.text=line
-                for key,attribute in (('font_family','name'),('bold','bold'),('italic','italic'),('underline','underline')):
+                for key,attribute in (('bold','bold'),('italic','italic'),('underline','underline')):
                     if key in attrs:
                         setattr(run.font,attribute,attrs[key])
                 if 'font_size' in attrs:
@@ -247,6 +247,16 @@ def _write_text(frame,node,changed_style):
                         run.font._rPr.set(attr,str(round(attrs[key]*scale)))
                 if (highlight:=_rgb(attrs.get('highlight'))) is not None:
                     _child(_child(run.font._rPr,'a:highlight'),'a:srgbClr').set('val',str(highlight))
+                if attrs.get('font_family'):
+                    families=[family.strip(' "\'') for family in attrs['font_family'].split(',')]
+                    # DrawingML stores a single typeface, not a CSS font fallback list.
+                    office_cjk=next((family for family in families if family in ('SimSun','Microsoft YaHei')),None)
+                    run.font.name=office_cjk or families[0]
+                    if office_cjk:
+                        props=run.font._rPr
+                        ea=_child(props,'a:ea')
+                        ea.set('typeface',office_cjk)
+                        props.find(qn('a:latin')).addnext(ea)
 
 
 def _picture(material_id,doc,page,node):
@@ -587,11 +597,17 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
         for old in slide_xml.xpath('./p:transition'):
             slide_xml.remove(old)
         kind=(page.get('transition') or {}).get('kind')
-        tag={'fade':'fade','slide':'wipe','push':'push','zoom':'zoom'}.get(kind)
-        if tag:
+        transition_effect={
+            'fade':('fade', {}), 'slide':('wipe', {'dir':'l'}), 'push':('push', {'dir':'l'}),
+            'zoom':('zoom', {}), 'rise':('push', {'dir':'u'}), 'wipe':('wipe', {'dir':'r'}),
+            'split':('split', {'orient':'horz', 'dir':'out'}),
+        }.get(kind)
+        if transition_effect:
+            tag, attributes=transition_effect
             transition=OxmlElement('p:transition')
             effect=OxmlElement(f'p:{tag}')
-            if tag in ('push','wipe'):effect.set('dir','l')
+            for name, value in attributes.items():
+                effect.set(name, value)
             transition.append(effect)
             slide_xml.insert_element_before(transition,'p:timing','p:extLst')
     initial=list(slide.shapes)

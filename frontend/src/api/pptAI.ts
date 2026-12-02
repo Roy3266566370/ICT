@@ -1,6 +1,6 @@
 /** PPT AI HTTP 客户端（独立于材料 ApiClient，便于按功能懒加载）。 */
 
-import { requestDownload, requestJson } from './client';
+import { ApiRequestError, requestDownload, requestJson, requestStream } from './client';
 import type {
   BranchState,
   CanonicalValue,
@@ -287,7 +287,7 @@ export async function recordPptAiArtifactAcceptance(
   return post(`${materialPath(materialId)}/ai-artifacts/${encodeURIComponent(artifactId)}/acceptance`, body);
 }
 
-export type { PageLabParam, PageLab } from '../ppt-ai/pageLabTypes';
+export type { PageLabParam, PageLabPreset, PageLab } from '../ppt-ai/pageLabTypes';
 import type { PageLab } from '../ppt-ai/pageLabTypes';
 
 export interface AiRecommendedPage {
@@ -306,11 +306,104 @@ export function getAiRecommendations(materialId: string) {
 const pageLabPath = (materialId: string, pageNo: number) => `${materialPath(materialId)}/pages/${pageNo}/ai-lab`;
 
 export function getPageLabStage(materialId: string, pageNo: number, signal: AbortSignal) {
-  return requestJson<{stage: number | null}>(`${pageLabPath(materialId, pageNo)}?progress_only=true`, {signal});
+  return requestJson<{ stage: number | null; message?: string }>(`${pageLabPath(materialId, pageNo)}?progress_only=true`, { signal });
 }
 
 export function createPageLab(materialId: string, pageNo: number, force = false) {
-  return post<{lab: PageLab; cached: boolean}>(pageLabPath(materialId, pageNo), {force});
+  return post<{ lab: PageLab; cached: boolean }>(pageLabPath(materialId, pageNo), { force });
+}
+
+export interface PageLabStreamHandlers {
+  onProgress?: (info: { stage?: number; message?: string }) => void;
+  onSkeleton?: (lab: PageLab) => void;
+}
+
+/** 流式生成按页实验：实时接收真实进度文字与配方骨架，404 自动回落非流式 createPageLab。 */
+export async function createPageLabStream(
+  materialId: string,
+  pageNo: number,
+  force = false,
+  handlers: PageLabStreamHandlers = {},
+  signal?: AbortSignal,
+): Promise<{ lab: PageLab; cached: boolean }> {
+  let response: Response;
+  try {
+    response = await requestStream(`${pageLabPath(materialId, pageNo)}/stream`, {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ force }),
+    });
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) {
+      return createPageLab(materialId, pageNo, force);
+    }
+    throw error;
+  }
+
+  if (!response.body) {
+    return createPageLab(materialId, pageNo, force);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalResult: { lab: PageLab; cached: boolean } | null = null;
+  let streamErr: string | null = null;
+
+  const dispatchFrame = (rawFrame: string) => {
+    const lines = rawFrame.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (eventName === 'progress') {
+      handlers.onProgress?.({
+        stage: typeof parsed.stage === 'number' ? parsed.stage : undefined,
+        message: typeof parsed.message === 'string' ? parsed.message : undefined,
+      });
+    } else if (eventName === 'skeleton' && parsed.lab && typeof parsed.lab === 'object') {
+      handlers.onSkeleton?.(parsed.lab as PageLab);
+    } else if (eventName === 'done' && parsed.lab && typeof parsed.lab === 'object') {
+      finalResult = { lab: parsed.lab as PageLab, cached: Boolean(parsed.cached) };
+    } else if (eventName === 'error') {
+      streamErr = typeof parsed.message === 'string' ? parsed.message : '实验生成失败';
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        if (frame.trim()) dispatchFrame(frame);
+      }
+      if (streamErr) throw new Error(streamErr);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) dispatchFrame(buffer);
+    if (streamErr) throw new Error(streamErr);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (finalResult) return finalResult;
+  throw new Error('实验生成流提前结束，请重试');
 }
 
 export async function getPptAiCapabilities(): Promise<{
@@ -325,23 +418,73 @@ export async function getPptAiCapabilities(): Promise<{
 // ---------------------------------------------------------------------------
 // 原页学习（ppt-learning.1）
 
+export interface PageQuestionSuggestedItem {
+  label: string;
+  question: string;
+  kind?: 'concept' | 'formula' | 'experiment' | 'visual' | string;
+}
+
 export interface PageQuestionContext {
   pages: Array<{ page_no: number; title: string; has_image: boolean }>;
+  suggested_questions?: PageQuestionSuggestedItem[];
+}
+
+export interface PageQuestionCompareVariant {
+  label: string;
+  params: Record<string, number>;
 }
 
 export interface PageQuestionExperimentAction {
   node_id: string;
-  type: 'set_params' | 'apply_preset' | 'set_time' | 'reset';
+  type:
+    | 'set_params'
+    | 'adjust_params'
+    | 'apply_preset'
+    | 'set_time'
+    | 'play'
+    | 'pause'
+    | 'compare'
+    | 'focus'
+    | 'reset';
   params?: Record<string, number>;
+  deltas?: Record<string, number>;
+  scales?: Record<string, number>;
   preset_id?: string;
   t?: number;
+  compare_variants?: PageQuestionCompareVariant[];
+  focus_target?: string;
+  before?: Record<string, number>;
+  after?: Record<string, number>;
   summary?: string;
+}
+
+export interface PageQuestionRejectedAction {
+  node_id: string;
+  type: string;
+  reason: string;
+  available?: string[];
 }
 
 export interface PageQuestionAnswer {
   answer: string;
   pages: number[];
   actions?: PageQuestionExperimentAction[];
+  rejected_actions?: PageQuestionRejectedAction[];
+  degraded_text_only?: boolean;
+  cached?: boolean;
+}
+
+export interface PageQuestionExperimentInput {
+  node_id: string;
+  kind: 'workshop_plugin' | 'demo';
+  title: string;
+  template_kind?: string;
+  params: Array<{ key: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string }>;
+  presets: Array<{ id: string; label: string }>;
+  has_timeline?: boolean;
+  timeline_t?: number;
+  playing?: boolean;
+  focus_targets?: string[];
 }
 
 const pageQuestionPath = (id: string, pageNo: number) => `${materialPath(id)}/pages/${pageNo}/learning-qa`;
@@ -356,22 +499,167 @@ export function askPageQuestion(
   question: string,
   history: Array<{ question: string; answer: string }>,
   signal: AbortSignal,
-  experiments?: Array<{
-    node_id: string;
-    kind: 'workshop_plugin' | 'demo';
-    title: string;
-    template_kind?: string;
-    params: Array<{ key: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string }>;
-    presets: Array<{ id: string; label: string }>;
-    has_timeline?: boolean;
-    timeline_t?: number;
-  }>,
+  experiments?: PageQuestionExperimentInput[],
+  options?: { lastUserAction?: string; appliedLocalActions?: string[] },
 ) {
   const payload: Record<string, unknown> = { question, history };
   if (experiments && experiments.length > 0) payload.experiments = experiments;
+  if (options?.lastUserAction) payload.last_user_action = options.lastUserAction;
+  if (options?.appliedLocalActions?.length) payload.applied_local_actions = options.appliedLocalActions;
   return requestJson<PageQuestionAnswer>(pageQuestionPath(id, pageNo), {
-    method: 'POST', signal, body: JSON.stringify(payload),
+    method: 'POST',
+    signal,
+    body: JSON.stringify(payload),
   });
+}
+
+export interface PageQuestionStreamHandlers {
+  onActions?: (payload: {
+    actions: PageQuestionExperimentAction[];
+    rejected_actions: PageQuestionRejectedAction[];
+  }) => void;
+  onDelta?: (text: string) => void;
+  onDone?: (answer: PageQuestionAnswer) => void;
+}
+
+/** 流式（SSE）本页问答：优先接收实验动作事件并逐块渲染讲解文本。 */
+export async function askPageQuestionStream(
+  id: string,
+  pageNo: number,
+  question: string,
+  history: Array<{ question: string; answer: string }>,
+  signal: AbortSignal,
+  handlers: PageQuestionStreamHandlers,
+  experiments?: PageQuestionExperimentInput[],
+  options?: { lastUserAction?: string; appliedLocalActions?: string[] },
+): Promise<PageQuestionAnswer> {
+  const payload: Record<string, unknown> = { question, history };
+  if (experiments && experiments.length > 0) payload.experiments = experiments;
+  if (options?.lastUserAction) payload.last_user_action = options.lastUserAction;
+  if (options?.appliedLocalActions?.length) payload.applied_local_actions = options.appliedLocalActions;
+
+  let response: Response;
+  try {
+    response = await requestStream(`${pageQuestionPath(id, pageNo)}/stream`, {
+      method: 'POST',
+      signal,
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    // 兼容旧版未重启后端：当 /learning-qa/stream 返回 404 时，自动回落至非流式 POST /learning-qa
+    if (error instanceof ApiRequestError && error.status === 404) {
+      const legacyExperiments = experiments?.map(
+        ({ playing: _playing, focus_targets: _focusTargets, ...rest }) => rest,
+      );
+      const fallback = await askPageQuestion(id, pageNo, question, history, signal, legacyExperiments);
+      if (fallback.actions?.length || fallback.rejected_actions?.length) {
+        handlers.onActions?.({
+          actions: fallback.actions ?? [],
+          rejected_actions: fallback.rejected_actions ?? [],
+        });
+      }
+      if (fallback.answer) handlers.onDelta?.(fallback.answer);
+      handlers.onDone?.(fallback);
+      return fallback;
+    }
+    throw error;
+  }
+
+  if (!response.body) {
+    throw new Error('浏览器不支持流式响应读取');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let accumulated = '';
+  let finalAnswer: PageQuestionAnswer | null = null;
+  let streamErrorMessage: string | null = null;
+
+  const dispatchFrame = (rawFrame: string) => {
+    const lines = rawFrame.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    const rawData = dataLines.join('\n');
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === 'actions') {
+      handlers.onActions?.({
+        actions: Array.isArray(parsed.actions) ? (parsed.actions as PageQuestionExperimentAction[]) : [],
+        rejected_actions: Array.isArray(parsed.rejected_actions)
+          ? (parsed.rejected_actions as PageQuestionRejectedAction[])
+          : [],
+      });
+    } else if (eventName === 'delta') {
+      const piece = typeof parsed.text === 'string' ? parsed.text : '';
+      if (piece) {
+        accumulated += piece;
+        handlers.onDelta?.(piece);
+      }
+    } else if (eventName === 'done') {
+      const doneAnswer: PageQuestionAnswer = {
+        answer: typeof parsed.answer === 'string' ? parsed.answer : accumulated,
+        pages: Array.isArray(parsed.pages) ? (parsed.pages as number[]) : [],
+        actions: Array.isArray(parsed.actions) ? (parsed.actions as PageQuestionExperimentAction[]) : [],
+        rejected_actions: Array.isArray(parsed.rejected_actions)
+          ? (parsed.rejected_actions as PageQuestionRejectedAction[])
+          : [],
+        degraded_text_only: Boolean(parsed.degraded_text_only),
+        cached: Boolean(parsed.cached),
+      };
+      finalAnswer = doneAnswer;
+      handlers.onDone?.(doneAnswer);
+    } else if (eventName === 'error') {
+      streamErrorMessage = typeof parsed.message === 'string' ? parsed.message : '本页问答流式服务异常';
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        if (frame.trim()) dispatchFrame(frame);
+      }
+      if (streamErrorMessage) {
+        throw new Error(streamErrorMessage);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      dispatchFrame(buffer);
+    }
+    if (streamErrorMessage) {
+      throw new Error(streamErrorMessage);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (finalAnswer) return finalAnswer;
+  return {
+    answer: accumulated || '未能获取完整回答，请重试。',
+    pages: [pageNo],
+    actions: [],
+    rejected_actions: [],
+  };
 }
 // ---------------------------------------------------------------------------
 

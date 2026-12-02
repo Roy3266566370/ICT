@@ -7,10 +7,13 @@ import { useReducedMotion } from '@/hooks/useMotionPreference';
 import type { ISpec } from '@/ispec/types';
 import { useDeckValues } from './useDeckValues';
 import styles from './DeckPlayer.module.css';
+import transitionStyles from './SlideTransition.module.css';
 import {ScenePageView} from '@/components/editor/ScenePageView';
 import type {SceneDocument,ScenePage} from '@/document/types';
+import {DEFAULT_PAGE_TRANSITION_MS} from '@/document/pageTransitions';
 import {ensureDocumentPagesReady,getDocument} from '@/api/documents';
-import {fitZoom,stepZoom,wheelZoom} from '@/components/ui/zoom';
+import {fitZoom,wheelZoom} from '@/components/ui/zoom';
+import {StageControlCapsule} from './StageControlCapsule';
 import {defaultPresetsForTemplate, WORKSHOP_PRESET_PREVIEW_EVENT} from '@/canvas/pluginPresets';
 import { PublishDialog } from '@/components/plaza/PublishDialog';
 import type { ListingOptions } from '@/api/plazaTypes';
@@ -21,16 +24,41 @@ import {PageQuestionPanel} from '@/components/ppt-ai/learning/PageQuestionPanel'
 import type {PptAiRuntimeSnapshot} from '@/ppt-ai/runtime/snapshot';
 import type {LearningSourceRef} from '@/ppt-ai/learning/types';
 import {learningPageFromFrozen} from '@/ppt-ai/learning/fromSnapshot';
-import { pageDisplayUrl } from './pageUrls';
+import { pageDisplayUrl, pageThumbUrl, pageUrl } from './pageUrls';
 import { newPrefetchUrls, planPrefetch, prefetchAllowed } from './prefetch';
 import { ThumbnailRail, type ThumbnailRailItem } from './ThumbnailRail';
 import { PresentationAnnotator, type AnnotateTool } from './PresentationAnnotator';
+import { AnnotationDock } from './AnnotationDock';
+import { EditorIcon } from '../editor/EditorIcons';
 import { PresenterDock } from './PresenterDock';
 import { PresentationMenu, type PresentationScreen } from './PresentationMenu';
 import { PresentationSyncContext, usePresentationSync } from './usePresentationSync';
 
 export type DeckMode = 'edit' | 'preview' | 'present';
 interface WorkbenchModes {mode: DeckMode; onChange: (mode: DeckMode) => void}
+
+const inkPalettes = {
+  pen: [
+    ['#c4622d', '赭橙'], ['#dc2626', '红色'], ['#db2777', '玫红'], ['#7c3aed', '紫色'], ['#2563eb', '蓝色'],
+    ['#0f766e', '青色'], ['#15803d', '绿色'], ['#16233a', '深蓝'], ['#111827', '黑色'], ['#ffffff', '白色'],
+  ],
+  highlighter: [
+    ['#facc15', '亮黄'], ['#fb923c', '蜜橙'], ['#fb7185', '珊瑚红'], ['#f472b6', '桃粉'],
+    ['#a3e635', '青柠'], ['#34d399', '薄荷绿'], ['#38bdf8', '湖蓝'], ['#c084fc', '浅紫'],
+  ],
+} as const;
+
+type InkTool = keyof typeof inkPalettes;
+type InkStyle = {color: string; size: number};
+
+const inkWidths = {
+  pen: [[4, '细'], [8, '中'], [14, '粗'], [22, '特粗']],
+  highlighter: [[14, '细'], [28, '中'], [42, '粗'], [56, '特粗']],
+} as const;
+
+const annotationTools = [
+  ['pen', '钢笔'], ['highlighter', '荧光笔'], ['laser', '激光'], ['eraser', '擦除'],
+] as const;
 
 export function DeckModeSwitch({mode, onChange}: WorkbenchModes) {
   return <div className={styles.modeSwitch} role="group" aria-label="课件工作台模式">
@@ -50,6 +78,7 @@ export interface DeckPage {
   title?: string | null;
   image_url: string | null;
   render_bytes?: number | null;
+  source_image_url?: string | null;
   width?: number;
   height?: number;
   elements?: SlideElement[];
@@ -135,10 +164,16 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
   const presenterWindow = useRef<Window | null>(null);
   const sync = usePresentationSync(presenter ?? presenterSession);
   const [annotateTool, setAnnotateTool] = useState<AnnotateTool>('off');
-  const [annotateColor, setAnnotateColor] = useState('#c4622d');
+  const [inkStyles, setInkStyles] = useState<Record<InkTool, InkStyle>>({
+    pen: {color: inkPalettes.pen[0][0], size: inkWidths.pen[1][0]},
+    highlighter: {color: inkPalettes.highlighter[0][0], size: inkWidths.highlighter[1][0]},
+  });
   const [annotateClearNonce, setAnnotateClearNonce] = useState(0);
   const [originalPage, setOriginalPage] = useState<number | null>(null);
-  const viewingOriginal = !presenting && originalPage === page?.page_no && Boolean(scenePage && page?.image_url);
+  const referenceImage = page?.source_image_url
+    ? pageUrl(page.source_image_url)
+    : pageDisplayUrl(page?.image_url ?? null, page?.render_bytes);
+  const viewingOriginal = !presenting && originalPage === page?.page_no && Boolean(scenePage && referenceImage);
   const pagePresets = useMemo(() => (scenePage?.nodes ?? []).flatMap(node => {
     const plugin = node.workshop_plugin;
     if (node.type !== 'workshop_plugin' || !plugin || node.hidden || node.deleted || node.locked || node.viewer_editable === false) return [];
@@ -263,6 +298,11 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     window.setTimeout(()=>learningEntryRef.current?.focus({preventScroll:true}),0);
   },[]);
   const [learningHighlight,setLearningHighlight]=useState<LearningSourceRef|null>(null);
+  const [citedPageFlash, setCitedPageFlash] = useState(false);
+  const citedFlashTimerRef = useRef<number | null>(null);
+  const [zoomAnim, setZoomAnim] = useState(false);
+  const zoomAnimTimerRef = useRef<number | null>(null);
+  const keepLearningOpenRef = useRef(false);
   const frozenLearningPage=useMemo(()=>learningPageFromFrozen(aiSnapshot,page?.page_no??1),[aiSnapshot,page?.page_no]);
   const onlineLearning=Boolean(materialId && api.mode==='http' && (learningEnabled ?? aiSnapshot?.learningEnabled)!==false);
   // PPT 页宽是点值（约 12192000），展示缩放以场景页的像素宽为 100% 基准。
@@ -274,8 +314,12 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
   const scale = presenting ? presentationZoom ?? presentationFit : zoom === 'fit' ? fitScale : zoom;
   const slideWidth = pageWidth * scale;
   const slideHeight = pageHeight * scale;
-  const displayWidth = slideWidth * (viewingOriginal ? 2 : 1) + gutter;
-  const canPan = displayWidth > area.width + 1 || slideHeight + gutter > area.height + 1;
+  const isFitView = presenting ? presentationZoom === null : zoom === 'fit';
+  const freePadX = isFitView ? 0 : presenting ? Math.max(120, Math.round(area.width * 0.25)) : Math.max(200, Math.round(area.width * 0.38));
+  const freePadY = isFitView ? 0 : presenting ? Math.max(80, Math.round(area.height * 0.25)) : Math.max(150, Math.round(area.height * 0.35));
+  const displayWidth = isFitView ? undefined : Math.round(slideWidth * (viewingOriginal ? 2 : 1) + gutter + freePadX * 2);
+  const displayHeight = isFitView ? undefined : Math.round(slideHeight + gutter + freePadY * 2);
+  const canPan = !isFitView && ((displayWidth ?? 0) > area.width + 1 || (displayHeight ?? 0) > area.height + 1);
 
   useLayoutEffect(() => {
     const node = viewportNode;
@@ -304,8 +348,72 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     node.addEventListener('wheel', onWheel, {passive: false});
     return () => node.removeEventListener('wheel', onWheel);
   }, [fitScale, presentationFit, presentationMenu, presentationScreen, presenting, setZoom, viewportNode]);
-  useEffect(() => { setImageFailed(false); setOriginalPage(null);
-    setLearningOpen(false);setLearningHighlight(null); }, [materialId,page?.page_no]);
+  useEffect(() => {
+    setImageFailed(false);
+    setOriginalPage(null);
+    if (keepLearningOpenRef.current) {
+      keepLearningOpenRef.current = false;
+    } else {
+      setLearningOpen(false);
+    }
+    setLearningHighlight(null);
+  }, [materialId, page?.page_no]);
+  useEffect(() => () => {
+    if (citedFlashTimerRef.current !== null) window.clearTimeout(citedFlashTimerRef.current);
+    if (zoomAnimTimerRef.current !== null) window.clearTimeout(zoomAnimTimerRef.current);
+  }, []);
+
+  const handleCapsuleZoom = useCallback((next: number | 'fit', animate = false) => {
+    if (animate && !reducedMotion) {
+      setZoomAnim(true);
+      if (zoomAnimTimerRef.current !== null) window.clearTimeout(zoomAnimTimerRef.current);
+      zoomAnimTimerRef.current = window.setTimeout(() => {
+        setZoomAnim(false);
+        zoomAnimTimerRef.current = null;
+      }, 190);
+    }
+    if (presenting) {
+      setPresentationZoom(next === 'fit' ? null : next);
+    } else {
+      setZoom(next);
+    }
+    // 即使当前已经是适应页面，再次点击“适应页面”也立即归位居中
+    if (next === 'fit') {
+      window.requestAnimationFrame(() => {
+        const node = viewportNode;
+        if (!node) return;
+        node.scrollLeft = Math.max(0, Math.round((node.scrollWidth - node.clientWidth) / 2));
+        node.scrollTop = Math.max(0, Math.round((node.scrollHeight - node.clientHeight) / 2));
+      });
+    }
+  }, [presenting, reducedMotion, setZoom, viewportNode]);
+
+  const triggerCitedFlash = useCallback(() => {
+    if (citedFlashTimerRef.current !== null) window.clearTimeout(citedFlashTimerRef.current);
+    setCitedPageFlash(false);
+    window.requestAnimationFrame(() => {
+      setCitedPageFlash(true);
+      citedFlashTimerRef.current = window.setTimeout(() => {
+        setCitedPageFlash(false);
+        citedFlashTimerRef.current = null;
+      }, 1500);
+    });
+  }, []);
+
+  const jumpToCitedPage = useCallback((targetPageNo: number) => {
+    const targetIdx = pages.findIndex((item) => item.page_no === targetPageNo);
+    if (targetIdx < 0) return;
+    if (page?.page_no !== targetPageNo) {
+      keepLearningOpenRef.current = true;
+      setSearch((previous) => {
+        const query = new URLSearchParams(previous);
+        query.set('page', String(targetPageNo));
+        return query;
+      }, { replace: true });
+      sync?.send({ kind: 'page', pageNo: targetPageNo });
+    }
+    triggerCitedFlash();
+  }, [page?.page_no, pages, setSearch, sync, triggerCitedFlash]);
 
   const openLearning=()=>{
     if(!page)return;
@@ -379,7 +487,7 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     setMessage('');
   };
   const panDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!canPan || event.button !== 0) return;
+    if (!canPan || (event.button !== 0 && event.button !== 1)) return;
     if ((event.target as Element).closest('button,a,input,select,textarea,[contenteditable="true"],[data-no-pan],[data-live-region]')) return;
     const node = event.currentTarget;
     if (node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight) return;
@@ -422,9 +530,34 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     node.addEventListener('wheel', onWheel, {passive: false});
     return () => node.removeEventListener('wheel', onWheel);
   }, [advance, presentationMenu, presentationScreen, presenting, viewportNode]);
-  useEffect(() => {
-    viewportNode?.scrollTo({left: 0, top: 0});
-  }, [page?.page_no, presenting, viewportNode]);
+  const prevViewAnchor = useRef<{ pageNo: number | undefined; presenting: boolean; viewingOriginal: boolean; isFit: boolean; scale: number; cx: number; cy: number } | null>(null);
+  useLayoutEffect(() => {
+    const node = viewportNode;
+    if (!node || area.width <= 0 || area.height <= 0) return;
+    const prev = prevViewAnchor.current;
+    // 回到适应页面、首次加载、切页或切换原稿对照时，始终重新居中视口
+    if (isFitView || !prev || prev.pageNo !== page?.page_no || prev.presenting !== presenting || prev.viewingOriginal !== viewingOriginal) {
+      node.scrollLeft = Math.max(0, Math.round((node.scrollWidth - node.clientWidth) / 2));
+      node.scrollTop = Math.max(0, Math.round((node.scrollHeight - node.clientHeight) / 2));
+    } else if (prev.scale > 0 && Math.abs(prev.scale - scale) > 1e-4) {
+      const ratio = scale / prev.scale;
+      const oldOffsetX = node.scrollLeft + node.clientWidth / 2 - prev.cx;
+      const oldOffsetY = node.scrollTop + node.clientHeight / 2 - prev.cy;
+      const nextCx = node.scrollWidth / 2;
+      const nextCy = node.scrollHeight / 2;
+      node.scrollLeft = Math.max(0, Math.round(nextCx + oldOffsetX * ratio - node.clientWidth / 2));
+      node.scrollTop = Math.max(0, Math.round(nextCy + oldOffsetY * ratio - node.clientHeight / 2));
+    }
+    prevViewAnchor.current = {
+      pageNo: page?.page_no,
+      presenting,
+      viewingOriginal,
+      isFit: isFitView,
+      scale,
+      cx: node.scrollWidth / 2,
+      cy: node.scrollHeight / 2,
+    };
+  }, [area.height, area.width, displayHeight, displayWidth, isFitView, page?.page_no, presenting, scale, viewingOriginal, viewportNode]);
   useEffect(() => {
     if (presenting) return;
     setPresentationZoom(null);
@@ -577,19 +710,22 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
     }catch(error){setMessage(errorMessage(error));}
     finally{setBusy(false);}
   };
-  const download=async()=>{
+  const download=async(format: 'html' | 'xsproj')=>{
     if(!materialId || busy) return;
-    setBusy(true);setMessage('正在打包整份交互网页…');
+    const project = format === 'xsproj';
+    const pendingMessage = project ? '正在打包工程备份…' : '正在打包整份交互网页…';
+    setBusy(true);setMessage(pendingMessage);
     try {
       await flushDocument();
       if(!await state.save()) {setMessage('参数尚未保存，请先处理保存提示再导出');return;}
       await ensureEditedPagesReady();
-      setMessage('正在打包整份交互网页…');
-      const file=await requestDownload(`/api/v1/materials/${encodeURIComponent(materialId)}/export-html`);
+      setMessage(pendingMessage);
+      const path = `/api/v1/materials/${encodeURIComponent(materialId)}`;
+      const file = project ? await requestBinary(`${path}/project-package`) : await requestDownload(`${path}/export-html`);
       const url=URL.createObjectURL(file);const link=document.createElement('a');
-      link.href=url;link.download=`${title.replace(/[\\/:*?"<>|]/g,'_')}-交互网页.html`;
+      link.href=url;link.download=`${title.replace(/[\\/:*?"<>|]/g,'_')}${project ? '.xsproj' : '-交互网页.html'}`;
       document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30000);
-      setMessage('交互网页已下载，可直接用浏览器打开，断网也能翻页和调参');
+      setMessage(project ? '工程备份已下载，可在通文册导回继续编辑' : '交互网页已下载，可直接用浏览器打开，断网也能翻页和调参');
     }catch(error){setMessage(errorMessage(error));}
     finally{setBusy(false);}
   };
@@ -601,27 +737,34 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
 
   if (!page) return <div className={styles.empty}>页面正在生成，请稍后重新载入。</div>;
 
+  const activeTool = presenting ? presentationTool : annotateTool;
+  const activeInk = activeTool === 'highlighter' ? 'highlighter' : 'pen';
+  const updateInkStyle = (tool: InkTool, change: Partial<InkStyle>) => setInkStyles(current => ({
+    ...current, [tool]: {...current[tool], ...change},
+  }));
+
   const interactive = interactivePages.has(page.page_no);
-  const hasOriginal = Boolean(scenePage && page.image_url);
+  const hasOriginal = Boolean(scenePage && referenceImage);
   const toggleOriginal = () => setOriginalPage(viewingOriginal ? null : page.page_no);
   const canLearn = onlineLearning || Boolean(frozenLearningPage);
   const canPresentDual = Boolean(workbench && !presenter);
   const actionRow = <div className={styles.previewActions}>
     {!presenter && canLearn && <button ref={learningEntryRef} type="button" onClick={learningOpen ? closeLearning : openLearning}
       aria-expanded={learningOpen}>本页学习</button>}
+    {!presenter && hasOriginal && <button type="button" aria-pressed={viewingOriginal} onClick={toggleOriginal}>原图对照</button>}
     <button type="button" aria-pressed={annotateTool !== 'off'}
       onClick={() => setAnnotateTool(tool => tool === 'off' ? 'pen' : 'off')}>✏ 板书</button>
-    {((!presenter && materialId) || (!materialId && hasOriginal) || downloadBackup) && <DeckPopover
+    {((!presenter && materialId) || downloadBackup) && <DeckPopover
       label={<><span className={styles.exportLabel}>导出与分享</span><span className={styles.compactExportLabel}>导出</span> ▾</>}
       ariaLabel="导出与分享">
       {!presenter && materialId && <>
-        <button type="button" onClick={() => void download()} disabled={busy || state.saving}>下载离线交互课件（.html，可播可导回）</button>
+        <button type="button" onClick={() => void download('html')} disabled={busy || state.saving}>下载离线交互课件（.html，可播可导回）</button>
+        {api.mode === 'http' && <button type="button" onClick={() => void download('xsproj')} disabled={busy || state.saving}>导出工程备份（.xsproj）</button>}
         <button type="button" onClick={() => setPublishOpen(true)} disabled={busy || state.saving}>生成在线分享</button>
         <button type="button" onClick={() => void revokeShares()} disabled={busy || state.saving}>撤销在线分享</button>
         <button type="button" onClick={() => void exportPptx()} disabled={busy || state.saving}>导出 PPTX</button>
       </>}
       {downloadBackup && <button type="button" onClick={downloadBackup}>导出工程备份</button>}
-      {!materialId && hasOriginal && <button type="button" aria-pressed={viewingOriginal} onClick={toggleOriginal}>查看原图对照</button>}
     </DeckPopover>}
     {!presenter && <div className={styles.presentGroup}>
       <button type="button" onClick={startPresentation} aria-label="演示">▶ 演示</button>
@@ -635,26 +778,10 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
   const visibleZoom = presenting ? scale : currentZoom;
   const minimumZoom = presenting ? Math.min(.25, presentationFit / 2) : .25;
   const maximumZoom = presenting ? Math.max(4, presentationFit * 2) : 4;
-  const changeZoom = (direction: -1 | 1) => {
-    if (presenting) {
-      setPresentationZoom(current => {
-        const value = current ?? presentationFit;
-        return stepZoom(value, direction * value * .1, minimumZoom, maximumZoom);
-      });
-    } else {
-      setZoom(current => stepZoom(current === 'fit' ? fitScale : current, direction * .1));
-    }
-  };
-  const zoomControls = <div className={styles.capsuleGroup} role="group" aria-label="画布缩放">
-    <button type="button" disabled={visibleZoom <= minimumZoom} onClick={() => changeZoom(-1)} aria-label="缩小画布">−</button>
-    {presenting && <input type="range" aria-label="演示缩放比例" aria-valuetext={`${Math.round(visibleZoom * 100)}%`}
-      min={minimumZoom} max={maximumZoom} step="any" value={visibleZoom}
-      onChange={event => setPresentationZoom(event.currentTarget.valueAsNumber)}/>}
-    <output aria-live="polite">{Math.round(visibleZoom * 100)}%</output>
-    <button type="button" disabled={visibleZoom >= maximumZoom} onClick={() => changeZoom(1)} aria-label="放大画布">+</button>
-    <button type="button" aria-pressed={presenting ? presentationZoom === null : zoom === 'fit'}
-      onClick={() => presenting ? setPresentationZoom(null) : setZoom('fit')}>适应</button>
-  </div>;
+  const fitWidthScale = Math.max(
+    minimumZoom,
+    Math.min(maximumZoom, (area.width - gutter) / Math.max(1, pageWidth * (viewingOriginal ? 2 : 1))),
+  );
   const statusNotice = state.conflict || state.loadFailed || /失败/.test(state.status) ? state.status : '';
 
   return <PresentationSyncContext.Provider value={sync}><div ref={shell} className={styles.shell}
@@ -692,20 +819,23 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
             if ((event.target as Element).closest('button,a,input,select,textarea,[contenteditable="true"],[data-no-pan],[data-live-region]')) return;
             advance(1);
           }}>
-          <div className={styles.canvasArea} data-comparing={viewingOriginal} style={{minWidth: displayWidth, minHeight: slideHeight + gutter}}>
+          <div className={styles.canvasArea} data-comparing={viewingOriginal}
+            style={displayWidth !== undefined && displayHeight !== undefined ? {width: displayWidth, height: displayHeight} : undefined}>
           {viewingOriginal&&<figure className={styles.comparisonFigure}>
             <figcaption>原稿</figcaption>
-            <div className={styles.slide} style={{width:slideWidth,height:slideHeight}}>
-              {page.image_url&&!imageFailed?<img className={styles.pageImage} src={pageDisplayUrl(page.image_url,page.render_bytes)}
-                alt={`第 ${page.page_no} 页原始 PPT`} decoding="async" draggable={false} onError={()=>setImageFailed(true)}/>:
+            <div className={styles.slide} data-zoom-anim={zoomAnim || undefined} style={{width:slideWidth,height:slideHeight}}>
+              {referenceImage&&!imageFailed?<img className={styles.pageImage} src={referenceImage}
+                alt={`第 ${page.page_no} 页原稿`} decoding="async" draggable={false} onError={()=>setImageFailed(true)}/>:
                 <p className={styles.fallback} role="status">原稿图暂时无法加载。</p>}
             </div>
           </figure>}
           <div className={styles.comparisonFigure}>
           {viewingOriginal&&<div className={styles.comparisonLabel}>互动稿</div>}
-          <div key={page.page_no} ref={slideElement} className={styles.slide}
+          <div key={page.page_no} ref={slideElement} className={`${styles.slide} ${transitionStyles.motion}`}
             data-transition={presenting&&!reducedMotion?scenePage?.transition?.kind:undefined}
-            style={{width:slideWidth,height:slideHeight,animationDuration:`${scenePage?.transition?.duration_ms??320}ms`}}
+            data-citation-flash={citedPageFlash || undefined}
+            data-zoom-anim={zoomAnim || undefined}
+            style={{width:slideWidth,height:slideHeight,animationDuration:`${scenePage?.transition?.duration_ms??DEFAULT_PAGE_TRANSITION_MS}ms`}}
             aria-label={`幻灯片第 ${index + 1} 页`}
             onDoubleClick={(event) => {
               if (!workbench || presenting || presenter || annotateTool !== 'off') return;
@@ -720,6 +850,12 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
             )}
             {!scenePage && (page.image_url && !imageFailed ? <img className={styles.pageImage} src={pageDisplayUrl(page.image_url,page.render_bytes)}
               alt={`第 ${page.page_no} 页原始 PPT`} onError={() => setImageFailed(true)} draggable={false}
+              style={{
+                backgroundImage: `url("${pageThumbUrl(page.image_url, 320, page.render_bytes)}")`,
+                backgroundSize: 'contain',
+                backgroundRepeat: 'no-repeat',
+                backgroundPosition: 'center',
+              }}
               decoding="async" {...({ fetchpriority: 'high' } as Record<string, string>)}/> :
               <div className={styles.fallback}>{page.elements?.map(element => element.text ?
                 <span key={element.element_id} style={boxStyle(element.bbox, page)}>{element.text}</span> : null)}
@@ -728,7 +864,7 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
               style={{left:`${learningHighlight.bbox.x*100}%`,top:`${learningHighlight.bbox.y*100}%`,
                 width:`${learningHighlight.bbox.w*100}%`,height:`${learningHighlight.bbox.h*100}%`}}
               aria-hidden="true"/> : null}
-            <PresentationAnnotator pageNo={page.page_no} tool={presenting ? presentationTool : annotateTool} color={annotateColor}
+            <PresentationAnnotator pageNo={page.page_no} tool={activeTool} {...inkStyles[activeInk]}
               clearNonce={annotateClearNonce} autoPen={(presenting || !!presenter) && !inactive}/>
           </div>
           </div>
@@ -737,15 +873,17 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
             style={{background: presentationScreen}} role="presentation"
             onClick={event => { event.stopPropagation(); setPresentationScreen(null); }}/>}
           {presenting && presentationMenu && <PresentationMenu point={presentationMenu} pages={railPages} index={index}
-            tool={presentationTool} color={annotateColor} zoomed={presentationZoom !== null} screen={presentationScreen}
+            tool={presentationTool} {...inkStyles[activeInk]} colors={inkPalettes[activeInk]} widths={inkWidths[activeInk]}
+            zoomed={presentationZoom !== null} screen={presentationScreen}
             onClose={() => setPresentationMenu(null)} onGo={go}
             onZoom={() => setPresentationZoom(current => current === null ? presentationFit * 1.5 : null)}
-            onTool={setPresentationTool} onColor={setAnnotateColor} onScreen={setPresentationScreen}
+            onTool={setPresentationTool} onColor={color => updateInkStyle(activeInk, {color})}
+            onSize={size => updateInkStyle(activeInk, {size})} onScreen={setPresentationScreen}
             onClear={() => setAnnotateClearNonce(value => value + 1)}
             onPresenter={workbench && !presenter && !documentPending ? openPresenter : undefined} onEnd={exitPresentation}/>}
         </div>
         {!presenting&&scenePage?.auto_vectors&&<div ref={setLineControlsHost} className={styles.lineControlsHost}/>}
-        {!presenting && (interactive || (materialId && hasOriginal)) && <div className={styles.interactionBar} role="group" aria-label="本页交互状态条">
+        {!presenting && interactive && <div className={styles.interactionBar} role="group" aria-label="本页交互状态条">
           {pagePresets.length > 0 && <DeckPopover label="情景预设 ▾" ariaLabel="情景预设" above>
             {pagePresets.map(({node, presets}) => <div className={styles.presetGroup} key={node.id}>
               {pagePresets.length > 1 && <span>{node.workshop_plugin?.title || node.name}</span>}
@@ -755,58 +893,73 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
             </div>)}
           </DeckPopover>}
           <div ref={setResetHost} className={styles.resetHost}/>
-          {hasOriginal && <button type="button" aria-pressed={viewingOriginal} onClick={toggleOriginal}>原图对照</button>}
         </div>}
-        {presenting && !inactive && !presentationScreen && !presentationMenu &&
-          <div className={`${styles.stageCapsule} ${styles.presentationZoom}`}>{zoomControls}</div>}
-        {!presenting && <div className={styles.stageCapsule} role="group" aria-label="翻页与缩放">
-          <div className={styles.capsuleGroup}>
-            <button type="button" onClick={() => go(index - 1)} disabled={index === 0} aria-label="上一页">‹</button>
-            <DeckPopover label={`${index + 1} / ${pages.length}`} ariaLabel={`跳转页码，第 ${index + 1} 页，共 ${pages.length} 页`} above>
-              <label className={styles.pageJump}>跳转到页码
-                <select value={index} onChange={event => {
-                  go(Number(event.currentTarget.value));
-                  const menu = event.currentTarget.closest('details');
-                  if (menu) { menu.open = false; menu.querySelector('summary')?.focus(); }
-                }}>
-                  {railPages.map((item, ordinal) => <option key={item.pageNo} value={ordinal}>{ordinal + 1} · {item.label || '幻灯片'}</option>)}
-                </select>
-              </label>
-            </DeckPopover>
-            <button type="button" onClick={() => go(index + 1)} disabled={index === pages.length - 1} aria-label="下一页">›</button>
+        {presenting && !inactive && !presentationScreen && !presentationMenu && (
+          <StageControlCapsule
+            presenting
+            pages={railPages}
+            currentIndex={index}
+            onGo={go}
+            zoomValue={visibleZoom}
+            isFit={presentationZoom === null}
+            fitValue={presentationFit}
+            fitWidthValue={fitWidthScale}
+            minZoom={minimumZoom}
+            maxZoom={maximumZoom}
+            onZoomChange={handleCapsuleZoom}
+            compact={area.width < 560}
+          />
+        )}
+        {!presenting && (
+          <StageControlCapsule
+            presenting={false}
+            pages={railPages}
+            currentIndex={index}
+            onGo={go}
+            zoomValue={visibleZoom}
+            isFit={zoom === 'fit'}
+            fitValue={fitScale}
+            fitWidthValue={fitWidthScale}
+            minZoom={minimumZoom}
+            maxZoom={maximumZoom}
+            onZoomChange={handleCapsuleZoom}
+            materialId={materialId}
+            compact={area.width < 560}
+          />
+        )}
+        {annotateTool !== 'off' && <AnnotationDock settings={(annotateTool === 'pen' || annotateTool === 'highlighter') && <>
+            <div className={styles.inkPalette} role="group" aria-label={annotateTool === 'pen' ? '钢笔颜色' : '荧光笔颜色'}>
+              {inkPalettes[annotateTool].map(([color, name]) => (
+                <button key={color} type="button" className={styles.colorDot} aria-label={name} title={name}
+                  aria-pressed={inkStyles[annotateTool].color === color} onClick={() => updateInkStyle(annotateTool, {color})}>
+                  <span style={{backgroundColor: color}} aria-hidden="true"/>
+                </button>
+              ))}
+            </div>
+            <div className={styles.inkWidth} role="group" aria-label={annotateTool === 'pen' ? '钢笔粗细' : '荧光笔粗细'}>
+              {inkWidths[annotateTool].map(([size, name], index) => <button key={size} type="button" aria-label={name} title={name}
+                aria-pressed={inkStyles[annotateTool].size === size} onClick={() => updateInkStyle(annotateTool, {size})}>
+                <svg width="20" height="16" viewBox="0 0 20 16" aria-hidden="true" focusable="false">
+                  <path d="M4 8h12" stroke="currentColor" strokeWidth={1.5 + index * 1.5} strokeLinecap="round"/>
+                </svg>
+              </button>)}
+            </div>
+          </>}>
+          <div className={styles.annotationTools} role="group" aria-label="板书工具">
+            {annotationTools.map(([tool, label]) => <button key={tool} type="button" aria-label={label} title={label}
+              aria-pressed={annotateTool === tool} onClick={() => setAnnotateTool(current => tool === 'eraser' && current === tool ? 'pen' : tool)}>
+              <EditorIcon name={tool}/><span>{label}</span>
+            </button>)}
           </div>
-          {zoomControls}
-          <DeckPopover label="?" ariaLabel="键盘快捷键" above>
-            <dl className={styles.shortcutHelp}>
-              <dt>← / →、↑ / ↓、Page Up / Down</dt><dd>翻页</dd>
-              <dt>空格</dt><dd>下一页</dd>
-              <dt>Home / End</dt><dd>首尾页</dd>
-              <dt>Ctrl / ⌘ + 滚轮</dt><dd>缩放</dd>
-              <dt>Ctrl / ⌘ + Z、Shift + Z 或 Y</dt><dd>撤销或重做参数修改</dd>
-              {materialId && <><dt>Ctrl / ⌘ + S</dt><dd>保存</dd></>}
-              <dt>Esc</dt><dd>关闭浮层或退出演示</dd>
-              <dt>B / W（演示中）</dt><dd>黑屏或白屏</dd>
-              <dt>右键 / Shift + F10（演示中）</dt><dd>演示控制</dd>
-            </dl>
-          </DeckPopover>
-        </div>}
-        {annotateTool !== 'off' && <div className={styles.annotateDock} role="toolbar" aria-label="课堂板书工具条" data-no-pan>
-          <button type="button" aria-pressed={annotateTool === 'pen'} onClick={() => setAnnotateTool('pen')} title="钢笔圈画">✏ 钢笔</button>
-          <button type="button" aria-pressed={annotateTool === 'highlighter'} onClick={() => setAnnotateTool('highlighter')} title="荧光笔高亮">🖍 荧光笔</button>
-          <button type="button" aria-pressed={annotateTool === 'laser'} onClick={() => setAnnotateTool('laser')} title="激光笔指示">🔴 激光</button>
-          {annotateTool === 'pen' && <>
-            <span className={styles.annotateDivider} aria-hidden="true" />
-            {['#c4622d', '#2563eb', '#16233a'].map(c => (
-              <button key={c} type="button" className={styles.colorDot} aria-label={`笔色 ${c}`}
-                aria-pressed={annotateColor === c} onClick={() => setAnnotateColor(c)}
-                style={{ background: c }} />
-            ))}
-          </>}
-          <span className={styles.annotateDivider} aria-hidden="true" />
-          <button type="button" aria-pressed={annotateTool === 'eraser'} onClick={() => setAnnotateTool(t => t === 'eraser' ? 'pen' : 'eraser')} title="橡皮擦">擦除</button>
-          <button type="button" onClick={() => setAnnotateClearNonce(n => n + 1)} title="清空本页板书">清屏</button>
-          <button type="button" onClick={() => setAnnotateTool('off')} title="退出板书">完成</button>
-        </div>}
+          <div className={styles.annotationActions} role="group" aria-label="板书操作">
+            <button type="button" onClick={() => setAnnotateClearNonce(n => n + 1)} title="清空本页板书" aria-label="清屏">
+              <EditorIcon name="trash"/>
+            </button>
+            <button type="button" className={styles.annotationDone} onClick={() => setAnnotateTool('off')} title="退出板书" aria-label="完成">
+              <EditorIcon name="check"/><span>完成</span>
+            </button>
+          </div>
+        </AnnotationDock>}
       </main>
       {presenter && <PresenterDock notes={documentPage?.notes} next={pages[index + 1]}
         preview={railPages[index + 1]}/>}
@@ -831,6 +984,7 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
             pageNo={page.page_no}
             expanded={learningExpanded}
             onToggleExpand={toggleLearningExpand}
+            onJumpPage={jumpToCitedPage}
             onClose={closeLearning}
           />
         </aside>

@@ -41,7 +41,7 @@ def ensure_document(material_id:str,title:str)->dict:
             if source.is_file():
                 try:
                     key=sha256(source.read_bytes()).hexdigest()[:24]
-                    imported=import_document(source,title,asset_root=root/'native'/key)
+                    imported=import_document(source,title,asset_root=root/'native'/key,expand_groups=True)
                     if document is None or (document.get('revision')==0
                             and not any(page.get('modified') for page in document['pages'])
                             and all(page.get('rendered_only') for page in document['pages'])):
@@ -103,13 +103,19 @@ def _upgrade_document(document, imported):
                     node['text']=original['text']
                     node['base_text']=original['base_text']
         if not page.get('modified'):
-            existing_shape_ids={node.get('source_shape_id') for node in page['nodes'] if node.get('source_shape_id') is not None}
-            for original in source['nodes']:
-                sid=original.get('source_shape_id')
-                if sid is not None and sid not in existing_shape_ids:
-                    page['nodes'].append(deepcopy(original))
-            if source.get('native_fallback'):
-                page['native_fallback']=True
+            source_shape_ids={original.get('source_shape_id') for original in source['nodes'] if original.get('source_shape_id') is not None}
+            # 若旧版整块 whole_group 在新版导入中已被原生拆解为独立子图形，移除旧整块占位并用新版子图形替换
+            if any(node.get('whole_group') and node.get('source_shape_id') not in source_shape_ids for node in page['nodes']):
+                page['nodes']=[deepcopy(original) for original in source['nodes']]
+                page['native_fallback']=bool(source.get('native_fallback'))
+            else:
+                existing_shape_ids={node.get('source_shape_id') for node in page['nodes'] if node.get('source_shape_id') is not None}
+                for original in source['nodes']:
+                    sid=original.get('source_shape_id')
+                    if sid is not None and sid not in existing_shape_ids:
+                        page['nodes'].append(deepcopy(original))
+                if source.get('native_fallback'):
+                    page['native_fallback']=True
 
 
 def source_page_number(page):

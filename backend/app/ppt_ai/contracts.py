@@ -60,6 +60,20 @@ _VALID_NODE_TYPES = {
     "scene3d",
     "mermaid",
     "chart",
+    # 数学层高层图元
+    "vector",
+    "function-plot",
+    "area-under-curve",
+    "transform-grid",
+    "unit-shape",
+    "scatter",
+    "distribution",
+    # 教学层高层图元
+    "step-flow",
+    "array-viz",
+    "graph-viz",
+    "force-diagram",
+    "circuit",
 }
 _FORMULA_FORBIDDEN_RE = re.compile(
     r"(?:<script\b|<iframe\b|<img\b|javascript:|\\href\b|\\url\b|\\html[A-Za-z]*\b|\\includegraphics\b)",

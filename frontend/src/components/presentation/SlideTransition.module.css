@@ -1,0 +1,16 @@
+.motion[data-transition] { animation-timing-function: ease-out; }
+.motion[data-transition='fade'] { animation-name: slideFade; }
+.motion[data-transition='slide'] { animation-name: slideDrift; }
+.motion[data-transition='push'] { animation-name: slidePush; }
+.motion[data-transition='zoom'] { animation-name: slideZoom; }
+.motion[data-transition='rise'] { animation-name: slideRise; }
+.motion[data-transition='wipe'] { animation-name: slideWipe; }
+.motion[data-transition='split'] { animation-name: slideSplit; }
+
+@keyframes slideFade { from { opacity:0; } }
+@keyframes slideDrift { from { opacity:.25; transform:translateX(12%); } }
+@keyframes slidePush { from { transform:translateX(100%); } }
+@keyframes slideZoom { from { opacity:.25; transform:scale(.92); } }
+@keyframes slideRise { from { transform:translateY(100%); } }
+@keyframes slideWipe { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }
+@keyframes slideSplit { from { clip-path:inset(50% 0); } to { clip-path:inset(0); } }

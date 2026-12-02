@@ -268,6 +268,7 @@ export interface SlidePage {
   excerpt: string;
   /** 相对路径，前端拼 /api/v1/materials/{id}/assets/{asset_id} */
   image_url: string | null;
+  source_image_url?: string | null;
   /** 整页图字节数；前端用作 ?v= 的不可变缓存版本。 */
   render_bytes?: number | null;
   width?: number;

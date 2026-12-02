@@ -21,13 +21,16 @@ export type WorkshopPluginSelection = WorkshopPluginEntry | {
   doc: CanvasDoc;
 };
 
+export type WorkshopPluginPlacement = 'current' | 'new-page';
+
 interface Props {
-  onSelect: (entry: WorkshopPluginSelection) => void;
+  onSelect: (entry: WorkshopPluginSelection, placement: WorkshopPluginPlacement) => void;
   onClose: () => void;
 }
 
 export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element {
   const [category, setCategory] = useState<CategoryFilter>('全部');
+  const [placement, setPlacement] = useState<WorkshopPluginPlacement>('current');
   const [query, setQuery] = useState('');
   const [works, setWorks] = useState<WorkSummary[] | null>(null);
   const [gallery, setGallery] = useState<ShareSummary[] | null>(null);
@@ -95,7 +98,7 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
       select.current({
         kind: 'custom-work', name: work.title || document.title || '未命名作品', category: '我的作品',
         work_id: work.work_id, doc: document,
-      });
+      }, placement);
     } catch {
       if (request === detailRequest.current) setDetailFailed(true);
     } finally {
@@ -124,7 +127,7 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
       select.current({
         kind: 'custom-work', name: data.title || share.title || '公开作品', category: '公开画廊',
         work_id: data.work_id, doc: data.document,
-      });
+      }, placement);
     } catch {
       if (request === detailRequest.current) {
         setDetailErrorMessage('');
@@ -176,6 +179,10 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
               </button>
             ))}
           </div>
+          <div className={styles.placement} role="group" aria-label="插入位置">
+            <button type="button" aria-pressed={placement === 'current'} onClick={() => setPlacement('current')}>插入到本页</button>
+            <button type="button" aria-pressed={placement === 'new-page'} onClick={() => setPlacement('new-page')}>新建实验页插入</button>
+          </div>
           <input
             type="search"
             className={styles.search}
@@ -226,7 +233,7 @@ export function WorkshopPluginPicker({ onSelect, onClose }: Props): JSX.Element 
                 key={item.kind}
                 type="button"
                 className={styles.card}
-                onClick={() => onSelect(item)}
+                onClick={() => onSelect(item, placement)}
               >
                 <div className={styles.cardHead}>
                   <span className={styles.badge}>{item.category}</span>

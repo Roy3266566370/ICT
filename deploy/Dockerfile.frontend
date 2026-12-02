@@ -25,6 +25,7 @@ RUN npm ci
 COPY fixtures/examples /fixtures/examples
 COPY fixtures/golden /fixtures/golden
 COPY fixtures/materials /fixtures/materials
+COPY contracts/deck-themes.json /contracts/deck-themes.json
 
 COPY frontend/ ./
 

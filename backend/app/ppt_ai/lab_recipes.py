@@ -1,0 +1,1067 @@
+"""page_lab 三层泛化架构：第一层路由分类 + 第二层数据化配方库 + 参数槽位抽取 + 同课件上下文延续。
+
+核心思路：
+- 把各学科稳定、美观、数学可核查的可视化逻辑沉淀为数据化配方（RecipeSpec），直接调用
+  ViewAST 高层数学/教学图元（axes / transform-grid / unit-shape / vector / function-plot /
+  area-under-curve / distribution / step-flow / array-viz / graph-viz / force-diagram / circuit）；
+- 命中配方时，先从课件文字/公式中确定性抽取参数初值（如 A=[[1,1],[0,1]]），模型只需用几百 token
+  补齐贴合本页语境的标题、检查点与讲解（或在极速骨架阶段即可先呈现），大幅提速且稳定不崩；
+- 未命中配方时无缝进入第三层（带高层图元提示词与越界/重叠校验的自由生成兜底）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+import re
+import threading
+from typing import Any, Callable, Mapping
+
+
+# ---------------------------------------------------------------------------
+# 同课件多页上下文与用户编辑偏好缓存（相邻页共享主题、配方与命名风格）
+# ---------------------------------------------------------------------------
+
+_DECK_CONTEXT_LOCK = threading.Lock()
+_DECK_CONTEXT: dict[str, dict[str, Any]] = {}
+
+
+def remember_deck_recipe_context(
+    material_id: str,
+    page_no: int,
+    recipe_id: str,
+    *,
+    discipline: str = "",
+    title: str = "",
+    param_overrides: Mapping[str, float] | None = None,
+) -> None:
+    if not material_id:
+        return
+    with _DECK_CONTEXT_LOCK:
+        entry = _DECK_CONTEXT.setdefault(material_id, {"pages": {}, "preferences": {}})
+        entry["pages"][int(page_no)] = {
+            "recipe_id": recipe_id,
+            "discipline": discipline,
+            "title": title[:60],
+        }
+        if param_overrides:
+            prefs = entry["preferences"].setdefault(recipe_id, {})
+            for k, v in param_overrides.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                    prefs[str(k)] = float(v)
+
+
+def get_deck_recipe_hint(material_id: str, page_no: int) -> dict[str, Any] | None:
+    if not material_id:
+        return None
+    with _DECK_CONTEXT_LOCK:
+        entry = _DECK_CONTEXT.get(material_id)
+        if not entry:
+            return None
+        pages_map: dict[int, dict[str, Any]] = entry.get("pages") or {}
+        # 优先取相邻页（page_no - 1 或 page_no + 1）
+        for neighbour in (page_no - 1, page_no + 1, page_no - 2):
+            if neighbour in pages_map:
+                info = dict(pages_map[neighbour])
+                rid = info.get("recipe_id", "")
+                if rid and rid in (entry.get("preferences") or {}):
+                    info["param_overrides"] = dict(entry["preferences"][rid])
+                return info
+    return None
+
+
+def clear_deck_recipe_context() -> None:
+    with _DECK_CONTEXT_LOCK:
+        _DECK_CONTEXT.clear()
+
+
+# ---------------------------------------------------------------------------
+# 参数槽位抽取器（直接从课件公式、矩阵、数值中抽取真实初值）
+# ---------------------------------------------------------------------------
+
+_NUM = r"-?\d+(?:\.\d+)?"
+_MATRIX_BRACKET_RE = re.compile(
+    rf"\[\s*\[\s*({_NUM})\s*[,，\s]\s*({_NUM})\s*\]\s*[,，;；\s]\s*\[\s*({_NUM})\s*[,，\s]\s*({_NUM})\s*\]\s*\]"
+)
+_MATRIX_LATEX_RE = re.compile(
+    rf"\\begin\{{[bpvBV]?matrix\}}\s*({_NUM})\s*&\s*({_NUM})\s*\\\\\s*({_NUM})\s*&\s*({_NUM})\s*\\end\{{[bpvBV]?matrix\}}"
+)
+_MATRIX_SEMICOLON_RE = re.compile(
+    rf"\[\s*({_NUM})\s*[,，\s]\s*({_NUM})\s*[;；]\s*({_NUM})\s*[,，\s]\s*({_NUM})\s*\]"
+)
+_NORMAL_DIST_RE = re.compile(rf"[N𝒩]\s*\(\s*({_NUM})\s*[,，]\s*({_NUM})(?:\^2|²)?\s*\)")
+_ARRAY_LITERAL_RE = re.compile(rf"\[\s*({_NUM}(?:\s*[,，]\s*{_NUM}){{3,9}})\s*\]")
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, float(val)))
+
+
+def extract_page_slots(context: Mapping[str, Any]) -> dict[str, Any]:
+    """从页面标题与正文直接抽取矩阵、分布参数、区间、物理/电路数值等槽位。"""
+    text = f"{context.get('page_title', '')}\n{context.get('page_text', '')}"
+    slots: dict[str, Any] = {"extracted_keys": []}
+
+    # 1. 抽取 2x2 矩阵 A = [[a,b],[c,d]]
+    for pattern in (_MATRIX_BRACKET_RE, _MATRIX_LATEX_RE, _MATRIX_SEMICOLON_RE):
+        m = pattern.search(text)
+        if m:
+            a, b, c, d = (float(m.group(i)) for i in range(1, 5))
+            slots["matrix"] = [
+                round(_clamp(a, -3.0, 3.0), 3),
+                round(_clamp(b, -3.0, 3.0), 3),
+                round(_clamp(c, -3.0, 3.0), 3),
+                round(_clamp(d, -3.0, 3.0), 3),
+            ]
+            slots["extracted_keys"].extend(["a", "b", "c", "d"])
+            break
+
+    # 2. 抽取正态分布 N(mu, sigma^2) 或显式 μ / σ
+    nm = _NORMAL_DIST_RE.search(text)
+    if nm:
+        mu = round(_clamp(float(nm.group(1)), -3.0, 3.0), 3)
+        raw_s = abs(float(nm.group(2)))
+        sigma = round(_clamp(raw_s if raw_s > 0.15 else 1.0, 0.3, 2.5), 3)
+        slots["mu"] = mu
+        slots["sigma"] = sigma
+        slots["extracted_keys"].extend(["mu", "sigma"])
+    else:
+        mu_m = re.search(rf"(?:μ|mu|均值)\s*[=＝]\s*({_NUM})", text, re.I)
+        sg_m = re.search(rf"(?:σ|sigma|标准差)\s*[=＝]\s*({_NUM})", text, re.I)
+        if mu_m:
+            slots["mu"] = round(_clamp(float(mu_m.group(1)), -3.0, 3.0), 3)
+            slots["extracted_keys"].append("mu")
+        if sg_m and float(sg_m.group(1)) > 0:
+            slots["sigma"] = round(_clamp(float(sg_m.group(1)), 0.3, 2.5), 3)
+            slots["extracted_keys"].append("sigma")
+
+    # 3. 抽取数组样本（排序/查找）
+    arr_m = _ARRAY_LITERAL_RE.search(text)
+    if arr_m and "matrix" not in slots:
+        nums = [round(float(x), 2) for x in re.split(r"[,，]", arr_m.group(1)) if x.strip()]
+        if 4 <= len(nums) <= 10:
+            slots["array_items"] = nums
+            slots["extracted_keys"].append("array_items")
+
+    # 4. 抽取常见标量参数（阻尼/频率/速度/角度/电阻/电容/电压）
+    scalar_specs = [
+        ("zeta", rf"(?:ζ|zeta|阻尼比|阻尼系数)\s*[=＝]\s*({_NUM})", 0.02, 2.0),
+        ("omega", rf"(?:ω_?0?|omega|固有频率|角频率)\s*[=＝]\s*({_NUM})", 0.5, 6.0),
+        ("v0", rf"(?:v_?0|初速度)\s*[=＝]\s*({_NUM})", 5.0, 45.0),
+        ("angle", rf"(?:θ|theta|发射角|倾角)\s*[=＝]\s*({_NUM})", 10.0, 80.0),
+        ("R", rf"\bR\s*[=＝]\s*({_NUM})", 1.0, 20.0),
+        ("C", rf"\bC\s*[=＝]\s*({_NUM})", 0.2, 5.0),
+        ("V0", rf"(?:V_?0|U_?0|电源电压|电压)\s*[=＝]\s*({_NUM})", 1.0, 24.0),
+        ("temp", rf"(?:τ|tau|temp|温度)\s*[=＝]\s*({_NUM})", 0.2, 4.0),
+    ]
+    for key, pat, lo, hi in scalar_specs:
+        sm = re.search(pat, text, re.I)
+        if sm:
+            val = float(sm.group(1))
+            if math.isfinite(val):
+                slots[key] = round(_clamp(val, lo, hi), 3)
+                slots["extracted_keys"].append(key)
+
+    slots["data_origin"] = "extracted" if slots["extracted_keys"] else "sample"
+    return slots
+
+
+# ---------------------------------------------------------------------------
+# 确定性高层图元程序构造器（每个配方调用 ViewAST 高层图元）
+# ---------------------------------------------------------------------------
+
+def _build_transform_order_program(_slots: Mapping[str, Any]) -> str:
+    return """function render(input) {
+      var first = Math.min(2 * input.t, 1), second = Math.max(2 * input.t - 1, 0);
+      var angle = input.angle * Math.PI / 180;
+      var c1 = Math.cos(angle * first), s1 = Math.sin(angle * first);
+      var c2 = Math.cos(angle * second), s2 = Math.sin(angle * second);
+      var x1 = 1 + (input.sx - 1) * first, y1 = 1 + (input.sy - 1) * first;
+      var x2 = 1 + (input.sx - 1) * second, y2 = 1 + (input.sy - 1) * second;
+      var sr = [[x2*c1, -x2*s1], [y2*s1, y2*c1]];
+      var rs = [[c2*x1, -s2*y1], [s2*x1, c2*y1]];
+      var nodes = [];
+      function panel(id, x, label, matrix) {
+        var box = {x:x,y:54,w:318,h:318};
+        nodes.push(
+          {id:id+'_title', type:'text', x:x, y:32, text:label},
+          {id:id+'_axes', type:'axes', box:box, x_min:-4,x_max:4,y_min:-4,y_max:4,grid:true},
+          {id:id+'_shape', type:'unit-shape', box:box, x_min:-4,x_max:4,y_min:-4,y_max:4,
+           matrix:matrix, shape:'square', show_area:true}
+        );
+      }
+      panel('sr', 26, '先旋转，再拉伸（SR）', sr);
+      panel('rs', 376, '先拉伸，再旋转（RS）', rs);
+      return {version:'ppt-ai.view.1',width:720,height:396,nodes:nodes,interactions:[],metrics:{
+        area_ratio:input.sx * input.sy,
+        order_gap:Math.hypot(sr[0][0]-rs[0][0],sr[0][1]-rs[0][1],sr[1][0]-rs[1][0],sr[1][1]-rs[1][1])
+      }};
+    }"""
+
+
+def _build_linalg_matrix_program(_slots: Mapping[str, Any]) -> str:
+    """线性代数 2×2 矩阵变换：双基向量拖动、变形网格、行列式变色与 det≈0 压扁、特征方向线、探针向量。"""
+    return (
+        "function render(input){"
+        "var t=Math.max(0,Math.min(1,input.t));"
+        "var ease=1-Math.pow(1-t,3);"
+        "var a=1+(input.a-1)*ease,b=input.b*ease,c=input.c*ease,d=1+(input.d-1)*ease;"
+        "var det=a*d-b*c,tr=a+d;"
+        "var box={x:44,y:26,w:420,h:362};"
+        "var xMin=-4,xMax=4,yMin=-3.5,yMax=3.5;"
+        "function toX(vx){return box.x+((vx-xMin)/(xMax-xMin))*box.w;}"
+        "function toY(vy){return box.y+box.h-((vy-yMin)/(yMax-yMin))*box.h;}"
+        "var px=input.vx,py=input.vy;"
+        "var apx=a*px+b*py,apy=c*px+d*py;"
+        "var nodes=["
+        "{id:'ax',type:'axes',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,grid:false,x_label:'x',y_label:'y'},"
+        "{id:'tg',type:'transform-grid',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,matrix:[[a,b],[c,d]],grid_range:4,show_base:true},"
+        "{id:'us',type:'unit-shape',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,matrix:[[a,b],[c,d]],shape:'square',show_area:true},"
+        "{id:'e1',type:'vector',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,from:[0,0],to:[a,c],label:'Ae1',color:'#2563eb'},"
+        "{id:'e2',type:'vector',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,from:[0,0],to:[b,d],label:'Ae2',color:'#c4622d'},"
+        "{id:'v0',type:'vector',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,from:[0,0],to:[px,py],label:'v',color:'#64748b',dashed:true},"
+        "{id:'av',type:'vector',box:box,x_min:xMin,x_max:xMax,y_min:yMin,y_max:yMax,from:[0,0],to:[apx,apy],label:'Av',color:'#0f766e'}"
+        "];"
+        "var disc=(a-d)*(a-d)+4*b*c;"
+        "if(disc>=0&&Math.abs(b)+Math.abs(c)+Math.abs(a-d)>1e-4){"
+        "var s=Math.sqrt(disc);var l1=(tr+s)/2,l2=(tr-s)/2;"
+        "function eigDir(lam){var ex=Math.abs(b)>1e-4?b:(lam-d);var ey=Math.abs(b)>1e-4?(lam-a):c;var n=Math.hypot(ex,ey);return n>1e-4?[ex/n,ey/n]:null;}"
+        "var d1=eigDir(l1);if(d1){nodes.push({id:'eig1',type:'line',x1:toX(-3*d1[0]),y1:toY(-3*d1[1]),x2:toX(3*d1[0]),y2:toY(3*d1[1]),style:{stroke:'#7c3aed',strokeWidth:1.4,dash:[5,4],opacity:0.75}});}"
+        "var d2=eigDir(l2);if(d2&&Math.abs(l1-l2)>0.05){nodes.push({id:'eig2',type:'line',x1:toX(-3*d2[0]),y1:toY(-3*d2[1]),x2:toX(3*d2[0]),y2:toY(3*d2[1]),style:{stroke:'#7c3aed',strokeWidth:1.4,dash:[5,4],opacity:0.55}});}"
+        "}"
+        "var rx=486;"
+        "nodes.push("
+        "{id:'card',type:'rect',x:rx,y:26,w:210,h:362,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'m_hdr',type:'text',x:rx+14,y:52,text:'实时矩阵 A(t)',style:{fill:'#0f172a',fontSize:13,fontWeight:700}},"
+        "{id:'m_f',type:'formula',x:rx+14,y:96,tex:'A=\\\\begin{bmatrix}'+a.toFixed(2)+'&'+b.toFixed(2)+'\\\\\\\\'+c.toFixed(2)+'&'+d.toFixed(2)+'\\\\end{bmatrix}',style:{fill:'#0f172a',fontSize:14}},"
+        "{id:'m_det',type:'text',x:rx+14,y:152,text:'det(A) = '+det.toFixed(2),style:{fill:Math.abs(det)<0.05?'#dc2626':(det>=0?'#2563eb':'#c4622d'),fontSize:14,fontWeight:700}},"
+        "{id:'m_area',type:'text',x:rx+14,y:178,text:'面积缩放 = '+Math.abs(det).toFixed(2)+(det<-0.05?' (定向翻转)':''),style:{fill:'#475569',fontSize:12}},"
+        "{id:'m_tr',type:'text',x:rx+14,y:202,text:'迹 tr(A) = '+tr.toFixed(2),style:{fill:'#475569',fontSize:12}},"
+        "{id:'m_eig',type:'text',x:rx+14,y:226,text:disc>=0?'实特征方向：紫虚线':'无实特征方向（旋转主导）',style:{fill:'#7c3aed',fontSize:11.5,fontWeight:600}},"
+        "{id:'m_probe',type:'text',x:rx+14,y:264,text:'探针 v = ('+px.toFixed(1)+', '+py.toFixed(1)+')',style:{fill:'#475569',fontSize:12}},"
+        "{id:'m_av',type:'text',x:rx+14,y:288,text:'像 Av = ('+apx.toFixed(2)+', '+apy.toFixed(2)+')',style:{fill:'#0f766e',fontSize:12.5,fontWeight:700}},"
+        "{id:'m_tip',type:'text',x:rx+14,y:348,text:'拖动蓝/橙手柄改基向量',style:{fill:'#64748b',fontSize:11}},"
+        "{id:'m_tip2',type:'text',x:rx+14,y:368,text:'拖动绿手柄探测任意向量',style:{fill:'#64748b',fontSize:11}}"
+        ");"
+        "var bnds={xMin:toX(-3),xMax:toX(3),yMin:toY(3),yMax:toY(-3)};"
+        "var interactions=["
+        "{type:'drag-handle',id:'h_e1',label:'拖 e1',x:toX(input.a),y:toY(input.c),xParam:'a',yParam:'c',snap:0.25,color:'#2563eb',bounds:bnds,valueRange:{x:[-3,3],y:[-3,3]}},"
+        "{type:'drag-handle',id:'h_e2',label:'拖 e2',x:toX(input.b),y:toY(input.d),xParam:'b',yParam:'d',snap:0.25,color:'#c4622d',bounds:bnds,valueRange:{x:[-3,3],y:[-3,3]}},"
+        "{type:'drag-handle',id:'h_v',label:'拖 v',x:toX(px),y:toY(py),xParam:'vx',yParam:'vy',snap:0.25,color:'#0f766e',bounds:bnds,valueRange:{x:[-3,3],y:[-3,3]}}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{det:det,trace:tr},interactions:interactions,nodes:nodes};}"
+    )
+
+
+def _build_linalg_svd_program(_slots: Mapping[str, Any]) -> str:
+    """SVD 几何分步：旋转 V^T → 沿轴缩放 Σ → 再旋转 U，单位圆变椭圆。"""
+    return (
+        "function render(input){"
+        "var t=Math.max(0,Math.min(1,input.t));"
+        "var r1=Math.min(1,t*3),r2=Math.max(0,Math.min(1,(t-1/3)*3)),r3=Math.max(0,Math.min(1,(t-2/3)*3));"
+        "var th1=input.phi*Math.PI/180*r1,th2=input.psi*Math.PI/180*r3;"
+        "var s1=1+(input.s1-1)*r2,s2=1+(input.s2-1)*r2;"
+        "var c1=Math.cos(th1),sn1=Math.sin(th1),c2=Math.cos(th2),sn2=Math.sin(th2);"
+        "var m00=c2*s1*c1-sn2*s2*sn1,m01=-c2*s1*sn1-sn2*s2*c1;"
+        "var m10=sn2*s1*c1+c2*s2*sn1,m11=-sn2*s1*sn1+c2*s2*c1;"
+        "var box={x:44,y:26,w:420,h:362};"
+        "var stageTxt=t<0.34?'1) 旋转 V^T（对齐奇异轴）':(t<0.67?'2) 沿轴缩放 Σ（拉伸为椭圆）':'3) 旋转 U（到达最终方向）');"
+        "var nodes=["
+        "{id:'ax',type:'axes',box:box,x_min:-3.5,x_max:3.5,y_min:-3,y_max:3,grid:false},"
+        "{id:'tg',type:'transform-grid',box:box,x_min:-3.5,x_max:3.5,y_min:-3,y_max:3,matrix:[[m00,m01],[m10,m11]],grid_range:3,show_base:true},"
+        "{id:'uc',type:'unit-shape',box:box,x_min:-3.5,x_max:3.5,y_min:-3,y_max:3,matrix:[[m00,m01],[m10,m11]],shape:'circle'},"
+        "{id:'u1',type:'vector',box:box,x_min:-3.5,x_max:3.5,y_min:-3,y_max:3,from:[0,0],to:[c2*s1,sn2*s1],label:'σ1 u1',color:'#2563eb'},"
+        "{id:'u2',type:'vector',box:box,x_min:-3.5,x_max:3.5,y_min:-3,y_max:3,from:[0,0],to:[-sn2*s2,c2*s2],label:'σ2 u2',color:'#c4622d'},"
+        "{id:'card',type:'rect',x:486,y:26,w:210,h:362,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:500,y:54,text:'SVD 几何分步',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},"
+        "{id:'f',type:'formula',x:500,y:92,tex:'A = U\\\\Sigma V^T',style:{fill:'#2563eb',fontSize:16}},"
+        "{id:'st',type:'text',x:500,y:140,text:stageTxt,style:{fill:'#0f766e',fontSize:12,fontWeight:700}},"
+        "{id:'sv',type:'text',x:500,y:176,text:'σ1='+input.s1.toFixed(2)+' , σ2='+input.s2.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'ar',type:'text',x:500,y:204,text:'面积倍率 σ1·σ2 = '+(input.s1*input.s2).toFixed(2),style:{fill:'#0f172a',fontSize:12.5,fontWeight:600}},"
+        "{id:'sf',type:'step-flow',box:{x:496,y:250,w:190,h:44},steps:['V^T','Σ','U'],activeIndex:t<0.34?0:(t<0.67?1:2)}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{area_scale:input.s1*input.s2},interactions:[],nodes:nodes};}"
+    )
+
+
+def _build_prob_normal_program(_slots: Mapping[str, Any]) -> str:
+    """概率统计：正态分布密度曲线、置信区间阴影、均值与标准化 z 分数。"""
+    return (
+        "function render(input){"
+        "var mu=input.mu,sg=Math.max(0.25,input.sigma),zBound=input.z_bound;"
+        "var t=Math.max(0,Math.min(1,input.t));"
+        "var curZ=-3.5+(zBound+3.5)*t;"
+        "var box={x:52,y:34,w:430,h:344};"
+        "var pts=[];var peak=1/(sg*Math.sqrt(2*Math.PI));"
+        "var yMax=Math.max(0.5,peak*1.25);"
+        "for(var i=0;i<=80;i++){var x=-5+10*i/80;var u=(x-mu)/sg;pts.push([x,peak*Math.exp(-0.5*u*u)]);}"
+        "var cutX=Math.max(-4.9,Math.min(4.9,mu+curZ*sg));"
+        "function erfApprox(z){var s=z<0?-1:1;var az=Math.abs(z)/Math.sqrt(2);var k=1/(1+0.3275911*az);var y=1-(((((1.061405429*k-1.453152027)*k)+1.421413741)*k-0.284496736)*k+0.254829592)*k*Math.exp(-az*az);return 0.5*(1+s*y);}"
+        "var cdf=erfApprox((cutX-mu)/sg);"
+        "var pdfAtCut=peak*Math.exp(-0.5*Math.pow((cutX-mu)/sg,2));"
+        "function toX(vx){return box.x+((vx+5)/10)*box.w;}"
+        "function toY(vy){return box.y+box.h-(vy/yMax)*box.h;}"
+        "var nodes=["
+        "{id:'ax',type:'axes',box:box,x_min:-5,x_max:5,y_min:0,y_max:yMax,x_label:'x',y_label:'f(x)'},"
+        "{id:'dist',type:'distribution',box:box,x_min:-5,x_max:5,y_min:0,y_max:yMax,points:pts,mean:mu,shade:[-5,cutX],color:'#2563eb'},"
+        "{id:'cut',type:'line',x1:toX(cutX),y1:toY(0),x2:toX(cutX),y2:toY(pdfAtCut),style:{stroke:'#0f766e',strokeWidth:2.2,dash:[4,3]}},"
+        "{id:'pt',type:'point',x:toX(cutX),y:toY(pdfAtCut),r:5,style:{fill:'#0f766e'}},"
+        "{id:'card',type:'rect',x:500,y:34,w:198,h:344,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:514,y:62,text:'正态分布读数',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},"
+        "{id:'f',type:'formula',x:514,y:100,tex:'X\\\\sim N('+mu.toFixed(1)+','+sg.toFixed(1)+'^2)',style:{fill:'#2563eb',fontSize:14}},"
+        "{id:'v1',type:'text',x:514,y:148,text:'截断点 x = '+cutX.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'v2',type:'text',x:514,y:176,text:'标准分 z = '+curZ.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'v3',type:'text',x:514,y:210,text:'累积概率 P(X≤x)',style:{fill:'#475569',fontSize:12}},"
+        "{id:'v4',type:'text',x:514,y:248,text:(cdf*100).toFixed(1)+'%',style:{fill:'#0f766e',fontSize:22,fontWeight:700}},"
+        "{id:'v5',type:'text',x:514,y:288,text:'峰值 f(μ) = '+peak.toFixed(3),style:{fill:'#c4622d',fontSize:12}},"
+        "{id:'tip',type:'text',x:514,y:346,text:'拖动绿点改变区间上限',style:{fill:'#64748b',fontSize:11}}"
+        "];"
+        "var interactions=[{type:'drag-handle',id:'h_cut',label:'拖上限',x:toX(Math.max(-4.8,Math.min(4.8,mu+zBound*sg))),y:toY(0.05*yMax),xParam:'z_bound',snap:0.1,color:'#0f766e',bounds:{xMin:toX(Math.max(-4.8,mu-3*sg)),xMax:toX(Math.min(4.8,mu+3*sg)),yMin:box.y,yMax:box.y+box.h},valueRange:{x:[-3,3]}}];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{peak:peak},interactions:interactions,nodes:nodes};}"
+    )
+
+
+def _build_calculus_program(_slots: Mapping[str, Any]) -> str:
+    """微积分：函数曲线、切线斜率与曲边积分阴影面积联动。"""
+    return (
+        "function render(input){"
+        "var k=input.k,x0=input.x0,t=Math.max(0,Math.min(1,input.t));"
+        "var box={x:52,y:32,w:430,h:348};"
+        "var bEnd=0.2+(x0-0.2)*t;"
+        "function f(x){return 0.4*k*x*x+0.6;}"
+        "function df(x){return 0.8*k*x;}"
+        "var pts=[],shade=[];"
+        "for(var i=0;i<=64;i++){var x=-2.5+5*i/64;pts.push([x,f(x)]);}"
+        "for(var j=0;j<=36;j++){var sx=bEnd*j/36;shade.push([sx,f(sx)]);}"
+        "var area=0.4*k*(bEnd*bEnd*bEnd)/3+0.6*bEnd;"
+        "var slope=df(bEnd),y0=f(bEnd);"
+        "function toX(vx){return box.x+((vx+2.5)/5)*box.w;}"
+        "function toY(vy){return box.y+box.h-((vy+0.5)/6.5)*box.h;}"
+        "var tan1=[bEnd-0.9,y0-slope*0.9],tan2=[bEnd+0.9,y0+slope*0.9];"
+        "var nodes=["
+        "{id:'ax',type:'axes',box:box,x_min:-2.5,x_max:2.5,y_min:-0.5,y_max:6,x_label:'x',y_label:'f(x)'},"
+        "{id:'ar',type:'area-under-curve',box:box,x_min:-2.5,x_max:2.5,y_min:-0.5,y_max:6,points:shade,label:'∫f(x)dx='+area.toFixed(2),color:'#0f766e'},"
+        "{id:'fp',type:'function-plot',box:box,x_min:-2.5,x_max:2.5,y_min:-0.5,y_max:6,points:pts,color:'#2563eb',label:'f(x)=0.4kx²+0.6'},"
+        "{id:'tan',type:'line',x1:toX(tan1[0]),y1:toY(tan1[1]),x2:toX(tan2[0]),y2:toY(tan2[1]),style:{stroke:'#c4622d',strokeWidth:2.4}},"
+        "{id:'pt',type:'point',x:toX(bEnd),y:toY(y0),r:5,style:{fill:'#c4622d'}},"
+        "{id:'card',type:'rect',x:500,y:32,w:198,h:348,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:514,y:60,text:'导数与定积分',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},"
+        "{id:'f',type:'formula',x:514,y:98,tex:'f(x)=0.4kx^2+0.6',style:{fill:'#2563eb',fontSize:13.5}},"
+        "{id:'s1',type:'text',x:514,y:146,text:'当前位置 x = '+bEnd.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'s2',type:'text',x:514,y:176,text:'切线斜率 f\\'(x) = '+slope.toFixed(2),style:{fill:'#c4622d',fontSize:13,fontWeight:700}},"
+        "{id:'s3',type:'text',x:514,y:212,text:'定积分面积 [0, x]',style:{fill:'#475569',fontSize:12}},"
+        "{id:'s4',type:'text',x:514,y:242,text:area.toFixed(3),style:{fill:'#0f766e',fontSize:22,fontWeight:700}}"
+        "];"
+        "var interactions=[{type:'drag-handle',id:'h_x0',label:'拖上限 x',x:toX(x0),y:toY(f(x0)),xParam:'x0',snap:0.1,color:'#c4622d',bounds:{xMin:toX(0.2),xMax:toX(2.4),yMin:box.y,yMax:box.y+box.h},valueRange:{x:[0.2,2.4]}}];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{slope_end:0.8*k*x0},interactions:interactions,nodes:nodes};}"
+    )
+
+
+def _build_ode_damped_program(_slots: Mapping[str, Any]) -> str:
+    """常微分方程：二阶阻尼振子 x'' + 2ζω0 x' + ω0^2 x = 0，欠阻尼/临界阻尼/过阻尼对比。"""
+    return (
+        "function render(input){"
+        "var z=input.zeta,w=input.omega,t=Math.max(0,Math.min(1,input.t));"
+        "var box={x:52,y:32,w:430,h:348};"
+        "var tMax=10,curT=Math.max(0.05,t*tMax);"
+        "function sol(s){if(z<0.999){var wd=w*Math.sqrt(1-z*z);return Math.exp(-z*w*s)*(Math.cos(wd*s)+(z*w/wd)*Math.sin(wd*s));}"
+        "if(Math.abs(z-1)<=0.001){return (1+w*s)*Math.exp(-w*s);}"
+        "var g=w*Math.sqrt(z*z-1),r1=-z*w+g,r2=-z*w-g;return (r2*Math.exp(r1*s)-r1*Math.exp(r2*s))/(r2-r1);}"
+        "var pts=[],envP=[],envN=[];"
+        "for(var i=0;i<=90;i++){var s=curT*i/90;pts.push([s,sol(s)]);envP.push([s,Math.exp(-z*w*s)]);envN.push([s,-Math.exp(-z*w*s)]);}"
+        "var regime=z<0.98?'欠阻尼（衰减振荡）':(z<=1.05?'临界阻尼（最快回归）':'过阻尼（缓慢无振荡）');"
+        "var nodes=["
+        "{id:'ax',type:'axes',box:box,x_min:0,x_max:tMax,y_min:-1.3,y_max:1.3,x_label:'时间 t',y_label:'位移 x(t)'},"
+        "{id:'ep',type:'function-plot',box:box,x_min:0,x_max:tMax,y_min:-1.3,y_max:1.3,points:envP,color:'#cbd5e1',style:{strokeWidth:1.3}},"
+        "{id:'en',type:'function-plot',box:box,x_min:0,x_max:tMax,y_min:-1.3,y_max:1.3,points:envN,color:'#cbd5e1',style:{strokeWidth:1.3}},"
+        "{id:'fp',type:'function-plot',box:box,x_min:0,x_max:tMax,y_min:-1.3,y_max:1.3,points:pts,color:'#2563eb',label:'x(t)'},"
+        "{id:'card',type:'rect',x:500,y:32,w:198,h:348,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:514,y:60,text:'二阶阻尼系统',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},"
+        "{id:'f',type:'formula',x:514,y:96,tex:'\\\\ddot{x}+2\\\\zeta\\\\omega_0\\\\dot{x}+\\\\omega_0^2 x=0',style:{fill:'#2563eb',fontSize:12.5}},"
+        "{id:'r',type:'text',x:514,y:144,text:regime,style:{fill:z<0.98?'#2563eb':(z<=1.05?'#0f766e':'#c4622d'),fontSize:12.5,fontWeight:700}},"
+        "{id:'v1',type:'text',x:514,y:180,text:'阻尼比 ζ = '+z.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'v2',type:'text',x:514,y:206,text:'固有频率 ω0 = '+w.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'v3',type:'text',x:514,y:240,text:'当前位移 x = '+sol(curT).toFixed(3),style:{fill:'#0f766e',fontSize:13,fontWeight:700}}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{decay_rate:z*w},interactions:[],nodes:nodes};}"
+    )
+
+
+def _build_algo_sorting_program(slots: Mapping[str, Any]) -> str:
+    """算法与数据结构：冒泡/选择排序数组可视化 + 步骤流高亮。"""
+    base_items = slots.get("array_items") or [38, 17, 52, 24, 61, 12, 45]
+    items_js = "[" + ",".join(str(x) for x in base_items[:8]) + "]"
+    return (
+        "function render(input){"
+        f"var src={items_js},base=[];for(var bi=0;bi<src.length;bi++){{base.push(Math.round(src[bi]*input.scale+(bi%2===0?input.offset:-input.offset)));}}"
+        "var states=[{arr:base.slice(),act:[],sorted:[]}];"
+        "var a=base.slice(),n=a.length;"
+        "for(var i=0;i<n;i++){"
+        "for(var j=0;j<n-1-i;j++){"
+        "if(a[j]>a[j+1]){var tmp=a[j];a[j]=a[j+1];a[j+1]=tmp;}"
+        "var s=[];for(var k=n-i;k<n;k++)s.push(k);"
+        "states.push({arr:a.slice(),act:[j,j+1],sorted:s});"
+        "}}"
+        "var allSorted=[];for(var m=0;m<n;m++)allSorted.push(m);"
+        "states.push({arr:a.slice(),act:[],sorted:allSorted});"
+        "var idx=Math.min(states.length-1,Math.floor(Math.max(0,Math.min(1,input.t))*(states.length-1)));"
+        "var st=states[idx];"
+        "var phase=idx===0?0:(idx<states.length-1?1:2);"
+        "var nodes=["
+        "{id:'sf',type:'step-flow',box:{x:36,y:24,w:648,h:48},steps:['初始化数组','比较并交换相邻元素','有序区收敛完成'],activeIndex:phase},"
+        "{id:'av',type:'array-viz',box:{x:44,y:96,w:632,h:258},items:st.arr,activeIndices:st.act,sortedIndices:st.sorted},"
+        "{id:'st',type:'text',x:44,y:388,text:'步骤 '+idx+' / '+(states.length-1)+' · 橙色为当前比较对，青色为已就位有序区',style:{fill:'#475569',fontSize:12.5,fontWeight:600}}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{step_index:idx},interactions:[],nodes:nodes};}"
+    )
+
+
+def _build_algo_graph_program(_slots: Mapping[str, Any]) -> str:
+    """图与树算法：加权无向图最小生成树 / 最短路分步选边与节点高亮。"""
+    return (
+        "function render(input){"
+        "var t=Math.max(0,Math.min(1,input.t));"
+        "var wAB=Math.round(input.w_ab),wCD=Math.round(input.w_cd);"
+        "var edges=[{from:'A',to:'B',weight:wAB},{from:'A',to:'C',weight:2},{from:'B',to:'C',weight:1},{from:'B',to:'D',weight:5},{from:'C',to:'D',weight:wCD},{from:'D',to:'E',weight:2}];"
+        "var sorted=edges.slice();for(var si=0;si<sorted.length;si++){for(var sj=si+1;sj<sorted.length;sj++){if(sorted[sj].weight<sorted[si].weight){var sw=sorted[si];sorted[si]=sorted[sj];sorted[sj]=sw;}}}"
+        "var dsu={A:'A',B:'B',C:'C',D:'D',E:'E'};"
+        "function findRoot(x){while(dsu[x]!==x)x=dsu[x];return x;}"
+        "var picked=[],total=0;"
+        "for(var i=0;i<sorted.length;i++){var e=sorted[i];var ra=findRoot(e.from),rb=findRoot(e.to);if(ra!==rb){dsu[ra]=rb;picked.push(e);total+=e.weight;}}"
+        "var showCnt=Math.round(t*picked.length);"
+        "var gEdges=[];for(var ei=0;ei<edges.length;ei++){var ce=edges[ei],idx=-1;for(var k=0;k<showCnt;k++){if(picked[k].from===ce.from&&picked[k].to===ce.to)idx=k;}"
+        "gEdges.push({from:ce.from,to:ce.to,weight:ce.weight,state:idx===showCnt-1&&showCnt>0?'active':(idx>=0?'selected':'idle')});}"
+        "var visited={};for(var p=0;p<showCnt;p++){visited[picked[p].from]=true;visited[picked[p].to]=true;}"
+        "var rawN=[{id:'A',label:'A',x:0.15,y:0.25},{id:'B',label:'B',x:0.52,y:0.18},{id:'C',label:'C',x:0.35,y:0.76},{id:'D',label:'D',x:0.78,y:0.52},{id:'E',label:'E',x:0.88,y:0.84}];"
+        "var gNodes=[];for(var ni=0;ni<rawN.length;ni++){var rn=rawN[ni];gNodes.push({id:rn.id,label:rn.label,x:rn.x,y:rn.y,state:visited[rn.id]?'visited':'idle'});}"
+        "var curW=0;for(var q=0;q<showCnt;q++)curW+=picked[q].weight;"
+        "var nodes=["
+        "{id:'sf',type:'step-flow',box:{x:36,y:22,w:648,h:44},steps:['按边权排序','并查集判环选边','生成完整最小路径'],activeIndex:showCnt===0?0:(showCnt<picked.length?1:2)},"
+        "{id:'gv',type:'graph-viz',box:{x:42,y:82,w:450,h:304},nodes:gNodes,edges:gEdges},"
+        "{id:'card',type:'rect',x:510,y:82,w:176,h:304,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:524,y:112,text:'图路径统计',style:{fill:'#0f172a',fontSize:13.5,fontWeight:700}},"
+        "{id:'s1',type:'text',x:524,y:150,text:'已选边数：'+showCnt+' / '+picked.length,style:{fill:'#0f766e',fontSize:12.5,fontWeight:700}},"
+        "{id:'s2',type:'text',x:524,y:182,text:'当前权重和：'+curW,style:{fill:'#2563eb',fontSize:13,fontWeight:700}},"
+        "{id:'s3',type:'text',x:524,y:214,text:'最终总权：'+total,style:{fill:'#475569',fontSize:12}},"
+        "{id:'s4',type:'text',x:524,y:256,text:'调节边权可观察选边变化',style:{fill:'#64748b',fontSize:11}}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{total_weight:total},interactions:[],nodes:nodes};}"
+    )
+
+
+def _build_physics_projectile_program(_slots: Mapping[str, Any]) -> str:
+    """物理：抛体轨迹与受力分析联动。"""
+    return (
+        "function render(input){"
+        "var v0=input.v0,ang=input.angle*Math.PI/180,g=9.8,t=Math.max(0,Math.min(1,input.t));"
+        "var vx=v0*Math.cos(ang),vy=v0*Math.sin(ang);"
+        "var tFlight=Math.max(0.1,2*vy/g),curT=t*tFlight;"
+        "var rng=vx*tFlight,hMax=vy*vy/(2*g);"
+        "var xMax=Math.max(40,Math.ceil(rng*1.15/10)*10),yMax=Math.max(20,Math.ceil(hMax*1.25/5)*5);"
+        "var box={x:50,y:30,w:430,h:348};"
+        "var pts=[];for(var i=0;i<=60;i++){var s=curT*i/60;pts.push([vx*s,Math.max(0,vy*s-0.5*g*s*s)]);}"
+        "var cx=vx*curT,cy=Math.max(0,vy*curT-0.5*g*curT*curT);"
+        "function toX(x){return box.x+(x/xMax)*box.w;}function toY(y){return box.y+box.h-(y/yMax)*box.h;}"
+        "var nodes=["
+        "{id:'ax',type:'axes',box:box,x_min:0,x_max:xMax,y_min:0,y_max:yMax,x_label:'水平位移 x(m)',y_label:'高度 y(m)'},"
+        "{id:'fp',type:'function-plot',box:box,x_min:0,x_max:xMax,y_min:0,y_max:yMax,points:pts,color:'#2563eb',label:'运动轨迹'},"
+        "{id:'ball',type:'circle',cx:toX(cx),cy:toY(cy),r:7,style:{fill:'#c4622d',stroke:'#ffffff',strokeWidth:2}},"
+        "{id:'mg',type:'arrow',x1:toX(cx),y1:toY(cy),x2:toX(cx),y2:Math.min(box.y+box.h-6,toY(cy)+38),label:'mg',style:{stroke:'#dc2626',strokeWidth:2}},"
+        "{id:'card',type:'rect',x:500,y:30,w:198,h:348,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:514,y:58,text:'抛体运动与受力',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},"
+        "{id:'f',type:'formula',x:514,y:96,tex:'R=\\\\frac{v_0^2\\\\sin 2\\\\theta}{g}',style:{fill:'#2563eb',fontSize:14}},"
+        "{id:'v1',type:'text',x:514,y:148,text:'水平射程 R = '+rng.toFixed(1)+' m',style:{fill:'#0f766e',fontSize:13,fontWeight:700}},"
+        "{id:'v2',type:'text',x:514,y:178,text:'最大高度 H = '+hMax.toFixed(1)+' m',style:{fill:'#c4622d',fontSize:13,fontWeight:700}},"
+        "{id:'v3',type:'text',x:514,y:208,text:'飞行时间 T = '+tFlight.toFixed(2)+' s',style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'fd',type:'force-diagram',cx:596,cy:306,bodyLabel:'m',forces:[{label:'v0',dx:Math.cos(ang)*52,dy:-Math.sin(ang)*52,color:'#2563eb'},{label:'mg',dx:0,dy:44,color:'#dc2626'}]}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{range_m:rng},interactions:[],nodes:nodes};}"
+    )
+
+
+def _build_circuit_rc_program(_slots: Mapping[str, Any]) -> str:
+    """电路：RC 一阶充放电电路图示 + 电容电压曲线联动。"""
+    return (
+        "function render(input){"
+        "var R=input.R,C=input.C,V0=input.V0,t=Math.max(0,Math.min(1,input.t));"
+        "var tau=R*C,tMax=Math.max(10,tau*5),curT=t*tMax;"
+        "var vc=V0*(1-Math.exp(-curT/tau)),ic=(V0/R)*Math.exp(-curT/tau);"
+        "var pts=[];for(var i=0;i<=64;i++){var s=curT*i/64;pts.push([s,V0*(1-Math.exp(-s/tau))]);}"
+        "var box={x:340,y:34,w:352,h:340};"
+        "var nodes=["
+        "{id:'cir',type:'circuit',box:{x:20,y:34,w:296,h:210},elements:[{kind:'resistor',label:'R',value:R.toFixed(1)+' Ω'},{kind:'capacitor',label:'C',value:C.toFixed(1)+' F'}],currentLabel:'当前电流 I(t) = '+ic.toFixed(2)+' A'},"
+        "{id:'info',type:'rect',x:26,y:256,w:284,h:118,rx:10,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'f',type:'formula',x:40,y:288,tex:'V_C(t)=V_0(1-e^{-t/\\\\tau}),\\\\;\\\\tau=RC',style:{fill:'#2563eb',fontSize:13}},"
+        "{id:'m1',type:'text',x:40,y:326,text:'时间常数 τ = '+tau.toFixed(2)+' s',style:{fill:'#0f766e',fontSize:13,fontWeight:700}},"
+        "{id:'m2',type:'text',x:40,y:352,text:'电容电压 Vc = '+vc.toFixed(2)+' V / '+V0.toFixed(1)+' V',style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'ax',type:'axes',box:box,x_min:0,x_max:tMax,y_min:0,y_max:Math.max(5,V0*1.15),x_label:'t (s)',y_label:'Vc (V)'},"
+        "{id:'fp',type:'function-plot',box:box,x_min:0,x_max:tMax,y_min:0,y_max:Math.max(5,V0*1.15),points:pts,color:'#2563eb',label:'充电曲线 Vc(t)'}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{tau:tau},interactions:[],nodes:nodes};}"
+    )
+
+
+def _build_dl_softmax_program(_slots: Mapping[str, Any]) -> str:
+    """深度学习：Softmax / 注意力温度调节与概率分布演化（复用模板包理念）。"""
+    return (
+        "function render(input){"
+        "var tau=Math.max(0.15,input.temp),boost=input.boost,t=Math.max(0,Math.min(1,input.t));"
+        "var raw=[0.8,1.5+boost*t,0.4,-0.3,1.1];"
+        "var mx=Math.max.apply(null,raw);"
+        "var exps=[],sum=0;for(var i=0;i<raw.length;i++){var ev=Math.exp((raw[i]-mx)/tau);exps.push(ev);sum+=ev;}"
+        "var probs=[],entropy=0,pSum=0;for(var j=0;j<exps.length;j++){var pj=Number((exps[j]/sum).toFixed(3));probs.push(pj);pSum+=pj;if(pj>1e-9)entropy-=pj*Math.log(pj);}"
+        "var nodes=["
+        "{id:'sf',type:'step-flow',box:{x:36,y:20,w:648,h:44},steps:['计算打分 Logits','除以温度 τ 缩放','Softmax 归一化权重'],activeIndex:t<0.33?0:(t<0.67?1:2)},"
+        "{id:'ch',type:'chart',x:38,y:82,w:440,h:304,chart:{chartType:'bar',title:'注意力 / Softmax 概率分布',xLabel:'Token',yLabel:'权重',categories:['k1','k2(焦点)','k3','k4','k5'],series:[{name:'权重 p_i',values:probs,color:'#2563eb'}],yDomain:[0,1]}},"
+        "{id:'card',type:'rect',x:496,y:82,w:194,h:304,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
+        "{id:'h',type:'text',x:510,y:112,text:'温度与分布锐度',style:{fill:'#0f172a',fontSize:13.5,fontWeight:700}},"
+        "{id:'f',type:'formula',x:510,y:152,tex:'p_i=\\\\frac{e^{z_i/\\\\tau}}{\\\\sum_j e^{z_j/\\\\tau}}',style:{fill:'#2563eb',fontSize:13.5}},"
+        "{id:'v1',type:'text',x:510,y:202,text:'温度 τ = '+tau.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'v2',type:'text',x:510,y:230,text:'最大权重 = '+Math.max.apply(null,probs).toFixed(3),style:{fill:'#0f766e',fontSize:13,fontWeight:700}},"
+        "{id:'v3',type:'text',x:510,y:258,text:'信息熵 H = '+entropy.toFixed(3),style:{fill:'#c4622d',fontSize:12.5,fontWeight:600}},"
+        "{id:'v4',type:'text',x:510,y:304,text:tau<0.7?'低温：分布尖锐集中':(tau>1.6?'高温：分布趋于均匀':'中温：平衡聚焦与探索'),style:{fill:'#475569',fontSize:11.5}}"
+        "];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{prob_sum:pSum},interactions:[],nodes:nodes};}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 数据化配方库声明（新增学科只需追加一条 RecipeSpec）
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RecipeSpec:
+    id: str
+    discipline: str
+    default_title: str
+    default_summary: str
+    keywords: tuple[str, ...]
+    formula_hints: tuple[str, ...]
+    params_factory: Callable[[Mapping[str, Any]], list[dict[str, Any]]]
+    presets: tuple[dict[str, Any], ...]
+    timeline: dict[str, Any]
+    explain: tuple[str, ...]
+    math_checks: tuple[dict[str, Any], ...]
+    program_builder: Callable[[Mapping[str, Any]], str]
+    priority: int = 10
+
+
+def _transform_order_params(_slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "angle", "label": "旋转角", "min": -90, "max": 90, "step": 5, "default": 45, "unit": "°"},
+        {"id": "sx", "label": "横向倍率", "min": 0.5, "max": 2.5, "step": 0.1, "default": 2, "unit": ""},
+        {"id": "sy", "label": "纵向倍率", "min": 0.5, "max": 2.5, "step": 0.1, "default": 0.8, "unit": ""},
+    ]
+
+
+def _linalg_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    mat = slots.get("matrix") or [1.0, 0.8, 0.0, 1.0]
+    return [
+        {"id": "a", "label": "a (e1 横分量)", "min": -3.0, "max": 3.0, "step": 0.1, "default": float(mat[0]), "unit": ""},
+        {"id": "b", "label": "b (e2 横分量)", "min": -3.0, "max": 3.0, "step": 0.1, "default": float(mat[1]), "unit": ""},
+        {"id": "c", "label": "c (e1 纵分量)", "min": -3.0, "max": 3.0, "step": 0.1, "default": float(mat[2]), "unit": ""},
+        {"id": "d", "label": "d (e2 纵分量)", "min": -3.0, "max": 3.0, "step": 0.1, "default": float(mat[3]), "unit": ""},
+        {"id": "vx", "label": "探针 vx", "min": -3.0, "max": 3.0, "step": 0.1, "default": -1.2, "unit": ""},
+        {"id": "vy", "label": "探针 vy", "min": -3.0, "max": 3.0, "step": 0.1, "default": 1.4, "unit": ""},
+    ]
+
+
+def _svd_params(_slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "s1", "label": "奇异值 σ1", "min": 0.2, "max": 2.8, "step": 0.1, "default": 2.0, "unit": ""},
+        {"id": "s2", "label": "奇异值 σ2", "min": 0.2, "max": 2.8, "step": 0.1, "default": 0.7, "unit": ""},
+        {"id": "phi", "label": "预旋转角 φ", "min": -90.0, "max": 90.0, "step": 5.0, "default": 35.0, "unit": "°"},
+        {"id": "psi", "label": "后旋转角 ψ", "min": -90.0, "max": 90.0, "step": 5.0, "default": 25.0, "unit": "°"},
+    ]
+
+
+def _normal_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "mu", "label": "均值 μ", "min": -3.0, "max": 3.0, "step": 0.1, "default": float(slots.get("mu", 0.0)), "unit": ""},
+        {"id": "sigma", "label": "标准差 σ", "min": 0.3, "max": 2.5, "step": 0.1, "default": float(slots.get("sigma", 1.0)), "unit": ""},
+        {"id": "z_bound", "label": "分位上限 z", "min": -3.0, "max": 3.0, "step": 0.1, "default": 1.0, "unit": "σ"},
+    ]
+
+
+def _calculus_params(_slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "k", "label": "曲率系数 k", "min": 0.2, "max": 2.0, "step": 0.1, "default": 1.0, "unit": ""},
+        {"id": "x0", "label": "积分上限 x", "min": 0.2, "max": 2.4, "step": 0.1, "default": 1.6, "unit": ""},
+    ]
+
+
+def _ode_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "zeta", "label": "阻尼比 ζ", "min": 0.05, "max": 2.0, "step": 0.05, "default": float(slots.get("zeta", 0.25)), "unit": ""},
+        {"id": "omega", "label": "固有频率 ω0", "min": 0.5, "max": 5.0, "step": 0.1, "default": float(slots.get("omega", 2.0)), "unit": "rad/s"},
+    ]
+
+
+def _sort_params(_slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "scale", "label": "数值尺度", "min": 0.5, "max": 2.0, "step": 0.1, "default": 1.0, "unit": ""},
+        {"id": "offset", "label": "扰动偏移", "min": -10.0, "max": 10.0, "step": 1.0, "default": 0.0, "unit": ""},
+    ]
+
+
+def _graph_params(_slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "w_ab", "label": "边 A-B 权重", "min": 1.0, "max": 12.0, "step": 1.0, "default": 4.0, "unit": ""},
+        {"id": "w_cd", "label": "边 C-D 权重", "min": 1.0, "max": 12.0, "step": 1.0, "default": 6.0, "unit": ""},
+    ]
+
+
+def _physics_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "v0", "label": "初速度 v0", "min": 5.0, "max": 45.0, "step": 1.0, "default": float(slots.get("v0", 22.0)), "unit": "m/s"},
+        {"id": "angle", "label": "发射角 θ", "min": 10.0, "max": 80.0, "step": 1.0, "default": float(slots.get("angle", 45.0)), "unit": "°"},
+    ]
+
+
+def _circuit_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "R", "label": "电阻 R", "min": 1.0, "max": 20.0, "step": 0.5, "default": float(slots.get("R", 4.0)), "unit": "Ω"},
+        {"id": "C", "label": "电容 C", "min": 0.2, "max": 5.0, "step": 0.1, "default": float(slots.get("C", 1.0)), "unit": "F"},
+        {"id": "V0", "label": "电源电压 V0", "min": 2.0, "max": 24.0, "step": 1.0, "default": float(slots.get("V0", 12.0)), "unit": "V"},
+    ]
+
+
+def _dl_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "temp", "label": "温度 τ", "min": 0.2, "max": 3.5, "step": 0.1, "default": float(slots.get("temp", 1.0)), "unit": ""},
+        {"id": "boost", "label": "焦点增益", "min": -1.5, "max": 3.0, "step": 0.1, "default": 1.0, "unit": ""},
+    ]
+
+
+RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
+    RecipeSpec(
+        id="linalg_transform_order",
+        discipline="linear_algebra",
+        default_title="变换次序：先旋转还是先拉伸",
+        default_summary="拖动旋转角和横纵倍率，对照同一方格以相反次序变换后的形状与面积。",
+        keywords=("先转再拉", "先拉再转", "先旋转再拉伸", "先拉伸再旋转", "变换不交换", "矩阵乘法不满足交换律"),
+        formula_hints=("交换律失效", "sr ≠ rs"),
+        params_factory=_transform_order_params,
+        presets=(
+            {"id": "compare", "label": "非等比拉伸", "params": {"angle": 45, "sx": 2, "sy": 0.8}},
+            {"id": "uniform", "label": "等比拉伸", "params": {"angle": 45, "sx": 1.5, "sy": 1.5}},
+        ),
+        timeline={"duration_s": 5, "stops": [
+            {"t": 0, "label": "原始方格"}, {"t": 0.5, "label": "各自完成第一步"},
+            {"t": 1, "label": "对照两种次序的结果"},
+        ]},
+        explain=("两种次序的面积倍率均为横向倍率乘纵向倍率。", "横纵倍率相等时，等比拉伸与旋转可交换。"),
+        math_checks=({"key": "area_ratio", "formula": "sx * sy", "source": "最终面积倍率", "tolerance": 1e-4},),
+        program_builder=_build_transform_order_program,
+        priority=29,
+    ),
+    RecipeSpec(
+        id="linalg_svd_steps",
+        discipline="linear_algebra",
+        default_title="奇异值分解 SVD 几何三步",
+        default_summary="拖动奇异值与旋转角，观察任意矩阵如何拆解为旋转—缩放—再旋转。",
+        keywords=("svd", "奇异值分解", "奇异值", "singular value", "uσv", "u\\sigma v"),
+        formula_hints=("u\\sigma", "v^t", "σ1", "σ2"),
+        params_factory=_svd_params,
+        presets=(
+            {"id": "ellipse", "label": "标准拉伸", "params": {"s1": 2.0, "s2": 0.7, "phi": 35, "psi": 25}},
+            {"id": "isotropic", "label": "等比放大", "params": {"s1": 1.6, "s2": 1.6, "phi": 20, "psi": 20}},
+            {"id": "rank1", "label": "近似降秩", "params": {"s1": 2.4, "s2": 0.2, "phi": 45, "psi": -30}},
+        ),
+        timeline={
+            "duration_s": 6,
+            "stops": [
+                {"t": 0.0, "label": "原始单位圆与正交基"},
+                {"t": 0.34, "label": "第一步：V^T 旋转对齐奇异轴"},
+                {"t": 0.67, "label": "第二步：Σ 沿坐标轴拉伸缩放"},
+                {"t": 1.0, "label": "第三步：U 旋转到最终椭圆"},
+            ],
+        },
+        explain=("单位圆经 SVD 必定映射为椭圆，半轴长即奇异值 σ1、σ2", "面积缩放倍率等于奇异值乘积 σ1·σ2"),
+        math_checks=({"key": "area_scale", "formula": "s1 * s2", "source": "SVD 面积倍率 = σ1·σ2", "tolerance": 1e-4},),
+        program_builder=_build_linalg_svd_program,
+        priority=25,
+    ),
+    RecipeSpec(
+        id="linalg_matrix_transform",
+        discipline="linear_algebra",
+        default_title="线性变换：基向量、网格与行列式",
+        default_summary="拖动蓝/橙基向量或切换预设，实时观察空间形变、面积缩放、特征方向与探针向量。",
+        keywords=(
+            "矩阵", "线性变换", "基向量", "行列式", "特征值", "特征向量", "空间视角", "平行四边形",
+            "求逆", "不可逆", "剪切", "旋转矩阵", "matrix", "determinant", "eigen", "linear transformation",
+        ),
+        formula_hints=("det", "ad-bc", "av", "ax=λx", "bmatrix", "pmatrix"),
+        params_factory=_linalg_params,
+        presets=(
+            {"id": "identity", "label": "恒等", "params": {"a": 1, "b": 0, "c": 0, "d": 1}},
+            {"id": "rotate45", "label": "旋转 45°", "params": {"a": 0.7, "b": -0.7, "c": 0.7, "d": 0.7}},
+            {"id": "shear", "label": "水平剪切", "params": {"a": 1, "b": 1.2, "c": 0, "d": 1}},
+            {"id": "reflect", "label": "x 轴反射", "params": {"a": 1, "b": 0, "c": 0, "d": -1}},
+            {"id": "project", "label": "投影 (det=0)", "params": {"a": 1, "b": 1, "c": 0.5, "d": 0.5}},
+        ),
+        timeline={
+            "duration_s": 5,
+            "stops": [
+                {"t": 0.0, "label": "恒等变换：单位正方形"},
+                {"t": 0.5, "label": "线性形变过程：基向量移动"},
+                {"t": 1.0, "label": "目标矩阵：平行四边形与行列式"},
+            ],
+        },
+        explain=(
+            "矩阵的每一列就是变换后的基向量 Ae1、Ae2，决定了整个空间的形变",
+            "行列式 det(A)=ad-bc 等于单位正方形的有向面积，det=0 时空间被压扁且不可逆",
+        ),
+        math_checks=(
+            {"key": "det", "formula": "(1 + (a - 1) * (1 - (1 - t)^3)) * (1 + (d - 1) * (1 - (1 - t)^3)) - (b * (1 - (1 - t)^3)) * (c * (1 - (1 - t)^3))", "source": "det(A)=ad-bc", "tolerance": 1e-4},
+        ),
+        program_builder=_build_linalg_matrix_program,
+        priority=20,
+    ),
+    RecipeSpec(
+        id="prob_normal_distribution",
+        discipline="probability",
+        default_title="正态分布与置信区间概率",
+        default_summary="调节均值 μ、标准差 σ 与截断点，观察概率密度曲线形态与累积概率变化。",
+        keywords=("正态分布", "高斯分布", "概率密度", "期望", "方差", "标准差", "置信区间", "中心极限定理", "gaussian", "normal distribution", "probability"),
+        formula_hints=("n(", "μ", "σ", "p(x", "pdf", "cdf"),
+        params_factory=_normal_params,
+        presets=(
+            {"id": "standard", "label": "标准正态 N(0,1)", "params": {"mu": 0, "sigma": 1, "z_bound": 1}},
+            {"id": "sharp", "label": "高瘦分布", "params": {"mu": 0.5, "sigma": 0.5, "z_bound": 1.5}},
+            {"id": "wide", "label": "宽平分布", "params": {"mu": -0.5, "sigma": 1.8, "z_bound": 1.96}},
+        ),
+        timeline={
+            "duration_s": 5,
+            "stops": [
+                {"t": 0.0, "label": "分布左尾起点"},
+                {"t": 0.5, "label": "扫过均值附近高密度区"},
+                {"t": 1.0, "label": "到达目标截断分位点"},
+            ],
+        },
+        explain=("μ 控制钟形曲线左右平移，σ 越小曲线越高瘦集中", "阴影面积即为累积分布函数 P(X ≤ x)"),
+        math_checks=(),
+        program_builder=_build_prob_normal_program,
+        priority=18,
+    ),
+    RecipeSpec(
+        id="ode_damped_oscillator",
+        discipline="ode",
+        default_title="二阶阻尼微分方程相态响应",
+        default_summary="调节阻尼比 ζ 与固有频率 ω0，直观区分欠阻尼、临界阻尼与过阻尼解曲线。",
+        keywords=("微分方程", "常微分", "阻尼", "谐振", "振子", "欠阻尼", "过阻尼", "临界阻尼", "共振", "ode", "damped", "oscillator"),
+        formula_hints=("x''", "\\ddot{x}", "dy/dx", "ζ", "ω"),
+        params_factory=_ode_params,
+        presets=(
+            {"id": "under", "label": "欠阻尼振荡", "params": {"zeta": 0.2, "omega": 2.2}},
+            {"id": "critical", "label": "临界阻尼", "params": {"zeta": 1.0, "omega": 2.0}},
+            {"id": "over", "label": "过阻尼缓降", "params": {"zeta": 1.7, "omega": 2.0}},
+        ),
+        timeline={
+            "duration_s": 6,
+            "stops": [
+                {"t": 0.0, "label": "初始位移释放"},
+                {"t": 0.5, "label": "观察包络衰减与振荡周期"},
+                {"t": 1.0, "label": "趋于稳态平衡点"},
+            ],
+        },
+        explain=("当 ζ < 1 时呈指数包络衰减振荡；ζ = 1 为最快无过冲回归的临界阻尼", "衰减速率由 ζω0 决定"),
+        math_checks=({"key": "decay_rate", "formula": "zeta * omega", "source": "包络衰减率 = ζω0", "tolerance": 1e-4},),
+        program_builder=_build_ode_damped_program,
+        priority=17,
+    ),
+    RecipeSpec(
+        id="calculus_integral_derivative",
+        discipline="calculus",
+        default_title="导数切线与定积分面积联动",
+        default_summary="拖动积分上限或调节曲率，同时观察切线瞬时斜率与曲边梯形定积分面积。",
+        keywords=("导数", "切线", "微分", "定积分", "不定积分", "微积分", "黎曼和", "牛顿莱布尼茨", "derivative", "integral", "calculus"),
+        formula_hints=("∫", "dx", "f'(x)", "lim"),
+        params_factory=_calculus_params,
+        presets=(
+            {"id": "gentle", "label": "平缓曲线", "params": {"k": 0.5, "x0": 1.6}},
+            {"id": "steep", "label": "陡峭增长", "params": {"k": 1.6, "x0": 1.8}},
+        ),
+        timeline={
+            "duration_s": 5,
+            "stops": [
+                {"t": 0.0, "label": "积分起点 x = 0"},
+                {"t": 0.5, "label": "曲边阴影与切线同步推进"},
+                {"t": 1.0, "label": "积分上限与累计面积"},
+            ],
+        },
+        explain=("切线斜率反映函数在当前点的瞬时变化率 f'(x)", "绿色阴影面积即区间 [0, x] 上的定积分值"),
+        math_checks=({"key": "slope_end", "formula": "0.8 * k * x0", "source": "f'(x0) = 0.8 k x0", "tolerance": 1e-4},),
+        program_builder=_build_calculus_program,
+        priority=15,
+    ),
+    RecipeSpec(
+        id="algo_graph_traversal",
+        discipline="algorithms",
+        default_title="图论路径与最小生成树分步",
+        default_summary="调节关键边权重并播放时间轴，观察贪心选边与并查集判环如何构建最优连通路径。",
+        keywords=("最小生成树", "kruskal", "prim", "dijkstra", "最短路", "图论", "深度优先", "广度优先", "dfs", "bfs", "二叉树", "拓扑排序"),
+        formula_hints=("g=(v,e)", "o(e log", "mst"),
+        params_factory=_graph_params,
+        presets=(
+            {"id": "prefer_ab", "label": "A-B 变短", "params": {"w_ab": 1, "w_cd": 8}},
+            {"id": "prefer_cd", "label": "C-D 变短", "params": {"w_ab": 9, "w_cd": 2}},
+        ),
+        timeline={
+            "duration_s": 6,
+            "stops": [
+                {"t": 0.0, "label": "初始化全部候选边"},
+                {"t": 0.5, "label": "按权升序判环选入"},
+                {"t": 1.0, "label": "完整生成树路径"},
+            ],
+        },
+        explain=("算法按边权从小到大扫描，仅选入不会形成环路的边", "改变任意边权可实时触发最优边集重算"),
+        math_checks=(),
+        program_builder=_build_algo_graph_program,
+        priority=16,
+    ),
+    RecipeSpec(
+        id="algo_sorting_array",
+        discipline="algorithms",
+        default_title="数组排序比较与交换过程",
+        default_summary="观察相邻元素比较、交换与有序区逐步扩展的完整排序过程。",
+        keywords=("排序", "冒泡", "快速排序", "归并排序", "插入排序", "堆排序", "数组", "栈", "队列", "二分查找", "quicksort", "sorting"),
+        formula_hints=("o(n log n)", "o(n^2)", "a[i]"),
+        params_factory=_sort_params,
+        presets=(
+            {"id": "default", "label": "默认样本", "params": {"scale": 1.0, "offset": 0}},
+            {"id": "spread", "label": "拉开差距", "params": {"scale": 1.4, "offset": 6}},
+        ),
+        timeline={
+            "duration_s": 6,
+            "stops": [
+                {"t": 0.0, "label": "未排序原始数组"},
+                {"t": 0.5, "label": "比较交换构建有序区"},
+                {"t": 1.0, "label": "全部元素有序就位"},
+            ],
+        },
+        explain=("橙色高亮当前比较对，青色表示已就位的有序元素", "每趟扫描将当前最大元素冒泡到右端"),
+        math_checks=(),
+        program_builder=_build_algo_sorting_program,
+        priority=15,
+    ),
+    RecipeSpec(
+        id="circuit_rc_ohms",
+        discipline="circuit",
+        default_title="RC 电路充放电与时间常数",
+        default_summary="调节电阻 R、电容 C 与电源电压，观察时间常数 τ=RC 如何决定充放电快慢。",
+        keywords=("电路", "电阻", "电容", "电感", "欧姆定律", "基尔霍夫", "rc电路", "充放电", "时间常数", "circuit", "resistor", "capacitor"),
+        formula_hints=("v=ir", "τ=rc", "u=ir"),
+        params_factory=_circuit_params,
+        presets=(
+            {"id": "fast", "label": "快速充电", "params": {"R": 2.0, "C": 0.5, "V0": 12.0}},
+            {"id": "slow", "label": "缓慢充电", "params": {"R": 10.0, "C": 2.0, "V0": 12.0}},
+        ),
+        timeline={
+            "duration_s": 5,
+            "stops": [
+                {"t": 0.0, "label": "开关闭合瞬间 t = 0"},
+                {"t": 0.5, "label": "电容指数爬升阶段"},
+                {"t": 1.0, "label": "稳态充电完成"},
+            ],
+        },
+        explain=("时间常数 τ = RC 越大，充电越缓慢", "经过 1τ 时电容电压达到稳态的 63.2%"),
+        math_checks=({"key": "tau", "formula": "R * C", "source": "时间常数 τ = R·C", "tolerance": 1e-4},),
+        program_builder=_build_circuit_rc_program,
+        priority=16,
+    ),
+    RecipeSpec(
+        id="physics_projectile_force",
+        discipline="physics",
+        default_title="抛体运动轨迹与受力分解",
+        default_summary="调节初速度与发射角，实时观察抛物线轨迹、最大射程与质点受力方向。",
+        keywords=("抛体", "平抛", "斜抛", "抛物线轨迹", "水平射程", "发射角", "projectile", "trajectory"),
+        formula_hints=("v_0^2", "1/2gt", "sin 2θ"),
+        params_factory=_physics_params,
+        presets=(
+            {"id": "opt45", "label": "45° 最远射程", "params": {"v0": 25, "angle": 45}},
+            {"id": "high70", "label": "70° 高抛", "params": {"v0": 25, "angle": 70}},
+            {"id": "low25", "label": "25° 平射", "params": {"v0": 25, "angle": 25}},
+        ),
+        timeline={
+            "duration_s": 5,
+            "stops": [
+                {"t": 0.0, "label": "起点发射瞬间"},
+                {"t": 0.5, "label": "到达最高点 (vy = 0)"},
+                {"t": 1.0, "label": "落地总射程"},
+            ],
+        },
+        explain=("不计空气阻力时 45° 发射角获得最大水平射程", "飞行全程仅受竖直向下的恒定重力 mg"),
+        math_checks=(),
+        program_builder=_build_physics_projectile_program,
+        priority=14,
+    ),
+    RecipeSpec(
+        id="dl_attention_softmax",
+        discipline="deep_learning",
+        default_title="注意力 Softmax 与温度调节",
+        default_summary="调节温度 τ 与焦点打分增益，观察注意力权重分布从尖锐到平滑的演化。",
+        keywords=("softmax", "注意力", "attention", "transformer", "logits", "温度系数", "交叉熵", "神经网络", "梯度下降", "深度学习"),
+        formula_hints=("softmax", "q k^t", "e^{z"),
+        params_factory=_dl_params,
+        presets=(
+            {"id": "sharp", "label": "低温聚焦", "params": {"temp": 0.35, "boost": 1.2}},
+            {"id": "balanced", "label": "默认均衡", "params": {"temp": 1.0, "boost": 1.0}},
+            {"id": "smooth", "label": "高温平滑", "params": {"temp": 2.6, "boost": 1.0}},
+        ),
+        timeline={
+            "duration_s": 5,
+            "stops": [
+                {"t": 0.0, "label": "原始打分向量 Logits"},
+                {"t": 0.5, "label": "按温度 τ 缩放并取指数"},
+                {"t": 1.0, "label": "归一化注意力概率分布"},
+            ],
+        },
+        explain=("温度 τ 越低，权重越向最大分集中（熵减小）", "所有注意力权重之和恒等于 1"),
+        math_checks=(),
+        program_builder=_build_dl_softmax_program,
+        priority=16,
+    ),
+)
+
+RECIPE_BY_ID: dict[str, RecipeSpec] = {spec.id: spec for spec in RECIPE_CATALOG}
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    recipe: RecipeSpec | None
+    score: float
+    matched_signals: tuple[str, ...]
+    slots: dict[str, Any]
+    used_deck_hint: bool = False
+
+
+def route_page_recipe(
+    context: Mapping[str, Any],
+    *,
+    deck_hint: Mapping[str, Any] | None = None,
+) -> RouteDecision:
+    """第一层路由：基于标题、正文、公式特征与同课件相邻页提示，判定命中的学科配方。"""
+    title_low = str(context.get("page_title") or "").lower()
+    body_low = str(context.get("page_text") or "").lower()
+    mat_low = str(context.get("material_title") or "").lower()
+    slots = extract_page_slots(context)
+
+    best_spec: RecipeSpec | None = None
+    best_score = 0.0
+    best_signals: list[str] = []
+    used_hint = False
+
+    hint_recipe_id = str((deck_hint or {}).get("recipe_id") or "")
+    hint_discipline = str((deck_hint or {}).get("discipline") or "")
+
+    for spec in RECIPE_CATALOG:
+        score = 0.0
+        signals: list[str] = []
+        for kw in spec.keywords:
+            kw_low = kw.lower()
+            if kw_low in title_low:
+                score += 4.5
+                signals.append(f"title:{kw}")
+            elif kw_low in body_low:
+                score += 2.2
+                signals.append(f"body:{kw}")
+            elif kw_low in mat_low:
+                score += 1.0
+                signals.append(f"material:{kw}")
+        for fh in spec.formula_hints:
+            if fh.lower() in body_low or fh.lower() in title_low:
+                score += 2.5
+                signals.append(f"formula:{fh}")
+        # 抽到特定结构化槽位直接加分
+        if spec.id == "linalg_matrix_transform" and "matrix" in slots:
+            score += 6.0
+            signals.append("slot:matrix2x2")
+        if spec.id == "prob_normal_distribution" and ("mu" in slots or "sigma" in slots):
+            score += 4.5
+            signals.append("slot:normal_params")
+        if spec.id == "circuit_rc_ohms" and ("R" in slots or "C" in slots):
+            score += 4.0
+            signals.append("slot:rc")
+        if spec.id == "ode_damped_oscillator" and ("zeta" in slots or "omega" in slots):
+            score += 4.0
+            signals.append("slot:ode")
+
+        # 同课件相邻页延续性轻度加权（仅在当前页本身已有弱信号时生效，避免误判无关页）
+        is_hint_boost = False
+        if score >= 1.0 and (spec.id == hint_recipe_id or (hint_discipline and spec.discipline == hint_discipline)):
+            score += 1.6
+            is_hint_boost = True
+
+        # 用 priority 打破平局（例如同时出现“矩阵”和“SVD”时优先 SVD 配方）
+        weighted = score + (spec.priority * 0.02 if score > 0 else 0.0)
+        if score >= 4.0 and weighted > best_score:
+            best_score = weighted
+            best_spec = spec
+            best_signals = signals
+            used_hint = is_hint_boost
+
+    # 应用同课件偏好覆写（仅在不覆盖本页显式抽取槽位的前提下）
+    overrides = (deck_hint or {}).get("param_overrides")
+    if best_spec is not None and isinstance(overrides, Mapping):
+        slots["deck_overrides"] = dict(overrides)
+
+    return RouteDecision(
+        recipe=best_spec,
+        score=round(best_score, 2),
+        matched_signals=tuple(best_signals[:8]),
+        slots=slots,
+        used_deck_hint=used_hint,
+    )
+
+
+def build_recipe_skeleton_lab(
+    spec: RecipeSpec,
+    context: Mapping[str, Any],
+    slots: Mapping[str, Any],
+) -> dict[str, Any]:
+    """零模型延迟合成配方骨架实验（可直接展示，后续由轻量模型补齐本页定制标题/讲解）。"""
+    params = spec.params_factory(slots)
+    # 若有同课件用户偏好且本页未显式抽到对应槽位，则温和套用偏好
+    extracted = set(slots.get("extracted_keys") or [])
+    overrides = slots.get("deck_overrides") if isinstance(slots.get("deck_overrides"), Mapping) else {}
+    for p in params:
+        pid = p["id"]
+        if pid not in extracted and pid in overrides:
+            p["default"] = round(_clamp(float(overrides[pid]), p["min"], p["max"]), 4)
+
+    page_title = str(context.get("page_title") or "").strip()
+    title = spec.default_title
+    if page_title and 2 <= len(page_title) <= 22 and not re.match(r"^第\s*\d+\s*页$", page_title):
+        title = page_title
+
+    return {
+        "title": title,
+        "summary": spec.default_summary,
+        "params": params,
+        "public_params": [p["id"] for p in params],
+        "presets": [dict(pr) for pr in spec.presets],
+        "timeline": {
+            "duration_s": spec.timeline["duration_s"],
+            "stops": [dict(s) for s in spec.timeline["stops"]],
+        },
+        "explain": list(spec.explain),
+        "math_checks": [dict(m) for m in spec.math_checks],
+        "program": spec.program_builder(slots),
+        "recipe_id": spec.id,
+        "data_origin": str(slots.get("data_origin") or "sample"),
+    }
+
+
+__all__ = [
+    "RECIPE_BY_ID",
+    "RECIPE_CATALOG",
+    "RecipeSpec",
+    "RouteDecision",
+    "build_recipe_skeleton_lab",
+    "clear_deck_recipe_context",
+    "extract_page_slots",
+    "get_deck_recipe_hint",
+    "remember_deck_recipe_context",
+    "route_page_recipe",
+]

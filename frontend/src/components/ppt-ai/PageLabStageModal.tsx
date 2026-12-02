@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '@/api/client';
-import { createPageLab, getPageLabStage, type PageLab } from '@/api/pptAI';
-import { PageLabPlayer, labDefaults } from './PageLabPlayer';
+import { createPageLabStream, getPageLabStage, type PageLab } from '@/api/pptAI';
+import { PageLabPlayer, labDefaults, usePageLabExperimentBridge } from './PageLabPlayer';
 import styles from './PageLabStageModal.module.css';
 
 const stages = [
@@ -12,7 +12,7 @@ const stages = [
 ];
 
 export function openPageLab(materialId: string, pageNo: number, force = false): Promise<PageLab> {
-  return createPageLab(materialId, pageNo, force).then(({lab}) => lab);
+  return createPageLabStream(materialId, pageNo, force).then(({ lab }) => lab);
 }
 
 function VerificationReportCard({lab}: {lab: PageLab}) {
@@ -81,9 +81,38 @@ function VerificationReportCard({lab}: {lab: PageLab}) {
   </details>;
 }
 
-function StagePlayer({lab}: {lab: PageLab}) {
+function StagePlayer({ lab }: { lab: PageLab }) {
   const [values, setValues] = useState(() => labDefaults(lab));
-  return <PageLabPlayer lab={lab} identity={`theater-${lab.page_no}`} values={values} onValues={setValues} standalone/>;
+  const nodeId = `theater-${lab.page_no}`;
+  const {
+    externalCommand,
+    aiPulse,
+    focusTarget,
+    handleTimeChange,
+    handlePlayingChange,
+    handleUserValues,
+  } = usePageLabExperimentBridge({
+    lab,
+    nodeId,
+    editable: true,
+    values,
+    setValues,
+  });
+
+  return (
+    <PageLabPlayer
+      lab={lab}
+      identity={nodeId}
+      values={values}
+      onValues={handleUserValues}
+      standalone
+      externalCommand={externalCommand}
+      onTimeChange={handleTimeChange}
+      onPlayingChange={handlePlayingChange}
+      aiPulse={aiPulse}
+      focusTarget={focusTarget}
+    />
+  );
 }
 
 interface Props {
@@ -103,6 +132,7 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
   const [lab, setLab] = useState<PageLab | null>(null);
   const [error, setError] = useState('');
   const [stage, setStage] = useState(1);
+  const [stageMessage, setStageMessage] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [mounting, setMounting] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -133,15 +163,35 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
       if (inFlight) return;
       inFlight = true;
       void getPageLabStage(materialId, pageNo, controller.signal).then(result => {
-        if (!controller.signal.aborted && result.stage) setStage(result.stage);
+        if (!controller.signal.aborted) {
+          if (result.stage) setStage(result.stage);
+          if (result.message) setStageMessage(result.message);
+        }
       }).catch(() => {}).finally(() => { inFlight = false; });
     }, 600);
     return () => { window.clearInterval(timer); controller.abort(); };
   }, [materialId, pageNo, request, waiting]);
 
   function regenerate() {
-    setError(''); setLab(null); setMounted(false); setElapsed(0); setStage(1);
-    setRequest(openPageLab(materialId, pageNo, true));
+    setError(''); setLab(null); setMounted(false); setElapsed(0); setStage(1); setStageMessage('');
+    const controller = new AbortController();
+    setRequest(
+      createPageLabStream(
+        materialId,
+        pageNo,
+        true,
+        {
+          onProgress: (info) => {
+            if (info.stage) setStage(info.stage);
+            if (info.message) setStageMessage(info.message);
+          },
+          onSkeleton: (skeletonLab) => {
+            setLab(skeletonLab);
+          },
+        },
+        controller.signal,
+      ).then(({ lab: finalLab }) => finalLab),
+    );
   }
 
   async function mount() {
@@ -155,41 +205,92 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby="page-lab-title"
     onCancel={event => { event.preventDefault(); onClose(); }} data-no-pan>
     <header className={styles.header}>
-      <div><p>AI 活页剧场 · 第 {pageNo} 页</p><h2 id="page-lab-title">{lab?.title || title}</h2></div>
+      <div className={styles.titleBlock}>
+        <div className={styles.eyebrowRow}>
+          <p>AI 活页剧场 · 第 {pageNo} 页</p>
+          {lab?.verification && (
+            <button
+              type="button"
+              className={styles.verifyBadgeBtn}
+              title="点击查看独立安全与数学验证报告"
+              onClick={() => {
+                const report = dialog.current?.querySelector<HTMLDetailsElement>('#page-lab-verification');
+                if (report) {
+                  report.open = true;
+                  report.scrollIntoView({ block: 'nearest' });
+                  report.querySelector('summary')?.focus();
+                }
+              }}
+            >
+              ✓ 安全与契约已验
+            </button>
+          )}
+        </div>
+        <h2 id="page-lab-title">{lab?.title || title}</h2>
+      </div>
       <div className={styles.actions}>
-        {lab?.verification && <button type="button" onClick={() => {
-          const report = dialog.current?.querySelector<HTMLDetailsElement>('#page-lab-verification');
-          if (report) { report.open = true; report.scrollIntoView({block: 'nearest'}); report.querySelector('summary')?.focus(); }
-        }}>查看独立验证报告<span className={styles.badge}>安全与契约已验</span></button>}
-        {lab && <button type="button" disabled={mounting || mounted || mountDisabled} onClick={() => void mount()}>
-          {mounting ? '正在挂载…' : mounted ? '已挂载到本页' : '一键挂载到本页 PPT'}
-        </button>}
-        {!waiting && <button type="button" disabled={mounting} onClick={regenerate}>重新生成</button>}
-        <button type="button" onClick={onClose} autoFocus>关闭剧场</button>
+        {lab && (
+          <button
+            type="button"
+            className={styles.primaryActionBtn}
+            disabled={mounting || mounted || mountDisabled}
+            onClick={() => void mount()}
+          >
+            {mounting ? '正在挂载…' : mounted ? '✓ 已挂载到本页' : '挂载到本页'}
+          </button>
+        )}
+        {!waiting && (
+          <button type="button" className={styles.ghostActionBtn} disabled={mounting} onClick={regenerate}>
+            重新生成
+          </button>
+        )}
+        <button type="button" className={styles.closeActionBtn} onClick={onClose} aria-label="关闭剧场" autoFocus>
+          ×
+        </button>
       </div>
     </header>
+    {error && (
+      <div className={styles.bannerError} role="alert">
+        <span>{error}</span>
+      </div>
+    )}
+    {mounted && (
+      <div className={styles.bannerOk} role="status">
+        <span>已挂载到第 {pageNo} 页 PPT，关闭剧场即可在画布上直接操作与调节。</span>
+        <button type="button" className={styles.bannerCloseBtn} onClick={onClose}>
+          关闭并查看本页
+        </button>
+      </div>
+    )}
     <div className={styles.columns}>
       <figure className={styles.source}>
         <figcaption>第 {pageNo} 页原稿</figcaption>
-        {imageUrl && !imageFailed ? <img src={imageUrl} alt={`第 ${pageNo} 页原稿：${title}`} onError={() => setImageFailed(true)}/>
-          : <p>{title}{imageFailed && ' · 原稿图片暂时无法加载'}</p>}
-        {lab?.verification?.ai_proposal.source_excerpt && <blockquote>{lab.verification.ai_proposal.source_excerpt}</blockquote>}
+        {imageUrl && !imageFailed ? (
+          <img src={imageUrl} alt={`第 ${pageNo} 页原稿：${title}`} onError={() => setImageFailed(true)} />
+        ) : (
+          <p>{title}{imageFailed && ' · 原稿图片暂时无法加载'}</p>
+        )}
       </figure>
-      <section aria-label="AI 实验">
-        {waiting && <div className={styles.progress} role="status">
-          <p>由华为云 ModelArts MaaS 驱动 · 已用 {elapsed} 秒</p>
-          <ol>{stages.map((label, index) => <li key={label} aria-current={stage === index + 1 ? 'step' : undefined}
-            data-complete={stage > index + 1}>{label}</li>)}</ol>
-        </div>}
-        {lab && <StagePlayer key={lab.content_hash} lab={lab}/>}
-        {error && <p className={styles.error} role="alert">{error}</p>}
-        {mounted && <p role="status">已保存。返回本页即可操作挂载的实验。</p>}
+      <section className={styles.stageCol} aria-label="AI 实验">
+        {waiting && (
+          <div className={styles.progress} role="status">
+            <div className={styles.progressHead}>
+              <strong>{stageMessage || '正在构建本页交互实验'}</strong>
+              <span>已用 {elapsed}s</span>
+            </div>
+            <ol>
+              {stages.map((label, index) => (
+                <li key={label} aria-current={stage === index + 1 ? 'step' : undefined} data-complete={stage > index + 1}>
+                  {label}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+        {lab && <StagePlayer key={lab.content_hash} lab={lab} />}
+        {lab?.summary && <p className={styles.labSummary}>{lab.summary}</p>}
       </section>
     </div>
-    {lab?.verification && <details className={styles.completed}>
-      <summary>生成流程 · 4 个阶段已完成</summary>
-      <ol>{stages.map(label => <li key={label}>{label}</li>)}</ol>
-    </details>}
-    {lab && <VerificationReportCard lab={lab}/>}
+    {lab && <VerificationReportCard lab={lab} />}
   </dialog>;
 }

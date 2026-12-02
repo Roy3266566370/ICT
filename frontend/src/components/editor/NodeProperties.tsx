@@ -3,7 +3,8 @@ import {DynamicStyleControls} from './DynamicStyleControls';
 import {useId,useState} from 'react';
 import {resizeVector} from '@/document/vectorGeometry';
 import {ALIGN_ACTIONS,EditorIcon} from './EditorIcons';
-import type {DeckTheme,SceneNode,NodePatch,TextStyle,PageMetadata} from '@/document/types';
+import type {DeckTheme,SceneNode,NodePatch,TextStyle,PageMetadata,PageTransition} from '@/document/types';
+import {DEFAULT_PAGE_TRANSITION_MS,PAGE_TRANSITIONS} from '@/document/pageTransitions';
 import {SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
 import {WORKSHOP_PLUGIN_CATALOG,workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
 import {WorkshopPluginSettings} from './WorkshopPluginSettings';
@@ -25,10 +26,11 @@ interface Props {
   onReplaceImage?:()=>void;
   onPatchPage?:(patch:PageMetadata)=>void;
   onApplyTransition?:()=>void;
-  pageTab:'page'|'master';onPageTab:(tab:'page'|'master')=>void;
+  onPreviewTransition?:()=>void;
   onAlign:(mode:string)=>void;onDistribute:(axis:'h'|'v')=>void;
   onLayer:(front:boolean)=>void;onLayerStep:(direction:-1|1)=>void;onGroup:(ungroup:boolean)=>void;
   canMoveInside:boolean;hasGroup:boolean;unlockedCount:number;
+  onCollapse?:()=>void;
 }
 const BACKGROUND_GRADIENTS=[
   ['晨雾','#eef2ff','#ffffff'],['暖纸','#f6e5cb','#fbf8f0'],['深海','#161c38','#233f68'],['黑板','#193830','#356454'],
@@ -57,16 +59,17 @@ function InspectorTabs<T extends string>({id,label,items,active,onChange}:{
   </div>;
 }
 
-function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,theme,onThemeChange,onApplyLayout,
-  onBackgroundImage,onApplyBackground,onSmartRelayout,pageTab,onPageTab}:Props){
-  const id=useId();
-  const active=theme?pageTab:'page';
+function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,onPreviewTransition,theme,onThemeChange,onApplyLayout,
+  onBackgroundImage,onApplyBackground,onSmartRelayout,onCollapse}:Props){
+  const transition=pageMeta?.transition;
+  const duration=transition?.duration_ms??DEFAULT_PAGE_TRANSITION_MS;
+  const hasAnimation=transition&&transition.kind!=='none';
   return <>
-    <div className={styles.propertyTitle}><h2>页面设置</h2></div>
-    <InspectorTabs id={id} label="页面设置" active={active} onChange={onPageTab}
-      items={theme?[['page','本页'],['master','母版']]:[['page','本页']]}/>
-    {pageMeta&&<div role="tabpanel" hidden={active!=='page'} id={`${id}-page`} aria-labelledby={`${id}-page-tab`}>
-      <fieldset disabled={disabled}>
+    <div className={styles.propertyTitle}>
+      <div><h2>页面设置</h2></div>
+      {onCollapse&&<button type="button" className={styles.inspectorCollapseBtn} onClick={onCollapse} aria-label="隐藏页面设置" title="隐藏右侧面板">隐藏 ⟩</button>}
+    </div>
+    {pageMeta&&<fieldset disabled={disabled}>
       <section><h3>页面背景</h3>
         <div className={styles.numberGrid}>
           <label>背景色<input type="color" aria-label="页面背景色" value={pageMeta.backgroundColor}
@@ -77,9 +80,15 @@ function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,theme,onT
           aria-pressed={pageMeta.background?.kind==='gradient'&&pageMeta.background.gradient.stops[0]?.color===first&&pageMeta.background.gradient.stops.at(-1)?.color===last}
           onClick={()=>onPatchPage?.({background:{kind:'gradient',gradient:{angle:125,stops:[{position:0,color:first},{position:1,color:last}]}}})}>
         </button>)}</div>
-        <label>背景图片<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event=>{
-          const file=event.target.files?.[0];if(file)onBackgroundImage?.(file);event.target.value='';
-        }}/></label>
+        <label>背景图片
+          <span className={styles.backgroundUpload}>
+            <input type="file" aria-label="背景图片" accept="image/png,image/jpeg,image/webp" onChange={event=>{
+              const file=event.target.files?.[0];if(file)onBackgroundImage?.(file);event.target.value='';
+            }}/>
+            <span className={styles.backgroundUploadButton}><EditorIcon name="image"/>选择文件</span>
+            <span className={styles.backgroundUploadStatus}>{pageMeta.background?.kind==='image'?'已应用背景图片':'PNG、JPG、WebP'}</span>
+          </span>
+        </label>
         {pageMeta.background?.kind==='image'&&<>
           <label>遮罩底色<input type="color" value={pageMeta.background.overlay_color??pageMeta.backgroundColor}
             onChange={event=>{
@@ -105,25 +114,30 @@ function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,theme,onT
         </select>
         <button type="button" onClick={onSmartRelayout}>智能重排</button>
       </section>
+      <section><h3>换页动画</h3>
+        <label>切换效果<select aria-label="切换效果" value={transition?.kind??'none'} onChange={event=>{
+          const kind=event.target.value as PageTransition['kind'];
+          onPatchPage?.({transition:kind==='none'?null:{kind,duration_ms:duration}});
+        }}>
+          {PAGE_TRANSITIONS.map(([kind,name])=><option key={kind} value={kind}>{name}</option>)}
+        </select></label>
+        <label><span className={styles.transitionDuration}>动画时长<span aria-hidden="true">{duration/1000} 秒</span></span>
+          <input type="range" min={100} max={2000} step={10} value={duration} aria-valuetext={`${duration/1000} 秒`} disabled={!hasAnimation}
+            onChange={event=>{
+              if(hasAnimation)onPatchPage?.({transition:{...transition,duration_ms:event.currentTarget.valueAsNumber}});
+            }}/>
+        </label>
+        <div className={styles.objectButtons}>
+          <button type="button" className={styles.transitionPreviewButton} disabled={!hasAnimation||!onPreviewTransition}
+            onClick={onPreviewTransition}><EditorIcon name="play"/>预览动画</button>
+          <button type="button" onClick={onApplyTransition}>应用到全部页面</button>
+        </div>
+      </section>
       <details className={styles.inspectorFold} open={!!pageMeta.notes}><summary><EditorIcon name="chevron"/>演讲者备注</summary>
         <textarea aria-label="演讲者备注" rows={4} maxLength={20000} value={pageMeta.notes}
           onChange={e=>onPatchPage?.({notes:e.target.value})} placeholder="放映时仅供演讲者查看的提示…"/>
       </details>
-      <details className={styles.inspectorFold}><summary><EditorIcon name="chevron"/>换页动画</summary>
-        <label>切换效果<select aria-label="切换效果" value={pageMeta.transition?.kind??'none'} onChange={event=>{
-          const kind=event.target.value as NonNullable<PageMetadata['transition']>['kind'];
-          onPatchPage?.({transition:kind==='none'?null:{kind,duration_ms:pageMeta.transition?.duration_ms??320}});
-        }}>
-          <option value="none">无</option><option value="fade">淡入</option><option value="slide">水平滑动</option>
-          <option value="push">推入</option><option value="zoom">轻缩放</option>
-        </select></label>
-        <button type="button" onClick={onApplyTransition}>应用到全部页面</button>
-      </details>
-      </fieldset>
-    </div>}
-    {pageMeta&&theme&&<div role="tabpanel" hidden={active!=='master'} id={`${id}-master`} aria-labelledby={`${id}-master-tab`}>
-      <fieldset disabled={disabled}>
-      <section><h3>主题母版</h3>
+      {theme&&<details className={styles.inspectorFold}><summary><EditorIcon name="chevron"/>主题母版</summary>
         <p className={styles.hint}>母版设置会作用于整本课件，可按页单独隐藏。</p>
         <label><input type="checkbox" checked={pageMeta.hideMaster}
           onChange={event=>onPatchPage?.({hide_master:event.target.checked})}/> 本页隐藏母版</label>
@@ -146,9 +160,8 @@ function PageOverview({disabled,pageMeta,onPatchPage,onApplyTransition,theme,onT
         </div>
         <FontFamilyField label="标题字体" family={theme.fonts.heading} onChange={heading=>onThemeChange?.({...theme,fonts:{...theme.fonts,heading}})}/>
         <FontFamilyField label="正文字体" family={theme.fonts.body} onChange={body=>onThemeChange?.({...theme,fonts:{...theme.fonts,body}})}/>
-      </section>
-      </fieldset>
-    </div>}
+      </details>}
+    </fieldset>}
   </>;
 }
 function DiagramStyle({node,disabled,onPatch,onDiagramBuild,generating}:Props&{node:SceneNode}){
@@ -196,12 +209,17 @@ export function NodeProperties(props:Props){
 }
 
 function ObjectInspector(props:Props&{node:SceneNode}){
-  const {node,count,disabled,onPatch}=props;
+  const {node,count,disabled,onPatch,onCollapse}=props;
   const id=useId();
   const [tab,setTab]=useState<'style'|'layout'>('style');
   return <>
-    <div className={styles.propertyTitle}><h2>{count>1?`已选择 ${count} 个对象`:node.type==='diagram'||node.type==='workshop_plugin'?NODE_LABELS[node.type]:`${NODE_LABELS[node.type]??'对象'}属性`}</h2>
-      <span>{node.whole_group?'组合图形（整体操作）':node.name}</span></div>
+    <div className={styles.propertyTitle}>
+      <div>
+        <h2>{count>1?`已选择 ${count} 个对象`:node.type==='diagram'||node.type==='workshop_plugin'?NODE_LABELS[node.type]:`${NODE_LABELS[node.type]??'对象'}属性`}</h2>
+        <span>{node.whole_group?'组合图形（整体操作）':node.name}</span>
+      </div>
+      {onCollapse&&<button type="button" className={styles.inspectorCollapseBtn} onClick={onCollapse} aria-label="隐藏属性面板" title="隐藏右侧面板">隐藏 ⟩</button>}
+    </div>
     <InspectorTabs id={id} label="对象设置" items={ [['style','样式'],['layout','排布']] } active={tab} onChange={setTab}/>
     <div role="tabpanel" id={`${id}-style`} aria-labelledby={`${id}-style-tab`} hidden={tab!=='style'}>
       {node.type==='vector'?<fieldset disabled={disabled||node.locked}>

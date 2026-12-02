@@ -50,10 +50,10 @@ from ..db.ppt_ai_models import (
     PptAiValidationReportRecord,
 )
 from ..ispec.persistence import clear_values, save_values
-from ..parsers.pdf_to_pptx import PdfConvertError, convert_pdf_to_pptx
+from ..parsers.pdf_to_pptx import PDF_SOURCE_DIR, PdfConvertError, convert_pdf_to_pptx
 from ..project_package import MAX_PACKAGE_BYTES, ProjectPackageError, build_project_archive, import_project_file
 from ..documents.presentation import apply_document_specs,current_document
-from ..documents.native_deck import THEMES, TEMPLATES, create_native_deck
+from ..documents.native_deck import THEMES, TEMPLATES, create_native_deck, template_catalog, template_preview
 from ..documents.store import LOCK as DOCUMENT_LOCK, document_root, read_document, write_document
 from ..schemas.api_models import (
     CandidateObject,
@@ -206,7 +206,7 @@ def _convert_image_upload(source: Path, target: Path, title: str) -> None:
 
 
 def _convert_pdf_upload(pdf_path: Path, pptx_path: Path) -> int:
-    """校验魔数后把 PDF 转成 ``original.pptx``，返回页数；转换后删除 PDF 副本。"""
+    """生成可编辑课件和独立原稿页图，转换后删除 PDF 副本。"""
 
     try:
         with pdf_path.open("rb") as handle:
@@ -214,7 +214,8 @@ def _convert_pdf_upload(pdf_path: Path, pptx_path: Path) -> int:
                 raise invalid_file("这不是有效的 PDF 文件，文件可能已损坏或扩展名被改动")
         try:
             return convert_pdf_to_pptx(
-                pdf_path, pptx_path, max_pages=get_settings().max_slide_pages
+                pdf_path, pptx_path, max_pages=get_settings().max_slide_pages,
+                source_dir=pptx_path.parent / PDF_SOURCE_DIR,
             )
         except PdfConvertError as exc:
             if exc.limit_pages is not None:
@@ -471,6 +472,7 @@ def _slides(db: Session, material_id: str) -> list[SlidePage]:
     render_pages = {p["page_no"]: p for p in _render_pages_payload(material_id)}
     spec_payload = read_ispec_payload(material_id) or {}
     layouts = {p["page_no"]: p for p in spec_payload.get("page_layouts", [])}
+    pdf_source_dir = UPLOAD_DIR / material_id / PDF_SOURCE_DIR
     result: list[SlidePage] = []
     for page in pages:
         page_elements = by_page.get(page.page_no, [])
@@ -483,6 +485,7 @@ def _slides(db: Session, material_id: str) -> list[SlidePage]:
             asset_id = page.image_asset_id
         render_page = render_pages.get(page.page_no)
         render_bytes = render_page.get("bytes") if render_page else None
+        source_file = f"s{page.page_no:02d}.png"
         result.append(
             SlidePage(
                 page_no=page.page_no,
@@ -508,6 +511,10 @@ def _slides(db: Session, material_id: str) -> list[SlidePage]:
                 # 契约写"相对路径，前端拼 /materials/{id}/assets/{asset_id}"；无图时为 null。
                 image_url=(f"{API_PREFIX}/materials/{material_id}/{render_page['image_url']}"
                            if render_page else None),
+                source_image_url=(
+                    f"{API_PREFIX}/materials/{material_id}/renders/{source_file}?source=true"
+                    if (pdf_source_dir / source_file).is_file() else None
+                ),
                 render_bytes=int(render_bytes) if isinstance(render_bytes, int) else None,
                 width=layouts.get(page.page_no, {}).get("width") or 12192000,
                 height=layouts.get(page.page_no, {}).get("height") or 6858000,
@@ -663,6 +670,22 @@ class BlankMaterialBody(MaterialTitleBody):
     theme_id: str | None = None
     template_id: str = "blank"
     outline: str | None = Field(None, min_length=1, max_length=10000)
+
+
+@router.get("/materials/templates", summary="课件模板目录及缩略场景")
+def list_deck_templates(request: Request) -> JSONResponse:
+    return ok(request, template_catalog())
+
+
+@router.get("/materials/templates/{template_id}", summary="预览完整课件模板")
+def get_deck_template(
+    template_id: str, request: Request, aspect_ratio: Literal["16:9", "4:3"] = "16:9",
+    theme_id: str | None = None,
+) -> JSONResponse:
+    entry = TEMPLATES.get(template_id)
+    if entry is None or (theme_id is not None and theme_id not in entry["themes"]):
+        raise missing_field("课件主题或模板不受支持")
+    return ok(request, template_preview(template_id, aspect_ratio, theme_id))
 
 
 @router.post("/materials/blank", status_code=201, summary="新建原生课件")
@@ -1343,7 +1366,7 @@ def _ensure_thumbnail(source: Path, destination: Path, width: int) -> bool:
 
 @router.get(
     "/materials/{material_id}/renders/{file_name}",
-    summary="受鉴权的整页/擦除页图（端点 #9c）",
+    summary="受鉴权的整页、擦除或 PDF 原稿页图（端点 #9c）",
 )
 def get_material_render_page(
     material_id: str,
@@ -1360,6 +1383,7 @@ def get_material_render_page(
         max_length=64,
         description="页图版本（渲染产物的 bytes），用于不可变长缓存",
     ),
+    source: bool = False,
 ) -> FileResponse:
     """只允许读**属于该材料**的 ``sNN.png`` / ``sNN_erased.png``。
 
@@ -1373,7 +1397,9 @@ def get_material_render_page(
     if PAGE_IMAGE_PATTERN.match(file_name) is None:
         raise resource_unavailable()
 
-    base = pages_dir(material.id).resolve()
+    base = (
+        UPLOAD_DIR / material.id / PDF_SOURCE_DIR if source else pages_dir(material.id)
+    ).resolve()
     target = (base / file_name).resolve()
     try:
         target.relative_to(base)

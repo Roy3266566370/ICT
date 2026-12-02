@@ -14,8 +14,36 @@ from app.documents import layers, store
 from app.main import create_app
 from app.settings import get_settings
 from app.documents.ai_deck_generator import generate_outline
-from app.documents.native_deck import create_native_deck
+from app.documents.native_deck import create_native_deck, template_catalog, template_preview
 from app.ppt_ai.client import PPTAIError
+
+
+def test_template_variants_preview_the_same_editable_scene_as_creation():
+    catalog = template_catalog()
+    assert catalog['recommended'] != 'blank'
+    for entry in catalog['templates']:
+        assert entry['category'] in catalog['categories']
+        assert entry['preview']['pages'] == template_preview(entry['id'])['pages'][:3]
+        for ratio in ('16:9', '4:3'):
+            for theme_id in entry['themes']:
+                preview = template_preview(entry['id'], ratio, theme_id)
+                deck = create_native_deck(entry['title'], ratio, entry['id'], theme_id)
+                assert preview['theme'] == deck['theme']
+                assert len(deck['pages']) == len(preview['pages']) == entry['page_count']
+                assert sum(item['interactive'] for item in preview['pages']) == entry['interactive_count']
+                for item, page in zip(preview['pages'], deck['pages'], strict=True):
+                    assert item['page'] == page
+                    plugins = [node for node in page['nodes'] if node['type'] == 'workshop_plugin']
+                    assert bool(plugins) == item['interactive']
+                    assert all(node['viewer_editable'] and node['workshop_plugin']['template_kind'] for node in plugins)
+                    assert all(node['x'] + node['width'] <= page['width'] and node['y'] + node['height'] <= page['height']
+                               for node in page['nodes'])
+                if entry['id'] == 'blank':
+                    assert not deck['pages'][0]['nodes']
+                else:
+                    assert entry['interactive_count'] > 0
+                    assert any(node['name'] == '标题' and node['text'] == entry['title']
+                               for node in deck['pages'][0]['nodes'])
 
 
 def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_path, monkeypatch):
@@ -32,6 +60,16 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
     reset_engine_cache()
     try:
         with TestClient(create_app()) as client:
+            catalog = client.get('/api/v1/materials/templates')
+            assert catalog.status_code == 200, catalog.text
+            assert catalog.json()['data']['recommended'] == 'lecture'
+            preview = client.get('/api/v1/materials/templates/lecture', params={
+                'aspect_ratio':'4:3', 'theme_id':'warm-chalk',
+            })
+            assert preview.status_code == 200, preview.text
+            assert preview.json()['data']['pages'][2]['page']['width'] == 720
+            assert preview.json()['data']['pages'][2]['interactive'] is True
+            assert client.get('/api/v1/materials/templates/lecture?theme_id=executive-slate').status_code == 422
             session = client.post('/api/v1/sessions').json()['data']
             headers = {'X-CSRF-Token': session['csrf_token']}
             response = client.post('/api/v1/materials/blank', headers=headers, json={
@@ -95,6 +133,10 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
                     'table_style': {'header_row': True, 'banded_rows': True},
                 }},
             ]
+            for page_no, kind in enumerate(('rise', 'wipe', 'split'), start=2):
+                changes.append({'page_no': page_no, 'id': '__page__', 'page_action': {
+                    'kind': 'page_metadata', 'patch': {'transition': {'kind': kind, 'duration_ms': 320}},
+                }})
             patch = client.patch(base + '/document', headers=headers, json={
                 'expected_revision': scene['revision'], 'operation_id': 'theme-and-group', 'changes': changes,
             })
@@ -110,6 +152,10 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
             assert any(shape.has_text_frame and shape.text == '矩阵讲义' for shape in deck.slides[0].shapes)
             assert any(shape.has_text_frame and shape.text == '图形内文字' for shape in deck.slides[0].shapes)
             assert len(deck.slides[0]._element.xpath('./p:transition/p:fade')) == 1
+            assert deck.slides[1]._element.xpath('./p:transition/p:push')[0].get('dir') == 'u'
+            assert deck.slides[2]._element.xpath('./p:transition/p:wipe')[0].get('dir') == 'r'
+            split = deck.slides[3]._element.xpath('./p:transition/p:split')[0]
+            assert (split.get('orient'), split.get('dir')) == ('horz', 'out')
             assert deck.slides[0]._element.xpath('.//p:bgPr/a:gradFill/a:lin')
             assert deck.slides[0]._element.xpath('.//a:outerShdw')
             assert deck.slides[1]._element.xpath('.//a:tcPr/a:lnL')
@@ -136,6 +182,16 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
                 materials = client.get('/api/v1/materials').json()['data']
                 assert materials['total_slides'] == expected
                 assert materials['items'][0]['page_count'] == expected
+            archive = client.get(base + '/project-package')
+            assert archive.status_code == 200, archive.text
+            restored = client.post('/api/v1/project-packages/import', headers=headers, files={
+                'file': ('lecture.xsproj', archive.content, 'application/zip'),
+            })
+            assert restored.status_code == 201, restored.text
+            restored_base = '/api/v1/materials/' + restored.json()['data']['material_id']
+            assert restored.json()['data']['page_count'] == 4
+            assert client.get(restored_base + '/document').json()['data'] == client.get(base + '/document').json()['data']
+            assert len(client.get(restored_base).json()['data']['slides']) == 4
             html = client.post(base + '/export-html', headers=headers)
             assert html.status_code == 200
             recovered = client.post('/api/v1/project-packages/import', headers=headers, files={
@@ -146,6 +202,7 @@ def test_blank_material_creates_editable_pages_without_source_and_renames(tmp_pa
             assert [page['page_no'] for page in recovered_doc['pages']] == [1, 4, 2, 3]
             assert recovered_doc['theme']['master']['footer_text'] == '课程讲义'
             assert recovered_doc['pages'][0]['transition']['kind'] == 'fade'
+            assert [page['transition']['kind'] for page in recovered_doc['pages'][1:]] == ['split', 'rise', 'wipe']
             assert recovered_doc['pages'][0]['background']['gradient'] == gradient
             assert recovered_doc['pages'][0]['nodes'][0]['style']['shadow']['opacity'] == .2
             assert client.post('/api/v1/materials/blank', headers=headers, json={

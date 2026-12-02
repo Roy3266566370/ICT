@@ -1,0 +1,14 @@
+{
+  "fonts": {
+    "heading": "Noto Serif CJK SC, Songti SC, SimSun, WenQuanYi Zen Hei, serif",
+    "body": "Noto Sans CJK SC, PingFang SC, Microsoft YaHei, WenQuanYi Micro Hei, sans-serif"
+  },
+  "themes": {
+    "academic-paper": {"name":"象牙学术","palette":{"background":"#FAF7EE","primary":"#233A63","accent":"#A44929","text":"#263044","surface":"#FFFCF5","secondary":"#526EA1","muted":"#69717D","border":"#DED7C8"}},
+    "midnight-tech": {"name":"深海科技","palette":{"background":"#151B36","primary":"#83E8EA","accent":"#FFC267","text":"#F0F4FF","surface":"#202A49","secondary":"#A89CF4","muted":"#ABB8D1","border":"#394765"}},
+    "minimal-ink": {"name":"清墨极简","palette":{"background":"#FFFFFF","primary":"#252A35","accent":"#345ADD","text":"#343C4A","surface":"#F4F6F9","secondary":"#737D93","muted":"#697384","border":"#D9DEE6"}},
+    "warm-chalk": {"name":"学院黑板","palette":{"background":"#193831","primary":"#F7EED5","accent":"#F2C96F","text":"#F5F2E6","surface":"#24473E","secondary":"#86BEAD","muted":"#B7C7BB","border":"#47665B"}},
+    "executive-slate": {"name":"商务青蓝","palette":{"background":"#EDF2F6","primary":"#243A55","accent":"#087D72","text":"#26364A","surface":"#F9FBFD","secondary":"#55769F","muted":"#5F7082","border":"#CDD8E2"}},
+    "editorial-sand": {"name":"燕麦人文","palette":{"background":"#F5EADD","primary":"#74442E","accent":"#3E6354","text":"#352F30","surface":"#FFF7ED","secondary":"#A16C46","muted":"#72645C","border":"#DDCCBB"}}
+  }
+}

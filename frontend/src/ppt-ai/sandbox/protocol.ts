@@ -12,6 +12,8 @@ export const MAX_MESSAGE_BYTES = 256 * 1024;
 
 const NODE_TYPES = new Set([
   'group', 'text', 'point', 'line', 'polyline', 'arrow', 'polygon', 'formula', 'rect', 'circle', 'axes', 'curve', 'heatmap', 'scene3d', 'mermaid', 'chart',
+  'vector', 'function-plot', 'area-under-curve', 'transform-grid', 'unit-shape', 'scatter', 'distribution',
+  'step-flow', 'array-viz', 'graph-viz', 'force-diagram', 'circuit',
 ]);
 const FORMULA_FORBIDDEN_RE = /(?:<script\b|<iframe\b|<img\b|javascript:|\\href\b|\\url\b|\\html[A-Za-z]*\b|\\includegraphics\b)/i;
 const PARAM_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;

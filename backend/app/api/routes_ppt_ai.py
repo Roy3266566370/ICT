@@ -6,13 +6,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import queue
 import re
 import threading
 from typing import Any, Literal, Mapping
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -1197,7 +1199,61 @@ _PAGE_LAB_LOCKS_GUARD = threading.Lock()
 
 
 _LAB_PROGRESS: dict[tuple[str, int], int] = {}
+_LAB_PROGRESS_MESSAGE: dict[tuple[str, int], str] = {}
+_PREGEN_ACTIVE: set[tuple[str, int]] = set()
 _MATH_SIGNALS = ("=", "∑", "∫", "→", "矩阵", "向量", "导数", "梯度", "概率", "matrix", "vector")
+
+
+def _pregenerate_recipe_labs_async(material_id: str, material_title: str, page_nos: list[int]) -> None:
+    """后台静默预生成命中配方的推荐页（不阻塞主请求，打开活页剧场时直接秒命中缓存）。"""
+    targets: list[int] = []
+    with _PAGE_LAB_LOCKS_GUARD:
+        for pno in page_nos[:2]:
+            key = (material_id, int(pno))
+            if key not in _PREGEN_ACTIVE and load_cached_lab(material_id, int(pno)) is None:
+                _PREGEN_ACTIVE.add(key)
+                targets.append(int(pno))
+    if not targets:
+        return
+
+    def _worker() -> None:
+        from ..db.session import get_session_factory
+        from ..ppt_ai.lab_recipes import route_page_recipe
+
+        for pno in targets:
+            key = (material_id, pno)
+            lock = _page_lab_lock(material_id, pno)
+            if not lock.acquire(blocking=False):
+                with _PAGE_LAB_LOCKS_GUARD:
+                    _PREGEN_ACTIVE.discard(key)
+                continue
+            try:
+                if load_cached_lab(material_id, pno) is not None:
+                    continue
+                with get_session_factory()() as bg_db:
+                    ctx_data = collect_page_context(bg_db, material_id, pno, material_title)
+                decision = route_page_recipe(ctx_data)
+                # 后台预热只针对命中确定性配方的页面，保证零风险且不消耗大额模型 token
+                if decision.recipe is None:
+                    continue
+                context_hash = hash_json(ctx_data)
+                lab = generate_page_lab(
+                    ctx_data,
+                    client=PPTAIClient(),
+                    material_id=material_id,
+                    use_recipes=True,
+                )
+                lab["context_hash"] = context_hash
+                save_cached_lab(material_id, pno, lab)
+                logger.info("后台预生成配方实验完成：material=%s page=%d recipe=%s", material_id, pno, decision.recipe.id)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("后台预生成跳过（material=%s page=%d）：%s", material_id, pno, exc)
+            finally:
+                with _PAGE_LAB_LOCKS_GUARD:
+                    _PREGEN_ACTIVE.discard(key)
+                    lock.release()
+
+    threading.Thread(target=_worker, name=f"pregen-lab-{material_id[:8]}", daemon=True).start()
 _DECISION_SIGNALS = ("预算", "成本", "roi", "方案", "增长率", "单价", "敏感性", "budget", "profit")
 _VISUAL_KINDS = {"chart", "table", "image", "picture", "diagram", "shape"}
 
@@ -1252,8 +1308,12 @@ def get_ai_recommendations(material_id: str, request: Request, ctx: SessionDep, 
             "has_cached_lab": cached, "ready": cached,
         }))
     ranked.sort(key=lambda item: (-item[0], item[1]))
+    top_items = [item[2] for item in ranked[:3]]
+    uncached_pages = [int(item["page_no"]) for item in top_items if not item.get("has_cached_lab")]
+    if uncached_pages and get_settings().ppt_ai_enabled:
+        _pregenerate_recipe_labs_async(material.id, material.title or "", uncached_pages)
     return ok(request, {"material_id": material.id, "total_pages": total,
-                        "recommended_pages": [item[2] for item in ranked[:3]]})
+                        "recommended_pages": top_items})
 
 
 class PageLabBody(StrictBody):
@@ -1283,7 +1343,8 @@ def get_page_lab(
     if progress_only:
         with _PAGE_LAB_LOCKS_GUARD:
             stage = _LAB_PROGRESS.get((material.id, page_no))
-        return ok(request, {"stage": stage})
+            msg = _LAB_PROGRESS_MESSAGE.get((material.id, page_no), "")
+        return ok(request, {"stage": stage, "message": msg})
     return ok(request, {"lab": load_cached_lab(material.id, page_no), "model": PPTAIClient().status()})
 
 
@@ -1305,6 +1366,11 @@ def create_page_lab(
         with _PAGE_LAB_LOCKS_GUARD:
             _LAB_PROGRESS[key] = stage
 
+    def report_event(event: str, payload: dict[str, Any]) -> None:
+        if event == "progress" and isinstance(payload.get("message"), str):
+            with _PAGE_LAB_LOCKS_GUARD:
+                _LAB_PROGRESS_MESSAGE[key] = payload["message"]
+
     try:
         report_stage(1)
         cached = None if body.force else load_cached_lab(material.id, page_no)
@@ -1320,7 +1386,13 @@ def create_page_lab(
             return ok(request, {"lab": cached, "cached": True})
         enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="page_lab")
         try:
-            lab = generate_page_lab(context, client=PPTAIClient(), on_stage=report_stage)
+            lab = generate_page_lab(
+                context,
+                client=PPTAIClient(),
+                on_stage=report_stage,
+                on_event=report_event,
+                material_id=material.id,
+            )
         except PPTAIError as exc:
             raise model_unavailable(str(exc)) from exc
         except PageLabError as exc:
@@ -1331,7 +1403,107 @@ def create_page_lab(
     finally:
         with _PAGE_LAB_LOCKS_GUARD:
             _LAB_PROGRESS.pop(key, None)
+            _LAB_PROGRESS_MESSAGE.pop(key, None)
             lock.release()
+
+
+@router.post(
+    f"{API_PREFIX}/materials/{{material_id}}/pages/{{page_no}}/ai-lab/stream",
+    summary="流式生成按页交互实验（实时进度 + 配方骨架先呈现 + 完整验证结果）",
+)
+def create_page_lab_stream(
+    material_id: str, page_no: int, body: PageLabBody, request: Request, ctx: WriteDep, db: DBDep
+) -> StreamingResponse:
+    material = owned_material(db, ctx, material_id)
+    _check_page_no(material, page_no)
+    lock = _page_lab_lock(material.id, page_no)
+    if not lock.acquire(blocking=False):
+        raise ApiError(ErrorCode.RATE_LIMITED, "本页的交互正在生成，请稍候", status_code=429)
+
+    def _encode(ev: str, data: dict[str, Any]) -> str:
+        return f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    cached = None if body.force else load_cached_lab(material.id, page_no)
+    try:
+        context = collect_page_context(db, material.id, page_no, material.title or "")
+    except PageLabError as exc:
+        lock.release()
+        raise missing_field(str(exc), field="page_no") from exc
+    context_hash = hash_json(context)
+    if cached is not None and (not cached.get("context_hash") or cached.get("context_hash") == context_hash):
+        lock.release()
+
+        def _cached_stream():
+            yield _encode("progress", {"stage": 4, "message": "已命中缓存，直接载入实验"})
+            yield _encode("done", {"lab": cached, "cached": True})
+
+        return StreamingResponse(
+            _cached_stream(),
+            media_type="text/event-stream; charset=utf-8",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    db.rollback()
+    try:
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="page_lab")
+    except Exception:
+        lock.release()
+        raise
+
+    ev_queue: "queue.Queue[tuple[str, dict[str, Any]] | None]" = queue.Queue()
+    key = (material.id, page_no)
+    mat_id = material.id
+
+    def _run_bg() -> None:
+        def _on_stage(st: int) -> None:
+            with _PAGE_LAB_LOCKS_GUARD:
+                _LAB_PROGRESS[key] = st
+            ev_queue.put(("progress", {"stage": st}))
+
+        def _on_event(ev: str, payload: dict[str, Any]) -> None:
+            if ev == "progress" and isinstance(payload.get("message"), str):
+                with _PAGE_LAB_LOCKS_GUARD:
+                    _LAB_PROGRESS_MESSAGE[key] = payload["message"]
+            ev_queue.put((ev, payload))
+
+        try:
+            _on_stage(1)
+            lab = generate_page_lab(
+                context,
+                client=PPTAIClient(),
+                on_stage=_on_stage,
+                on_event=_on_event,
+                material_id=mat_id,
+            )
+            lab["context_hash"] = context_hash
+            save_cached_lab(mat_id, page_no, lab)
+            ev_queue.put(("done", {"lab": lab, "cached": False}))
+        except (PPTAIError, PageLabError) as exc:
+            ev_queue.put(("error", {"message": str(exc)}))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("流式生成 page_lab 异常")
+            ev_queue.put(("error", {"message": f"实验生成失败：{type(exc).__name__}"}))
+        finally:
+            with _PAGE_LAB_LOCKS_GUARD:
+                _LAB_PROGRESS.pop(key, None)
+                _LAB_PROGRESS_MESSAGE.pop(key, None)
+                lock.release()
+            ev_queue.put(None)
+
+    threading.Thread(target=_run_bg, name=f"stream-lab-{mat_id[:8]}-p{page_no}", daemon=True).start()
+
+    def _gen():
+        while True:
+            item = ev_queue.get()
+            if item is None:
+                break
+            yield _encode(item[0], item[1])
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get(f"{API_PREFIX}/ppt-ai/capabilities", summary="PPT AI 能力注册表")

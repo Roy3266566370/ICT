@@ -56,8 +56,8 @@ onnx==1.16.2
 # 模型不可用/下载失败时 extract.py 自动回退到 rapidocr，不影响上传。
 rapid-latex-ocr==0.0.9
 
-# 题目实验室：PDF 文字层与页预览（扫描版 PDF 走本地 OCR）
-PyMuPDF>=1.23
+# PDF 导入需要保留图形的文字移除选项（graphics=0）。
+PyMuPDF>=1.23.27
 
 # 自检（tests/**、scripts/dev_run.py 使用）
 httpx==0.25.1

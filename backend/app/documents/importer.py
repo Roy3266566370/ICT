@@ -19,7 +19,7 @@ from pptx.text.text import Font
 from ..parsers.pptx_parser import _walk_shapes
 
 EMU_PER_POINT=12700
-NATIVE_IMPORT_VERSION = 6
+NATIVE_IMPORT_VERSION = 7
 _M_NS = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 _A14_NS = '{http://schemas.microsoft.com/office/drawing/2010/main}'
 _MC_NS = '{http://schemas.openxmlformats.org/markup-compatibility/2006}'
@@ -778,7 +778,7 @@ def native_group_nodes(shape, node: dict, *, asset_root: Path | None = None) -> 
                         or int(body.get('numCol', '1')) != 1 or body.get('upright') in ('1', 'true')
                         or any(p.text != ''.join(run.text for run in p.runs) for p in frame.paragraphs)):
                     raise ValueError('Unsupported native text layout')
-                paragraphs = _text_properties(frame, style, lambda fill: _resolved_color(fill, theme, mapping))
+                paragraphs = _text_properties(frame, style, lambda fill: _resolved_color(fill, theme, mapping, ignore_alpha=True))
                 text = '\n'.join(paragraph['text'] for paragraph in paragraphs)
                 if not text.strip():
                     raise ValueError('Empty group text box')
@@ -1011,7 +1011,7 @@ def _native_picture(shape, target):
         return False
 
 
-def import_document(source:Path,title:str,*,asset_root:Path|None=None)->dict:
+def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_groups:bool=False)->dict:
     from .auto_vectors import _vector
     ppt=Presentation(source)
     pages=[]
@@ -1041,7 +1041,7 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None)->dict:
                 paragraphs = _text_properties(
                     shape.text_frame,
                     style,
-                    lambda fill: _resolved_color(fill, theme, mapping),
+                    lambda fill: _resolved_color(fill, theme, mapping, ignore_alpha=True),
                     shape=shape,
                     slide=slide,
                     theme_fonts=theme_fonts,
@@ -1064,7 +1064,19 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None)->dict:
               'asset_id':f'n_{shape.shape_id}','background_asset_id':f'n_{shape.shape_id}_empty' if has_text else None,
               'whole_group':'GROUP' in native_kind}
             complex_shape = False
-            if shape.shape_type == MSO_SHAPE_TYPE.LINE:
+            if expand_groups and shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                group_asset_root = asset_root / f'p{number:02d}' if asset_root is not None else None
+                expanded = native_group_nodes(shape, node, asset_root=group_asset_root)
+                existing_ids = {item['id'] for item in nodes}
+                if expanded and not any(child['id'] in existing_ids for child in expanded):
+                    gid = f'grp_{shape.shape_id}'
+                    for child in expanded:
+                        child['group_id'] = gid
+                        child['native_fallback'] = False
+                    nodes.extend(expanded)
+                    continue
+                complex_shape = True
+            elif shape.shape_type == MSO_SHAPE_TYPE.LINE:
                 try:
                     props = shape._element.spPr
                     transform = _transform(props.xfrm)
@@ -1118,6 +1130,8 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None)->dict:
                         base_style=dict(node['style']), base_opacity=node['opacity'], native_fallback=complex_shape)
             fallback |= complex_shape
             nodes.append(node)
+        for z_index, item in enumerate(nodes):
+            item['z'] = z_index
         notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
         pages.append({'page_no':number,'id':f'p_{number}','width':ppt.slide_width/EMU_PER_POINT,
                       'height':ppt.slide_height/EMU_PER_POINT,'nodes':nodes,'modified':False,

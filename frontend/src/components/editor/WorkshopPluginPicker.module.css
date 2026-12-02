@@ -97,6 +97,33 @@
   color: #fff;
 }
 
+.placement {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid rgba(24, 29, 36, 0.12);
+  border-radius: 9px;
+  background: #fff;
+}
+
+.placement button {
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 10px;
+  background: transparent;
+  color: #5e6878;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.placement button[aria-pressed='true'] {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
 .search {
   flex: 1 1 240px;
   max-width: 320px;

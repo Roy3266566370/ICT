@@ -5,7 +5,7 @@ import { resizeVector, vectorEndpoints, vectorGeometry } from '@/document/vector
 import {DynamicStyleControls} from './DynamicStyleControls';
 import './dynamicNodes.css';
 
-export function VectorLine({ node, onCommit, onSelect, onPreview, snapEndpoint, build, endOnly, canDragStart, canDragEnd, progress = 1 }: {
+export function VectorLine({ node, onCommit, onSelect, onPreview, snapEndpoint, build, endOnly, canDragStart, canDragEnd, progress = 1, clipPath }: {
   node: SceneNode;
   onCommit?: (patch: NodePatch) => void;
   onSelect?: () => void;
@@ -16,6 +16,7 @@ export function VectorLine({ node, onCommit, onSelect, onPreview, snapEndpoint, 
   canDragStart?: boolean;
   canDragEnd?: boolean;
   progress?: number;
+  clipPath?: string;
 }) {
   const marker = useId();
   const active = useRef<{ pointer: number; endpoint: 0 | 1; bounds: DOMRect; sx: number; sy: number; initial: ReturnType<typeof vectorEndpoints> } | null>(null);
@@ -43,7 +44,7 @@ export function VectorLine({ node, onCommit, onSelect, onPreview, snapEndpoint, 
   const dash = node.style.line_style === 'dashed' ? '9 6' : node.style.line_style === 'dotted' ? '1 5' : undefined;
   return <svg aria-label={node.name} data-vector-node={node.id} data-no-pan data-build-entry={build||undefined}
     style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible',
-      pointerEvents: 'none', zIndex: Math.floor(node.z) + 10001, opacity: node.opacity }}
+      pointerEvents: 'none', zIndex: Math.floor(node.z) + 10001, opacity: node.opacity, clipPath }}
     onPointerMove={event => {
       if (active.current?.pointer !== event.pointerId) return;
       const patch = pointFromEvent(event);

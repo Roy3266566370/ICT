@@ -43,6 +43,7 @@ test('自定义定象坊作品嵌入课件后保持参数并在缩略图中显�
   await expect(picker).toBeHidden();
 
   const slide = editor.getByLabel('可编辑画布第 1 页');
+  await slide.locator('[data-scene-workshop-plugin]').dblclick();
   const price = slide.getByRole('spinbutton', { name: '客单价（元）数值' });
   await expect(price).toHaveValue('123.45');
   const thumbnail = editor.getByRole('button', { name: '编辑第 1 页', exact: true }).locator('[data-workshop-preview]');
@@ -83,6 +84,7 @@ test('自定义定象坊作品嵌入课件后保持参数并在缩略图中显�
   expect(embedded.name).toBe([...workTitle].slice(0, 100).join(''));
   expect(embedded.workshop_plugin).toMatchObject({ template_kind: 'custom-work', work_id: workId, title: workTitle });
   await expect(thumbnail).toHaveAttribute('src', /^data:image\/(png|webp);base64,/);
+  await slide.locator('[data-scene-workshop-plugin]').dblclick();
   await expect(price).toHaveValue('246.9');
 
   await page.goto(`/canvas?work=${encodeURIComponent(workId)}`);

@@ -11,11 +11,12 @@ import {MasterLayer} from './MasterLayer';
 import type {DeckTheme,NodePatch,SceneNode,ScenePage,SceneParagraph,TextStyle} from '@/document/types';
 import {SHAPE_CATALOG} from '@/document/shapeCatalog';
 import {displayParagraphs} from '@/document/richText';
-import {InlineRichText} from './InlineRichText';
+import {FormulaInlineEditor,InlineRichText,nodeHasFormula} from './InlineRichText';
 import {Formula} from '@/components/showcase/Formula';
 import {resizeVector} from '@/document/vectorGeometry';
 import {same} from '@/document/model';
 import {SlideChart} from './SlideChart';
+import {slideClipPath} from './slideClip';
 import styles from './ScenePageView.module.css';
 
 export function textCss(style:Partial<TextStyle>):CSSProperties {
@@ -166,8 +167,8 @@ function TableContent({node,editing,onPatch,theme}:{node:SceneNode;editing:boole
     })}
   </tr>)}</tbody></table>;
 }
-const NodeView=memo(function NodeView({node,pageWidth,pageHeight,editing,editingText,onText,onCompose,onTextBlur,selectable,basisCoordLabel,coveredByFallback,onNodePatch,theme,build}:{node:SceneNode;pageWidth:number;pageHeight:number;editing:boolean;editingText:boolean;
-  build?:boolean;
+const NodeView=memo(function NodeView({node,pageWidth,pageHeight,editing,editingText,onText,onCompose,onTextBlur,selectable,basisCoordLabel,coveredByFallback,onNodePatch,theme,build,clipPath}:{node:SceneNode;pageWidth:number;pageHeight:number;editing:boolean;editingText:boolean;
+  build?:boolean;clipPath?:string;
   onNodePatch?:(id:string,patch:NodePatch,key?:string)=>void;theme?:DeckTheme;
   onText?:(id:string,text:string,paragraphs?:SceneParagraph[])=>void;onCompose?:(composing:boolean)=>void;onTextBlur?:()=>void;selectable:boolean;basisCoordLabel?:boolean;coveredByFallback?:boolean}){
   const changed=textChanged(node);
@@ -184,14 +185,21 @@ const NodeView=memo(function NodeView({node,pageWidth,pageHeight,editing,editing
   const hideForFallback=Boolean(coveredByFallback&&!editingText&&!changed&&!tableChanged&&!chartChanged&&!moved);
   const underlay=node.background_url?<img className={styles.raster} src={node.background_url} style={rasterCss(node,'background')} alt="" draggable={false}/>:
     (node.style.fill||node.style.stroke||node.fill_gradient)?<ShapeContent node={node}/>:null;
-  return <div className={styles.node} data-node-id={node.id} data-node-type={node.type} data-locked={node.locked}
+  const [nodeElement,setNodeElement]=useState<HTMLDivElement|null>(null);
+  const editingFormula=editingText&&nodeHasFormula(node);
+  return <div ref={setNodeElement} className={styles.node} data-node-id={node.id} data-node-type={node.type} data-locked={node.locked}
     data-build-entry={build||undefined}
     data-basis-coordinates={basisCoordLabel?true:undefined}
+    data-formula-editing={editingFormula||undefined}
     role={selectable?'button':undefined} tabIndex={selectable?0:undefined} aria-label={selectable?`选择：${node.text?.slice(0,28)||node.name}`:undefined}
     style={{left:node.x,top:node.y,width:node.width,height:node.height,transform,zIndex:editingText?35000:node.z+10001,opacity:hideForFallback?0:node.opacity,
-      pointerEvents:editing?'auto':'none',
+      pointerEvents:editing?'auto':'none',clipPath,
       filter:shadow?`drop-shadow(${shadow.x}px ${shadow.y}px ${shadow.blur}px color-mix(in srgb, ${shadow.color} ${shadow.opacity*100}%, transparent))`:undefined}}>
-    {editingText?<>
+    {editingFormula?<>
+      {underlay}
+      <TextContent node={node}/>
+      <FormulaInlineEditor node={node} anchorElement={nodeElement} onText={onText} onClose={onTextBlur}/>
+    </>:editingText?<>
       {underlay}<InlineRichText node={node} pageSize={{width:pageWidth,height:pageHeight}} css={textCss} onText={onText} onCompose={onCompose} onClose={onTextBlur}/>
     </>:node.type==='text'&&(changed||!src)?<>
       {underlay}
@@ -212,10 +220,11 @@ interface Props {page:ScenePage;scale:number;editing?:boolean;editingId?:string|
   buildStep?:number;
   master?:{theme:DeckTheme;index:number;total:number};
   onText?:(id:string,text:string,paragraphs?:SceneParagraph[])=>void;onCompose?:(composing:boolean)=>void;onTextBlur?:()=>void; presentVectors?:boolean; vectorId?:string;
+  activeWorkshopId?:string|null; editingSelection?:readonly string[];
   resetHost?:HTMLElement|null; lineControlsHost?:HTMLElement|null;
   onVectorSelect?:(id:string)=>void; onVectorPatch?:(id:string, patch:import('@/document/types').NodePatch,key?:string)=>void;
   fallbackImageUrl?:string;}
-export function ScenePageView({page,scale,editing=false,editingId,preview,children,onText,onCompose,onTextBlur,presentVectors,vectorId,onVectorSelect,onVectorPatch,resetHost,lineControlsHost,fallbackImageUrl,buildStep,master}:Props){
+export function ScenePageView({page,scale,editing=false,editingId,preview,children,onText,onCompose,onTextBlur,presentVectors,vectorId,activeWorkshopId,editingSelection,onVectorSelect,onVectorPatch,resetHost,lineControlsHost,fallbackImageUrl,buildStep,master}:Props){
   const frozen=page.preparation?.frozen_ids??[];
   const rawVisible = page.nodes.filter(n=>!n.deleted&&!n.hidden&&!frozen.includes(n.id));
   const [liveDrafts, setLiveDrafts] = useState<Record<string, NodePatch>>({});
@@ -288,6 +297,11 @@ export function ScenePageView({page,scale,editing=false,editingId,preview,childr
   };
   const vectors = visible.filter(node=>node.type==='vector');
   const richNodes = visible.filter(node=>node.type==='diagram'||node.type==='demo'||node.type==='workshop_plugin');
+  const editingSelectionSet = new Set(editingSelection ?? (vectorId ? [vectorId] : []));
+  const nodeClipPath = (node: SceneNode) =>
+    editing && !editingSelectionSet.has(node.id)
+    ? slideClipPath({...node, rotation: node.rotation + (node.text_rotation_offset ?? 0)}, page.width, page.height)
+    : undefined;
   const basisActive = relationEval.overlays.length > 0;
   const basisLabelIds = new Set(
     normalizedRelations
@@ -366,16 +380,19 @@ export function ScenePageView({page,scale,editing=false,editingId,preview,childr
   return <div className={styles.canvas} style={{width:page.width,height:page.height,
     backgroundColor:bg?.kind==='solid'?bg.color:bg?.kind==='image'?bg.overlay_color??page.background_color??master?.theme.palette.background??'#fff':page.background_color??'#fff',
     backgroundImage,transform:`scale(${scale})`}} data-scene-page={page.page_no}>
-    <div className={styles.contentLayer}>
+    <div className={styles.backdropClip}>
       {(!bg&&page.background_url&&!page.background_modified)&&<img className={styles.pageBackground} src={page.background_url} alt="" draggable={false}/>}
       {bg?.kind==='image'&&<img className={styles.pageBackground} src={bg.image_data} alt="" draggable={false}
         style={{objectFit:'cover',opacity:bg.image_opacity??1}}/>}
       {activeFallback&&<img className={styles.pageBackground} src={activeFallback} alt="" draggable={false}/>}
       {master&&!page.hide_master&&<MasterLayer {...master}/> }
+    </div>
+    <div className={styles.contentLayer} data-editing={editing || undefined}>
       {visible.filter(node=>node.type!=='vector'&&node.type!=='diagram'&&node.type!=='demo'&&node.type!=='workshop_plugin').map(node=><NodeView key={node.id} node={node} pageWidth={page.width} pageHeight={page.height}
         basisCoordLabel={basisLabelIds.has(node.id)} coveredByFallback={Boolean(activeFallback)}
         editing={editing} editingText={editingId===node.id} selectable={editing} onText={onText} onCompose={onCompose} onTextBlur={onTextBlur}
-        onNodePatch={onVectorPatch} theme={master?.theme} build={buildStep!==undefined&&(node.style.anim_step??0)>0}/>)}
+        onNodePatch={onVectorPatch} theme={master?.theme} build={buildStep!==undefined&&(node.style.anim_step??0)>0}
+        clipPath={nodeClipPath(node)}/>)}
       {vectors.map(node=>{
         const canEditVector = !node.locked && (
           (!!presentVectors && !fixed(node) && canChangeGeometry(node)) ||
@@ -389,12 +406,14 @@ export function ScenePageView({page,scale,editing=false,editingId,preview,childr
           snapEndpoint={editing?snapEndpoint:undefined}
           onSelect={presentVectors && !fixed(node) ? ()=>setChoice(node.id) : editing && onVectorSelect ? ()=>onVectorSelect(node.id) : undefined}
           canDragStart={dragStart}
+          clipPath={editing && !editingSelectionSet.has(node.id) ? 'inset(0)' : undefined}
           canDragEnd={dragEnd}
           onPreview={canEditVector ? patch => updateLiveDraft(node.id, patch) : undefined}
           onCommit={canEditVector ? patch => { updateLiveDraft(node.id, null); change(node.id, patch); } : undefined}/>;
       })}
       {richNodes.map(node=>{
-        const props={node,editing,interactive:!!presentVectors||(editing&&vectorId===node.id),onPatch:(patch:NodePatch,key?:string)=>change(node.id,patch,key)};
+        const interactive = !!presentVectors || (editing && (node.type === 'workshop_plugin' ? activeWorkshopId === node.id : vectorId === node.id));
+        const props={node,editing,interactive,clipPath:nodeClipPath(node),onPatch:(patch:NodePatch,key?:string)=>change(node.id,patch,key)};
         return <div key={node.id} data-node-id={node.id} data-node-type={node.type} style={{display:'contents'}}
           data-build-entry={buildStep!==undefined&&(node.style.anim_step??0)>0||undefined}
           onPointerDown={()=>{if(editing)onVectorSelect?.(node.id);}}>

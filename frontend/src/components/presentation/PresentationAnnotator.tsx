@@ -1,5 +1,6 @@
-import { memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getStroke } from 'perfect-freehand';
+import { editorIconPaths } from '../editor/EditorIcons';
 import { PresentationSyncContext, type InkFrame, type InkStroke } from './usePresentationSync';
 
 export type AnnotateTool = 'off' | 'pen' | 'highlighter' | 'laser' | 'eraser';
@@ -8,13 +9,28 @@ interface Props {
   pageNo: number;
   tool: AnnotateTool;
   color: string;
+  size: number;
   clearNonce: number;
   autoPen?: boolean;
 }
 
 const VIEW_W = 1920;
 const VIEW_H = 1080;
+const ERASER_RADIUS = 34;
 const EMPTY_FRAME: InkFrame = {strokes: [], active: null, laser: null};
+
+function annotationCursor(tool: AnnotateTool, color: string): string {
+  if (tool === 'off') return 'default';
+  if (tool === 'laser' || tool === 'eraser') return 'none';
+  const path = editorIconPaths[tool];
+  const ink = /^#[\da-f]{6}$/i.test(color) ? color : '#263831';
+  const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="${path}" stroke="#fff" stroke-width="4"/>
+    <path d="${path}" stroke="#263831" stroke-width="2.7"/>
+    <path d="${path}" stroke="${ink}" stroke-width="1.25"/>
+  </svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(icon)}") 4 ${tool === 'pen' ? 20 : 19}, crosshair`;
+}
 
 function svgPathFromStroke(points: number[][]): string {
   if (!points.length) return '';
@@ -52,10 +68,13 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
   pageNo,
   tool,
   color,
+  size,
   clearNonce,
   autoPen,
 }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const eraserOutline = useRef<SVGGElement>(null);
+  const cursor = useMemo(() => annotationCursor(tool, color), [tool, color]);
   const sync = useContext(PresentationSyncContext);
   const frames = useRef<Record<number, InkFrame>>({});
   const [byPage, setByPage] = useState(frames.current);
@@ -104,9 +123,11 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
     const svg = svgRef.current;
     const slide = svg?.parentElement;
     if (!svg || !slide) return;
+    const outline = eraserOutline.current;
+    const hideOutline = () => outline?.setAttribute('visibility', 'hidden');
     const erase = (frame: InkFrame, [x, y]: [number, number, number]) => {
       const strokes = frame.strokes.filter(stroke =>
-        stroke.points.every(([px, py]) => (px - x) ** 2 + (py - y) ** 2 > 34 ** 2));
+        stroke.points.every(([px, py]) => (px - x) ** 2 + (py - y) ** 2 > ERASER_RADIUS ** 2));
       if (strokes.length !== frame.strokes.length) update(pageNo, {...frame, strokes}, true);
     };
     const down = (event: PointerEvent) => {
@@ -123,25 +144,30 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
       if (selected === 'eraser') erase(frame, point);
       else if (selected === 'laser') update(pageNo, {...frame, laser: [point[0], point[1]]}, true);
       else {
-        const highlighter = selected === 'highlighter';
         update(pageNo, {...frame, active: {
-          id: crypto.randomUUID(), tool: selected, color: highlighter ? '#facc15' : color,
-          size: highlighter ? 28 : 8, points: [point],
+          id: crypto.randomUUID(), tool: selected, color, size, points: [point],
         }}, true);
       }
     };
     const move = (event: PointerEvent) => {
       const active = drawing.current?.id === event.pointerId ? drawing.current : null;
       const selected = active?.tool ?? (event.target === svg ? tool : 'off');
-      if (!active && selected !== 'laser') return;
+      if (!active && selected !== 'laser' && selected !== 'eraser') return;
       const point = toCanvas(event);
       if (!point) return;
       const frame = frames.current[pageNo] ?? EMPTY_FRAME;
       if (selected === 'laser') update(pageNo, {...frame, laser: [point[0], point[1]]}, true);
-      else if (selected === 'eraser') erase(frame, point);
+      else if (selected === 'eraser') {
+        if (outline && event.pointerType !== 'touch') {
+          outline.setAttribute('transform', `translate(${point[0]} ${point[1]})`);
+          outline.setAttribute('visibility', 'visible');
+        }
+        if (active) erase(frame, point);
+      }
       else if (frame.active) update(pageNo, {...frame, active: {...frame.active, points: [...frame.active.points, point]}}, true);
     };
     const up = (event: PointerEvent) => {
+      if (event.type === 'pointercancel') hideOutline();
       if (drawing.current?.id !== event.pointerId) return;
       event.stopPropagation();
       drawing.current = null;
@@ -151,6 +177,7 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
       update(pageNo, {...frame, strokes, active: null}, true);
     };
     const leave = () => {
+      hideOutline();
       const frame = frames.current[pageNo];
       if (frame?.laser) update(pageNo, {...frame, laser: null}, true);
     };
@@ -173,8 +200,9 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
       slide.removeEventListener('pointercancel', up, true);
       slide.removeEventListener('click', suppressClick, true);
       svg.removeEventListener('pointerleave', leave);
+      hideOutline();
     };
-  }, [autoPen, color, pageNo, tool, toCanvas, update]);
+  }, [autoPen, color, pageNo, size, tool, toCanvas, update]);
 
   const {strokes, active: activeStroke, laser} = byPage[pageNo] ?? EMPTY_FRAME;
   const interactive = tool !== 'off';
@@ -193,14 +221,7 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
         height: '100%',
         zIndex: interactive ? 18 : 6,
         pointerEvents: interactive ? 'auto' : 'none',
-        cursor:
-          tool === 'laser'
-            ? 'none'
-            : tool === 'eraser'
-              ? 'cell'
-              : interactive
-                ? 'crosshair'
-                : 'default',
+        cursor,
         touchAction: interactive ? 'none' : 'auto',
       }}
     >
@@ -228,6 +249,11 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
           <circle cx={laser[0]} cy={laser[1]} r={3.5} fill="#ffffff" />
         </g>
       ) : null}
+      {tool === 'eraser' && <g ref={eraserOutline} data-eraser-outline visibility="hidden" pointerEvents="none" aria-hidden="true">
+        <circle r={ERASER_RADIUS} fill="#fefefb" fillOpacity="0.13" stroke="#fff" strokeWidth="3.5" vectorEffect="non-scaling-stroke"/>
+        <circle r={ERASER_RADIUS} fill="none" stroke="#22584a" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>
+        <circle r="3" fill="#22584a" stroke="#fff" strokeWidth="1" vectorEffect="non-scaling-stroke"/>
+      </g>}
     </svg>
   );
 });

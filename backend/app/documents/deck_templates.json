@@ -1,0 +1,137 @@
+{
+  "recommended": "lecture",
+  "categories": {
+    "basic": "基础",
+    "subject": "学科",
+    "report": "汇报答辩",
+    "experiment": "实验"
+  },
+  "templates": {
+    "lecture": {
+      "name":"高校数理讲义", "category":"subject", "title":"用近似理解变化",
+      "description":"从学习目标出发，用泰勒曲线和矩阵网格把抽象概念讲清楚。",
+      "use_case":"高校授课 · 大班讲解 · 课堂演示",
+      "themes":["academic-paper","editorial-sand","warm-chalk"],
+      "cover":{"label":"高等数学 / 线性代数","subtitle":"从局部近似到几何变换","motif":"grid","mark":"f(x)"},
+      "pages":[
+        {"kind":"steps","title":"学习目标","intro":"这一讲，用两种不同的「简化」看清函数与空间。","items":[["看曲线","解释为什么低阶多项式能在展开点附近近似函数。"],["量误差","改变阶数和观察区间，比较误差的大小。"],["看空间","拖动矩阵参数，预测单位方格如何发生变化。"]]},
+        {"kind":"experiment","title":"泰勒多项式与余项","intro":"以 eˣ 为例。阶数相同，离展开点越远，误差一定越大吗？","formula":"eˣ ≈ 1 + x + x² / 2","observation":"先固定展开点，再提高阶数；比较 x = 0.5 与 x = 2 的误差。","plugin":["taylor-error","泰勒展开与余项"]},
+        {"kind":"experiment","title":"课堂小结：矩阵与面积","intro":"矩阵改变基向量，也改变由基向量张成的单位方格。","formula":"面积倍率 = |det A|","observation":"把一列调成另一列的倍数：方格变成了什么？联系前页，想一想两种简化各保留了什么。","plugin":["la01-matrix-det-basis","矩阵变换与基变换"]}
+      ]
+    },
+    "lab": {
+      "name":"实验课交互沙盘册", "category":"experiment", "title":"同一次发射，不同轨迹",
+      "description":"一页一个操作任务，从建立对照到改变阻力，每轮都留有观察记录。",
+      "use_case":"物理实验课 · 小组探究 · 课前预习",
+      "themes":["warm-chalk","midnight-tech","academic-paper"],
+      "cover":{"label":"大学物理 / 实验手册","subtitle":"记录起点，改变一个条件，再比较结果","motif":"orbit","mark":"v₀"},
+      "pages":[
+        {"kind":"experiment","title":"实验 01：建立无阻力对照","intro":"设定相同初速度，分别以 30° 和 60° 发射。","formula":"R = v₀² sin(2θ) / g","observation":"记录两次的射程与飞行时间。哪一项相同，哪一项不同？","plugin":["projectile-drag","抛体运动"]},
+        {"kind":"experiment","title":"实验 02：加入空气阻力","intro":"保持发射角与初速度不变，只提高阻力。","observation":"记录有阻力与无阻力的射程差；比较上升和下降两段轨迹。","plugin":["projectile-drag","抛体运动"]},
+        {"kind":"recap","title":"观察与结论","intro":"先报告数据，再用变量关系解释现象。","items":[["对照","记录初速度、角度、阻力和实测射程。"],["解释","阻力耗散机械能，互余角的射程不再保证相等。"],["追问","在有阻力时，怎样用逐步试探找到最远射程？"]]}
+      ]
+    },
+    "business": {
+      "name":"商务汇报蓝图", "category":"report", "title":"下一季，先保利润",
+      "description":"把渠道数据、盈亏测算和行动建议串成一条可讨论的决策线。",
+      "use_case":"经营复盘 · 产品定价 · 管理层沟通",
+      "themes":["executive-slate","minimal-ink","editorial-sand"],
+      "cover":{"label":"经营复盘 / 决策简报","subtitle":"示例：把新增预算投向可回收的增长","motif":"bars","mark":"18%"},
+      "pages":[
+        {"kind":"chart","title":"增长主要来自自营渠道","intro":"示例数据：近三月渠道收入（万元）。","insight":"自营收入从 36 万增至 53 万，贡献了主要增量。","chart":{"categories":["4 月","5 月","6 月"],"series":[{"name":"自营","values":[36,45,53]},{"name":"分销","values":[29,30,31]}]}},
+        {"kind":"experiment","title":"调一调：盈亏平衡线","intro":"先固定销量，比较不同定价下的利润，再模拟成本上升。","formula":"平衡销量 = 固定成本 ÷ 单位贡献","observation":"记录两种定价下的平衡销量，并注明销量预测的依据。","plugin":["biz-breakeven","盈亏平衡"]},
+        {"kind":"recap","title":"建议：先试点，再加码","intro":"用一个月把测算变成可验证的经营结果。","items":[["试点","在自营渠道做双价格试验，分组记录转化率。"],["止损","若单位贡献低于计划，不追加获客预算。"],["复盘","月底对照实际销量与平衡销量，更新预测。"]]}
+      ]
+    },
+    "defense": {
+      "name":"论文答辩框架", "category":"report", "title":"局部近似误差的比较",
+      "description":"从研究问题、实验方法到结果与局限，按答辩叙事组织证据。",
+      "use_case":"毕业答辩 · 开题汇报 · 研究分享",
+      "themes":["minimal-ink","academic-paper","midnight-tech"],
+      "cover":{"label":"毕业答辩 / 研究展示","subtitle":"示例：展开阶数如何影响可用区间","motif":"folio","mark":"摘要"},
+      "pages":[
+        {"kind":"compare","title":"研究问题与假设","intro":"在相同误差阈值下，提高阶数会扩大多项式的可用区间吗？","items":[["已有方法","常以单点误差比较近似，不能说明整个区间的稳定性。"],["本文做法","固定展开点，在同一采样网格上比较区间最大绝对误差。"]]},
+        {"kind":"flow","title":"方法：统一口径再比较","intro":"以 eˣ 在原点展开为例；固定采样步长和误差阈值。","items":[["生成近似","选取二、三、四阶多项式。"],["计算误差","在同一网格上记录最大绝对误差。"],["报告区间","取满足阈值的最大对称区间。"]]},
+        {"kind":"chart","title":"结果：提高阶数扩大区间","intro":"示例：误差阈值 0.05，采样步长 0.1，图示区间半宽。","insight":"在该网格和示例函数下，四阶近似的可用半宽约为二阶的 2 倍。","chart":{"categories":["二阶","三阶","四阶"],"series":[{"name":"区间半宽","values":[0.6,0.9,1.3]}]}},
+        {"kind":"experiment","title":"结论与局限：现场复现","intro":"改变展开点，检查同一阶数下结果能否直接迁移。","observation":"目前只验证了单一函数；下一步比较不同函数，并给出理论误差界。","plugin":["taylor-error","泰勒展开与余项"]}
+      ]
+    },
+    "technology": {
+      "name":"科技深色演讲", "category":"report", "title":"看见卷积在做什么",
+      "description":"从输入到输出拆解技术原理，用现场实验代替大段结构说明。",
+      "use_case":"技术分享 · 原理演示 · 教学工作坊",
+      "themes":["midnight-tech","warm-chalk","minimal-ink"],
+      "cover":{"label":"机器学习 / 技术分享","subtitle":"从移动窗口到局部特征","motif":"signal","mark":"3×3"},
+      "pages":[
+        {"kind":"flow","title":"一个窗口，三步得到响应","intro":"一层卷积如何把图像的一小块变成一个数？","items":[["取窗口","从输入取出与卷积核同尺寸的局部区域。"],["乘加","将对应位置相乘，再把乘积加起来。"],["滑动","按步长移动窗口，重复得到特征图。"]]},
+        {"kind":"experiment","title":"试一试：让边缘显现","intro":"切换卷积核，观察同一幅输入在不同滤波器下的响应。","observation":"比较边缘核和模糊核：哪类区域的输出差异最大？","plugin":["dl-cnn-resnet","卷积与残差网络"]},
+        {"kind":"compare","title":"何时会丢失细节？","intro":"同样的输入，不同的步长意味着不同的计算量和分辨率。","items":[["步长 1","采样更密，保留更多空间信息；输出尺寸较大。"],["步长 2","输出更小、计算更少；细边缘可能被跳过。"]]}
+      ]
+    },
+    "exercise": {
+      "name":"公式推导与习题", "category":"subject", "title":"一道题，读懂行列式",
+      "description":"先预测、再推导、最后用可调矩阵检验答案。",
+      "use_case":"板书推导 · 习题课 · 翻转课堂",
+      "themes":["editorial-sand","academic-paper","warm-chalk"],
+      "cover":{"label":"线性代数 / 习题讲解","subtitle":"为什么剪切改变形状，却不改变面积？","motif":"grid","mark":"det"},
+      "pages":[
+        {"kind":"steps","title":"题目：剪切后的单位方形","intro":"给定 A 的两列为 (1, 0) 和 (2, 1)，求变换后单位方形的面积。","items":[["先预测","两列向量张成的图形是什么？"],["再推导","按 ad − bc 代入；再用底乘高验证。"],["说理由","解释为什么改变水平偏移不影响高。"]]},
+        {"kind":"experiment","title":"检验：把剪切量变成参数","intro":"固定对角元素为 1，只移动右上角元素 k。","formula":"det A = 1 × 1 − k × 0 = 1","observation":"让 k 从负数变到正数，描述变化的是角度还是面积。","plugin":["la01-matrix-det-basis","矩阵变换与基变换"]}
+      ]
+    },
+    "lab-report": {
+      "name":"实验报告", "category":"experiment", "title":"角度与射程：实验报告",
+      "description":"用可复现实验、结果图和误差讨论写出一份报告。",
+      "use_case":"实验作业 · 小组成果 · 方法复现",
+      "themes":["minimal-ink","warm-chalk","executive-slate"],
+      "cover":{"label":"大学物理 / 实验报告","subtitle":"从假设、测量到误差讨论","motif":"folio","mark":"R(θ)"},
+      "pages":[
+        {"kind":"experiment","title":"方法：控制初速度与阻力","intro":"关闭阻力，令初速度为 10 m/s，依次改变发射角。","observation":"每个角度重复读数三次；注明仿真取值精度。","plugin":["projectile-drag","抛体运动"]},
+        {"kind":"chart","title":"结果：45° 附近射程最大","intro":"参考值：无阻力、重力加速度取 9.8 m/s²，射程单位为米。","insight":"30° 与 60° 的理论射程相同，可作为检查测量过程的对照。","chart":{"categories":["30°","45°","60°"],"series":[{"name":"理论射程","values":[8.84,10.2,8.84]}]}},
+        {"kind":"recap","title":"误差与改进","intro":"理论值是对照，不应填成实测数据。","items":[["读数","说明时间步长、落地判定与显示精度。"],["控制","核对是否始终使用同一初速度和初始高度。"],["改进","开启阻力后增加采样角度，重新估计最大射程。"]]}
+      ]
+    },
+    "review-408": {
+      "name":"408 专题复习", "category":"subject", "title":"Cache：从地址到命中",
+      "description":"考点速览、模型对照、命中率实验，直接联动定象坊 408 专题。",
+      "use_case":"计算机组成原理 · 考研复习 · 考点串讲",
+      "themes":["midnight-tech","executive-slate","academic-paper"],
+      "cover":{"label":"408 专题 / 计算机组成原理","subtitle":"拆地址、查缓存、算平均访问时间","motif":"signal","mark":"01"},
+      "pages":[
+        {"kind":"compare","title":"易混点：直接映射和组相联","intro":"先找组，再用标记位判断是否命中。","items":[["直接映射","每个组只有一行，简单但更容易发生冲突。"],["组相联","同组有多行，降低冲突；需要额外的替换策略。"]]},
+        {"kind":"experiment","title":"动手：改变相联度","intro":"固定地址流与块大小，调整相联度并比较命中率。","formula":"AMAT = 命中时间 + 缺失率 × 罚时","observation":"保持总容量一致，解释哪些访问序列更容易受冲突影响。","plugin":["cacheSimLab","Cache 地址映射与命中率"]},
+        {"kind":"recap","title":"离开前，做一次口算","intro":"容量 4 KiB、块 64 B、四路组相联，假设按字节寻址。","items":[["块内偏移","64 B 一块，因此需要 6 位。"],["组索引","64 行分成 16 组，因此需要 4 位。"],["标记位","32 位地址中剩余 22 位。"]]}
+      ]
+    },
+    "project": {
+      "name":"课程设计与路演", "category":"report", "title":"把空教室还给学生",
+      "description":"用问题、方案验证、试点投入和下一步组织课程设计路演。",
+      "use_case":"项目展示 · 课程设计 · 概念验证",
+      "themes":["executive-slate","editorial-sand","midnight-tech"],
+      "cover":{"label":"课程设计 / 项目路演","subtitle":"示例：共享自习空间预约系统","motif":"bars","mark":"01"},
+      "pages":[
+        {"kind":"flow","title":"从找教室，到确认有位","intro":"示例方案：先在一栋教学楼验证最小闭环。","items":[["查空位","读取开放时段，过滤有课与维护时段。"],["预约","学生选座；到场后用短码签到。"],["释放","超时未签到自动释放，并记录原因。"]]},
+        {"kind":"experiment","title":"验证：服务能自负盈亏吗？","intro":"只模拟校外增值服务，不对校内自习座位收费。","observation":"估计固定运维成本，再调整单价与销量，说明哪些假设最敏感。","plugin":["biz-breakeven","盈亏平衡"]},
+        {"kind":"recap","title":"下一步：两周试点","intro":"先验证需求与流程，再谈规模化。","items":[["范围","开放一栋楼的晚间时段，持续两周。"],["指标","关注预约成功率、签到率和实际占用率。"],["决策","若占用率改善且投诉可控，再扩展楼栋。"]]}
+      ]
+    },
+    "sample": {
+      "name":"空白起步与示例", "category":"basic", "title":"一页就能讲清的想法",
+      "description":"一张干净封面、一张空白页和一张可直接替换的互动示例。",
+      "use_case":"熟悉编辑器 · 快速搭课 · 自由编排",
+      "themes":["academic-paper","minimal-ink","executive-slate"],
+      "cover":{"label":"自由编排 / 轻量起步","subtitle":"写下你的主题，或从下一张空白页开始","motif":"folio","mark":"01"},
+      "pages":[
+        {"kind":"blank","title":"空白页"},
+        {"kind":"experiment","title":"示例：让听众先猜一步","intro":"先请大家预测，再拖动参数验证；不需要这页时可以直接删除。","observation":"让听众用一句话说明预测和结果是否相同。","plugin":["taylor-error","泰勒展开与余项"]}
+      ]
+    },
+    "blank": {
+      "name":"空白画布", "category":"basic", "title":"未命名课件",
+      "description":"不添加示例、不预设版式，从一张真正的空白页开始。",
+      "use_case":"自带内容 · 自由设计",
+      "themes":["academic-paper","minimal-ink","midnight-tech","warm-chalk","executive-slate","editorial-sand"],
+      "pages":[{"kind":"blank","title":"空白页"}]
+    }
+  }
+}

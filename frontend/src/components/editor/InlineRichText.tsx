@@ -1,9 +1,207 @@
-import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type ReactNode} from 'react';
+import {createPortal} from 'react-dom';
 import type {SceneNode,SceneParagraph,TextStyle} from '@/document/types';
 import {appendRun,displayParagraphs} from '@/document/richText';
+import {Formula} from '@/components/showcase/Formula';
 import {FONT_FAMILIES} from './fontFamilies';
 import {FormulaPopover} from './FormulaPopover';
 import styles from './ScenePageView.module.css';
+
+const FORMULA_PATTERN = /(?<!\\)\$([^$\n\v]+)(?<!\\)\$/;
+const PURE_SINGLE_FORMULA = /^\s*\$([^$\n\v]+)\$\s*$/;
+const FORMULA_SNIPPETS = [
+  ['分数', String.raw`\frac{a}{b}`],
+  ['矩阵', String.raw`\begin{bmatrix}a & b \\ c & d\end{bmatrix}`],
+  ['上标', 'x^{2}'],
+  ['下标', 'x_{1}'],
+  ['转置', 'A^{T}'],
+  ['求和', String.raw`\sum_{i=1}^{n}`],
+  ['积分', String.raw`\int_a^b`],
+  ['λ', String.raw`\lambda`],
+  ['Σ', String.raw`\Sigma`],
+] as const;
+
+export function nodeHasFormula(node: SceneNode): boolean {
+  return FORMULA_PATTERN.test(node.text ?? '');
+}
+
+function renderMixedFormulaPreview(source: string): ReactNode[] {
+  const lines = source.split('\n');
+  return lines.map((line, lineIndex) => {
+    const parts: ReactNode[] = [];
+    let cursor = 0;
+    for (const match of line.matchAll(/(?<!\\)\$([^$\n\v]+)(?<!\\)\$/g)) {
+      const idx = match.index ?? 0;
+      if (idx > cursor) parts.push(<span key={`t-${cursor}`}>{line.slice(cursor, idx)}</span>);
+      const tex = match[1]!;
+      parts.push(<Formula key={`f-${idx}`} tex={tex} label={tex} />);
+      cursor = idx + match[0].length;
+    }
+    if (cursor < line.length) parts.push(<span key={`t-${cursor}`}>{line.slice(cursor)}</span>);
+    return <div key={lineIndex} className={styles.formulaPreviewLine}>{parts.length ? parts : '\u00a0'}</div>;
+  });
+}
+
+export function FormulaInlineEditor({
+  node,
+  anchorElement,
+  onText,
+  onClose,
+}: {
+  node: SceneNode;
+  anchorElement: HTMLElement | null;
+  onText?: (id: string, text: string, paragraphs?: SceneParagraph[]) => void;
+  onClose?: () => void;
+}) {
+  const rawOriginal = node.text ?? '';
+  const singleMatch = useMemo(() => rawOriginal.match(PURE_SINGLE_FORMULA), [rawOriginal]);
+  const isPureSingle = Boolean(singleMatch);
+  const [draft, setDraft] = useState(() => (singleMatch ? singleMatch[1]! : rawOriginal));
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 24, top: 80 });
+
+  useLayoutEffect(() => {
+    const updatePosition = () => {
+      const rect = anchorElement?.getBoundingClientRect();
+      const panelW = panelRef.current?.offsetWidth ?? 420;
+      const panelH = panelRef.current?.offsetHeight ?? 260;
+      if (!rect) {
+        setPos({
+          left: Math.max(12, Math.round((window.innerWidth - panelW) / 2)),
+          top: Math.max(60, Math.round((window.innerHeight - panelH) / 2)),
+        });
+        return;
+      }
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - panelW - 12));
+      const belowTop = rect.bottom + 10;
+      const aboveTop = rect.top - panelH - 10;
+      const top = belowTop + panelH <= window.innerHeight - 12
+        ? belowTop
+        : Math.max(12, aboveTop);
+      setPos({ left, top });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [anchorElement, draft]);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && !panelRef.current?.contains(target) && !anchorElement?.contains(target)) {
+        onClose?.();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose?.();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [anchorElement, onClose]);
+
+  const previewSource = isPureSingle ? (draft.trim() ? `$${draft.trim()}$` : '') : draft;
+
+  const insertSnippet = (snippet: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setDraft(prev => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${snippet}`);
+      return;
+    }
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const inserted = isPureSingle ? snippet : `$${snippet}$`;
+    const next = draft.slice(0, start) + inserted + draft.slice(end);
+    setDraft(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const caret = start + inserted.length;
+      el.setSelectionRange(caret, caret);
+    });
+  };
+
+  const commit = () => {
+    const nextText = isPureSingle ? (draft.trim() ? `$${draft.trim()}$` : '') : draft;
+    if (nextText !== rawOriginal && nextText.length <= 20000) {
+      const baseParagraphs = displayParagraphs(node);
+      const baseStyle = baseParagraphs[0]?.runs[0]?.style ?? {};
+      const baseAlign = baseParagraphs[0]?.align ?? node.style.align ?? 'left';
+      const nextParagraphs: SceneParagraph[] = nextText.split('\n').map(line => ({
+        text: line,
+        align: baseAlign,
+        runs: line ? [{ text: line, style: { ...baseStyle } }] : [],
+      }));
+      onText?.(node.id, nextText, nextParagraphs);
+    }
+    onClose?.();
+  };
+
+  return createPortal(
+    <div
+      ref={panelRef}
+      className={styles.formulaModalCard}
+      style={{ left: pos.left, top: pos.top }}
+      data-no-pan
+      role="dialog"
+      aria-label="编辑数学公式"
+      onPointerDown={event => event.stopPropagation()}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+          event.preventDefault();
+          commit();
+        }
+      }}
+    >
+      <div className={styles.formulaModalHead}>
+        <div>
+          <strong>公式编辑器</strong>
+          <span>{isPureSingle ? '直接编辑 LaTeX，上方实时预览渲染结果' : '保留 $...$ 包裹公式，支持文本与公式混排'}</span>
+        </div>
+        <button type="button" className={styles.formulaModalClose} aria-label="关闭公式编辑器" onClick={() => onClose?.()}>×</button>
+      </div>
+      <div className={styles.formulaLivePreview} aria-label="公式实时预览">
+        {previewSource.trim() ? renderMixedFormulaPreview(previewSource) : <span className={styles.formulaPreviewEmpty}>输入公式后将在此处实时预览</span>}
+      </div>
+      <div className={styles.formulaSnippetRow} role="group" aria-label="常用公式片段">
+        {FORMULA_SNIPPETS.map(([label, snippet]) => (
+          <button key={label} type="button" onClick={() => insertSnippet(snippet)}>{label}</button>
+        ))}
+      </div>
+      <textarea
+        ref={textareaRef}
+        className={styles.formulaSourceInput}
+        aria-label="LaTeX 公式源码"
+        rows={isPureSingle ? 3 : 4}
+        maxLength={20000}
+        value={draft}
+        onChange={event => setDraft(event.target.value)}
+        placeholder={isPureSingle ? '例如：\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}' : '例如：矩阵 $A = U\\Sigma V^T$ 的奇异值分解'}
+      />
+      <div className={styles.formulaModalFoot}>
+        <small>Ctrl + Enter 快捷保存 · Esc 取消</small>
+        <div className={styles.formulaModalActions}>
+          <button type="button" onClick={() => onClose?.()}>取消</button>
+          <button type="button" className={styles.formulaSaveBtn} onClick={commit}>应用公式</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 const LEGACY_FONT_SIZES=[10,13,16,18,24,32,48];
 const colorHex=(value:string)=>{

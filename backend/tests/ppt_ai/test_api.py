@@ -155,7 +155,7 @@ def test_page_qa_prepares_neighbours_then_asks_vision(app: Any, tmp_path, monkey
     calls = []
 
     def generate(self, task, payload, version, budget, **options):
-        assert self.vision_only
+        assert options["target_role"] == "vision"
         with pytest.raises(ValueError, match='页码'):
             options['validator']({'answer': 'Invalid source.', 'pages': [3]})
         calls.append((payload, options['image_urls']))
@@ -188,7 +188,7 @@ def test_page_qa_prepares_neighbours_then_asks_vision(app: Any, tmp_path, monkey
         assert answered.json()['data']['pages'] == [2, 1]
         payload, images = calls[0]
         assert [p['text'] for p in payload['pages']] == ['Content 1', 'Content 2']
-        assert len(images) == 2 and all(image.startswith('data:image/jpeg;base64,') for image in images)
+        assert len(images) == 1 and images[0].startswith('data:image/jpeg;base64,')
 
 
 def test_plan_task_rate_limit_skips_operation_replay(app: Any, monkeypatch) -> None:

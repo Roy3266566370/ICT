@@ -49,6 +49,9 @@
               "y": {"type": "number"},
               "xParam": {"type": "string", "minLength": 1, "maxLength": 48},
               "yParam": {"type": "string", "minLength": 1, "maxLength": 48},
+              "snap": {"type": "number", "exclusiveMinimum": 0},
+              "ticks": {"type": "array", "maxItems": 40, "items": {"type": "number"}},
+              "color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
               "bounds": {
                 "type": "object",
                 "additionalProperties": false,
@@ -109,10 +112,29 @@
       "required": ["id", "type"],
       "properties": {
         "id": {"type": "string", "minLength": 1, "maxLength": 96},
-        "type": {"enum": ["group", "text", "point", "line", "polyline", "arrow", "polygon", "formula", "rect", "circle", "axes", "curve", "heatmap", "scene3d", "mermaid", "chart"]},
+        "type": {
+          "enum": [
+            "group", "text", "point", "line", "polyline", "arrow", "polygon", "formula", "rect", "circle",
+            "axes", "curve", "heatmap", "scene3d", "mermaid", "chart",
+            "vector", "function-plot", "area-under-curve", "transform-grid", "unit-shape", "scatter", "distribution",
+            "step-flow", "array-viz", "graph-viz", "force-diagram", "circuit"
+          ]
+        },
         "binding": {"type": ["string", "null"], "maxLength": 96},
         "x": {"type": "number"}, "y": {"type": "number"},
         "w": {"type": "number", "minimum": 0}, "h": {"type": "number", "minimum": 0},
+        "rx": {"type": "number", "minimum": 0},
+        "box": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "w", "h"],
+          "properties": {
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "w": {"type": "number", "minimum": 0},
+            "h": {"type": "number", "minimum": 0}
+          }
+        },
         "x1": {"type": "number"}, "y1": {"type": "number"},
         "x2": {"type": "number"}, "y2": {"type": "number"},
         "cx": {"type": "number"}, "cy": {"type": "number"},
@@ -124,6 +146,99 @@
         "series": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/$defs/point"}},
         "x_min": {"type": "number"}, "x_max": {"type": "number"},
         "y_min": {"type": "number"}, "y_max": {"type": "number"},
+        "grid": {"type": "boolean"},
+        "x_label": {"type": "string", "maxLength": 48},
+        "y_label": {"type": "string", "maxLength": 48},
+        "matrix": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": {
+            "oneOf": [
+              {"type": "number"},
+              {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+            ]
+          }
+        },
+        "grid_range": {"type": "number", "minimum": 1, "maximum": 12},
+        "show_base": {"type": "boolean"},
+        "shape": {"enum": ["square", "circle"]},
+        "show_area": {"type": "boolean"},
+        "from": {"$ref": "#/$defs/point"},
+        "to": {"$ref": "#/$defs/point"},
+        "color": {"type": "string", "pattern": "^(#[0-9a-fA-F]{6}|transparent|none)$"},
+        "dashed": {"type": "boolean"},
+        "baseline": {"type": "number"},
+        "fitLine": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/point"}},
+        "mean": {"type": "number"},
+        "shade": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}},
+        "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "maxLength": 64}},
+        "activeIndex": {"type": "integer", "minimum": 0, "maximum": 11},
+        "items": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": ["number", "string"]}},
+        "activeIndices": {"type": "array", "maxItems": 32, "items": {"type": "integer", "minimum": 0}},
+        "sortedIndices": {"type": "array", "maxItems": 32, "items": {"type": "integer", "minimum": 0}},
+        "nodes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "x", "y"],
+            "properties": {
+              "id": {"type": "string", "maxLength": 48},
+              "label": {"type": "string", "maxLength": 48},
+              "x": {"type": "number"},
+              "y": {"type": "number"},
+              "state": {"enum": ["idle", "visited", "active"]}
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {"type": "string", "maxLength": 48},
+              "to": {"type": "string", "maxLength": 48},
+              "weight": {"type": ["number", "string"]},
+              "state": {"enum": ["idle", "selected", "active"]}
+            }
+          }
+        },
+        "bodyLabel": {"type": "string", "maxLength": 24},
+        "forces": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dx", "dy"],
+            "properties": {
+              "label": {"type": "string", "maxLength": 32},
+              "dx": {"type": "number"},
+              "dy": {"type": "number"},
+              "color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}
+            }
+          }
+        },
+        "elements": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "label"],
+            "properties": {
+              "kind": {"enum": ["source", "resistor", "capacitor", "inductor", "switch"]},
+              "label": {"type": "string", "maxLength": 24},
+              "value": {"type": "string", "maxLength": 32}
+            }
+          }
+        },
+        "currentLabel": {"type": "string", "maxLength": 64},
         "ticks": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/point"}},
         "cells": {"type": "array", "maxItems": 10000, "items": {"type": "array", "items": {"type": "number"}}},
         "rows": {"type": "array", "maxItems": 500, "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}}},

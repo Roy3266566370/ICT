@@ -1,5 +1,5 @@
-import { createPortal, flushSync } from 'react-dom';
-import {useCallback,useEffect,useRef,useState,useSyncExternalStore,type Dispatch,type PointerEvent as ReactPointerEvent,type SetStateAction} from 'react';
+import { createPortal } from 'react-dom';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExternalStore,type Dispatch,type PointerEvent as ReactPointerEvent,type SetStateAction} from 'react';
 import {useQueryClient} from '@tanstack/react-query';
 import type {MaterialDetail} from '@/api/types';
 import {getDocument,prepareDocumentPage,reinteractDocumentPage,createSceneDiagram} from '@/api/documents';
@@ -10,27 +10,32 @@ import {newNode,patchNodes,distributeNodes} from '@/document/model';
 import {applySlideLayout,isImagePlaceholder,isImagePlaceholderHint,isLayoutDecoration,layoutNodes,SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
 import {SHAPE_CATALOG} from '@/document/shapeCatalog';
 import type {DeckTheme,SceneNode,ScenePage,NodePatch,NodeInteraction,SceneParagraph,TextStyle} from '@/document/types';
+import {DEFAULT_PAGE_TRANSITION_MS} from '@/document/pageTransitions';
+import {useReducedMotion} from '@/hooks/useMotionPreference';
 import type {ISpec} from '@/ispec/types';
-import {ZoomControl} from '@/components/ui/ZoomControl';
 import {fitZoom,wheelZoom} from '@/components/ui/zoom';
+import {pageUrl} from '@/components/presentation/pageUrls';
 import {workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
 import {ScenePageView} from './ScenePageView';
 import {NodeProperties} from './NodeProperties';
 import {FormulaPopover} from './FormulaPopover';
 import {EditorIcon} from './EditorIcons';
-import {DataInsertPopover,EditorPopover,ShapeInsertPopover,ShortcutHelp} from './InsertPopovers';
+import {DataInsertPopover,EditorPopover,ShapeInsertPopover} from './InsertPopovers';
+import {EditorFooterBar} from './EditorFooterBar';
 import {ImageCropOverlay} from './ImageCropOverlay';
 import {FloatingFormatBar} from './FloatingFormatBar';
 import {NewPageModal} from './NewPageModal';
 import {WorkshopPluginPicker,type WorkshopPluginSelection} from './WorkshopPluginPicker';
 import {groupResize,intersects,rotatedBounds,rotatedBox,rotateSelection,snapAxis,type Box,type GapGuide} from './canvasGestures';
 import styles from './FreeDeckEditor.module.css';
+import transitionStyles from '../presentation/SlideTransition.module.css';
 
 interface Props {
   materialId:string;controller:DocumentController;material:MaterialDetail;
   activePageNo:number;onSelectPage:(pageNo:number)=>void;
   zoom:number|'fit';onZoom:Dispatch<SetStateAction<number|'fit'>>;
   headerActionsHost?: HTMLElement | null;
+  onGenerateLab?: () => void;
 }
 interface Drag {kind:'move'|'resize'|'rotate';direction:string;startX:number;startY:number;nodes:SceneNode[];box:Box;preview:Record<string,Partial<SceneNode>>;editOnClickTextId?:string;moved?:boolean;}
 interface Drawing {start:{x:number;y:number};selection:string[];box:Box;clicked?:string}
@@ -45,7 +50,12 @@ const preparationStage=(page:ScenePage)=>{
   return status==='ready'&&page.native_fallback?page.preparation?.fallback_status??status:status;
 };
 
-export function FreeDeckEditor({materialId,controller,material,activePageNo,onSelectPage:selectPage,zoom,onZoom:setZoom,headerActionsHost}:Props){
+function clearTransitionPreview(layer:HTMLDivElement|null){
+  layer?.removeAttribute('data-transition');
+  layer?.style.removeProperty('animation-duration');
+}
+
+export function FreeDeckEditor({materialId,controller,material,activePageNo,onSelectPage:selectPage,zoom,onZoom:setZoom,headerActionsHost,onGenerateLab}:Props){
   const state=useSyncExternalStore(controller.subscribe,controller.getSnapshot);const document=state.document;
   const queryClient=useQueryClient();
   // 材料详情缓存键带账号 scope：退出/切换账号时由 bootstrap 的 scope 监听统一清理
@@ -53,6 +63,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const page=document.pages.find(p=>p.page_no===activePageNo)??document.pages[0]!;
   const pageIndex=document.pages.indexOf(page);
   const [selection,setSelected]=useState<string[]>([]);const [editingId,setEditingId]=useState<string|null>(null);
+  const [activeWorkshopId,setActiveWorkshopId]=useState<string|null>(null);
   const [isolatedObject,setIsolatedObject]=useState<string|null>(null);
   const clipboard=useRef<{token:string;pageNo:number;nodes:SceneNode[];text:string}|null>(null);
   const currentPageNo=useRef(page.page_no);
@@ -73,7 +84,6 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const dataButton=useRef<HTMLButtonElement>(null);
   const helpButton=useRef<HTMLButtonElement>(null);
   const editorRoot=useRef<HTMLDivElement>(null);
-  const [pageInspector,setPageInspector]=useState<'page'|'master'>('page');
   const [relayoutOpen,setRelayoutOpen]=useState(false);
   const [newPageAfter,setNewPageAfter]=useState<number|null>(null);
   const [cropId,setCropId]=useState<string|null>(null);
@@ -87,21 +97,81 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const [panMode,setPanMode]=useState(false);const [spaceHeld,setSpaceHeld]=useState(false);const spaceRef=useRef(false);
   const [panning,setPanning]=useState(false);const panRef=useRef<{x:number;y:number;left:number;top:number}|null>(null);
   const [reference,setReference]=useState(false);const [retry,setRetry]=useState(0);const retryUsed=useRef(0);const [message,setMessage]=useState('');
+  const [railOpen,setRailOpen]=useState<boolean>(()=>{
+    try{return window.localStorage.getItem('wanxiang.editor.railOpen')!=='false';}catch{return true;}
+  });
+  const toggleRail=useCallback((next?:boolean)=>{
+    setRailOpen(prev=>{
+      const resolved=typeof next==='boolean'?next:!prev;
+      try{window.localStorage.setItem('wanxiang.editor.railOpen',String(resolved));}catch{/* ignore */}
+      return resolved;
+    });
+  },[]);
+  const [inspectorOpen,setInspectorOpen]=useState<boolean>(()=>{
+    try{return window.localStorage.getItem('wanxiang.editor.inspectorOpen')!=='false';}catch{return true;}
+  });
+  const toggleInspector=useCallback((next?:boolean)=>{
+    setInspectorOpen(prev=>{
+      const resolved=typeof next==='boolean'?next:!prev;
+      try{window.localStorage.setItem('wanxiang.editor.inspectorOpen',String(resolved));}catch{/* ignore */}
+      return resolved;
+    });
+  },[]);
   const [pluginPickerOpen,setPluginPickerOpen]=useState(false);
   const [reinteracting,setReinteracting]=useState(false);const [online,setOnline]=useState(()=>typeof navigator==='undefined'||navigator.onLine);
   const viewport=useRef<HTMLDivElement>(null);const frame=useRef<HTMLDivElement>(null);const rail=useRef<HTMLDivElement>(null);
-  const drag=useRef<Drag|null>(null);const file=useRef<HTMLInputElement>(null);
+  const transitionLayer=useRef<HTMLDivElement>(null);
+  const reducedMotion=useReducedMotion();
+  const drag=useRef<Drag|null>(null);const file=useRef<HTMLInputElement>(null);const pendingSelection=useRef<string[]|null>(null);
   const lastTap=useRef<{id:string;time:number;x:number;y:number}|null>(null);
   const [area,setArea]=useState({width:1050,height:680});const status=page.preparation?.status??'unprepared';
   const stage=preparationStage(page);
   const nextPage=document.pages[pageIndex+1];
   const nextStage=nextPage&&preparationStage(nextPage);
   const ready=status==='ready';const canEdit=ready&&!reinteracting;
+  useLayoutEffect(()=>{clearTransitionPreview(transitionLayer.current);},[page.page_no,ready,reducedMotion]);
+
+  const playTransitionPreview=()=>{
+    const layer=transitionLayer.current;
+    const transition=page.transition;
+    if(!layer||!transition||transition.kind==='none'||reducedMotion)return;
+    clearTransitionPreview(layer);
+    // Commit the cleared animation so another click can replay the same effect.
+    void layer.offsetWidth;
+    layer.style.animationDuration=`${transition.duration_ms??DEFAULT_PAGE_TRANSITION_MS}ms`;
+    layer.dataset.transition=transition.kind;
+  };
   const fit=fitZoom(area,{...page,width:page.width*(reference?2:1)},reference?64:80,.15,1.7);
+  const fitWidth=Math.max(.25,Math.min(4,(area.width-(reference?64:80))/Math.max(1,page.width*(reference?2:1))));
   const scale=zoom==='fit'?fit:zoom;
-  const displayWidth=page.width*scale*(reference?2:1)+(reference?64:80);
-  const canPan=displayWidth>area.width+1||page.height*scale+80>area.height+1;
+  const [zoomAnim,setZoomAnim]=useState(false);
+  const zoomAnimTimer=useRef<number|null>(null);
+  useEffect(()=>()=>{if(zoomAnimTimer.current!==null)window.clearTimeout(zoomAnimTimer.current);},[]);
+  const handleFooterZoom=useCallback((next:number|'fit',animate=false)=>{
+    if(animate&&!reducedMotion){
+      setZoomAnim(true);
+      if(zoomAnimTimer.current!==null)window.clearTimeout(zoomAnimTimer.current);
+      zoomAnimTimer.current=window.setTimeout(()=>{setZoomAnim(false);zoomAnimTimer.current=null;},190);
+    }
+    setZoom(next);
+    // 即使当前已经是 fit 模式，点击“适应页面”也强制将视口归位居中
+    if(next==='fit'){
+      window.requestAnimationFrame(()=>{
+        const node=viewport.current;
+        if(!node)return;
+        node.scrollLeft=Math.max(0,Math.round((node.scrollWidth-node.clientWidth)/2));
+        node.scrollTop=Math.max(0,Math.round((node.scrollHeight-node.clientHeight)/2));
+      });
+    }
+  },[reducedMotion,setZoom]);
+  const isFitView=zoom==='fit';
+  const freeMarginX=isFitView?0:Math.max(280,Math.round(area.width*0.45));
+  const freeMarginY=isFitView?0:Math.max(200,Math.round(area.height*0.45));
+  const displayWidth=isFitView?undefined:Math.round(page.width*scale*(reference?2:1)+(reference?24:0)+freeMarginX*2);
+  const displayHeight=isFitView?undefined:Math.round(page.height*scale+freeMarginY*2);
+  const canPan=!isFitView&&((displayWidth??0)>area.width+1||(displayHeight??0)>area.height+1);
   const source=page.source_page_no===null?undefined:material.slides.find(p=>p.page_no===(page.source_page_no??page.page_no));
+  const referenceImage=pageUrl(source?.source_image_url??source?.image_url??null);
   const groupIds=new Set(page.nodes.filter(n=>selection.includes(n.id)&&n.id!==isolatedObject).map(n=>n.group_id).filter(Boolean));
   const selected=page.nodes.filter(n=>!n.deleted&&(selection.includes(n.id)||
     (n.group_id&&groupIds.has(n.group_id)&&!n.hidden))).map(n=>n.id);
@@ -128,6 +198,27 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     window.addEventListener('resize',measure);
     return()=>{observer.disconnect();window.removeEventListener('resize',measure);};
   },[]);
+  const prevScrollAnchor=useRef<{pageNo:number;scale:number;reference:boolean;isFit:boolean;cx:number;cy:number}|null>(null);
+  useLayoutEffect(()=>{
+    const node=viewport.current;
+    if(!node||area.width<=0||area.height<=0)return;
+    const prev=prevScrollAnchor.current;
+    // 回到适应页面、首次加载、切页或切换原稿对照时，始终重新居中视口
+    if(isFitView||!prev||prev.pageNo!==page.page_no||prev.reference!==reference){
+      node.scrollLeft=Math.max(0,Math.round((node.scrollWidth-node.clientWidth)/2));
+      node.scrollTop=Math.max(0,Math.round((node.scrollHeight-node.clientHeight)/2));
+    }else if(prev.scale>0&&Math.abs(prev.scale-scale)>1e-4){
+      // 非适应态下同一页缩放时，保持当前视野中心不变
+      const ratio=scale/prev.scale;
+      const oldCenterX=node.scrollLeft+node.clientWidth/2-prev.cx;
+      const oldCenterY=node.scrollTop+node.clientHeight/2-prev.cy;
+      const nextCenterX=node.scrollWidth/2;
+      const nextCenterY=node.scrollHeight/2;
+      node.scrollLeft=Math.max(0,Math.round(nextCenterX+oldCenterX*ratio-node.clientWidth/2));
+      node.scrollTop=Math.max(0,Math.round(nextCenterY+oldCenterY*ratio-node.clientHeight/2));
+    }
+    prevScrollAnchor.current={pageNo:page.page_no,scale,reference,isFit:isFitView,cx:node.scrollWidth/2,cy:node.scrollHeight/2};
+  },[page.page_no,scale,reference,isFitView,displayWidth,displayHeight,area.width,area.height]);
   useEffect(()=>{
     const node=viewport.current;if(!node)return;
     const onWheel=(event:WheelEvent)=>{
@@ -155,11 +246,39 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     if(tab==='pages')rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
   },[page.page_no,tab]);
   useEffect(()=>{
-    setSelected([]);setEditingId(null);setIsolatedObject(null);setPreview({});setGuides({});setReference(false);
+    if(pendingSelection.current){setSelected(pendingSelection.current);pendingSelection.current=null;}else setSelected([]);
+    setActiveWorkshopId(null);setEditingId(null);setIsolatedObject(null);setPreview({});setGuides({});
     setDrawBox(null);setPluginPickerOpen(false);setContextMenu(null);setPopover(null);setCropId(null);setRelayoutOpen(false);setNewPageAfter(null);
     setPageMenuFor(current=>current===page.page_no?current:null);
     drawing.current=null;drag.current=null;setMovingObject(false);lastTap.current=null;
   },[page.page_no]);
+  // 翻页时保持原稿对照状态，仅当目标页没有原稿图（如新建空白页）时才自动关闭
+  useEffect(()=>{
+    if(reference&&!referenceImage)setReference(false);
+  },[reference,referenceImage]);
+  const referenceSidebarsRef=useRef<{rail:boolean;inspector:boolean}|null>(null);
+  const toggleReference=useCallback(()=>{
+    setEditingId(null);
+    setReference(prev=>{
+      const next=!prev;
+      if(next){
+        // 画布区较窄时开启原稿对照，临时收起左右侧栏让双页并排更清晰，关闭时自动恢复
+        if(area.width<1120&&(railOpen||inspectorOpen)){
+          referenceSidebarsRef.current={rail:railOpen,inspector:inspectorOpen};
+          if(railOpen)setRailOpen(false);
+          if(inspectorOpen)setInspectorOpen(false);
+        }else{
+          referenceSidebarsRef.current=null;
+        }
+      }else if(referenceSidebarsRef.current){
+        const saved=referenceSidebarsRef.current;
+        referenceSidebarsRef.current=null;
+        if(saved.rail)setRailOpen(true);
+        if(saved.inspector)setInspectorOpen(true);
+      }
+      return next;
+    });
+  },[area.width,inspectorOpen,railOpen]);
   useEffect(()=>{
     if(pageMenuFor===null)return;
     const close=(e:PointerEvent)=>{if(!(e.target as Element).closest('[data-page-menu]'))setPageMenuFor(null);};
@@ -223,7 +342,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       next={...next,pages:next.pages.map(p=>p.page_no===page.page_no?{...p,modified:true,nodes:[...p.nodes,copy]}:p)};}
     controller.replace(next);setSelected(ids);setEditingId(null);
   };
-  const remove=()=>{if(canEdit){controller.patch(page.page_no,unlocked.map(n=>n.id),{deleted:true});setSelected([]);setEditingId(null);}};
+  const remove=()=>{if(canEdit){controller.patch(page.page_no,unlocked.map(n=>n.id),{deleted:true});setSelected([]);setEditingId(null);setActiveWorkshopId(null);}};
   const groupSelection=(ungroup:boolean)=>{
     if(!canEdit||!unlocked.length||(!ungroup&&unlocked.length<2))return;
     controller.patch(page.page_no,unlocked.map(n=>n.id),{group_id:ungroup?null:identifier()});
@@ -292,22 +411,50 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     setSelected([node.id]);
     setEditingId(null);
   };
-  const addWorkshopPlugin = (entry: WorkshopPluginSelection) => {
+  const addWorkshopPlugin = (entry: WorkshopPluginSelection, placement: 'current' | 'new-page' = 'current') => {
     if (!canEdit) return;
-    const node = newNode(page, identifier(), 'workshop_plugin');
-    node.name = [...entry.name].slice(0, 100).join('');
-    node.workshop_plugin = 'work_id' in entry ? {
-      template_kind: entry.kind,
-      title: entry.name,
-      category: entry.category,
-      work_id: entry.work_id,
-      doc: entry.doc,
-    } : workshopPluginConfigForTemplate(entry);
+    const configure = (node: ReturnType<typeof newNode>) => {
+      node.name = [...entry.name].slice(0, 100).join('');
+      node.workshop_plugin = 'work_id' in entry ? {
+        template_kind: entry.kind,
+        title: entry.name,
+        category: entry.category,
+        work_id: entry.work_id,
+        doc: entry.doc,
+      } : workshopPluginConfigForTemplate(entry);
+      return node;
+    };
+    if (placement === 'new-page') {
+      const createdPageNo = controller.addPage(page.page_no, 'blank');
+      const createdPage = controller.getSnapshot().document.pages.find(item => item.page_no === createdPageNo);
+      if (!createdPage) return;
+      const node = configure(newNode(createdPage, identifier(), 'workshop_plugin'));
+      const aspect = 1.75;
+      const maxWidth = createdPage.width * 0.88;
+      const maxHeight = createdPage.height * 0.84;
+      node.width = Math.round(maxWidth);
+      node.height = Math.round(node.width / aspect);
+      if (node.height > maxHeight) {
+        node.height = Math.round(maxHeight);
+        node.width = Math.round(node.height * aspect);
+      }
+      node.x = Math.round((createdPage.width - node.width) / 2);
+      node.y = Math.round((createdPage.height - node.height) / 2);
+      controller.add(createdPageNo, node);
+      pendingSelection.current = [node.id];
+      selectPage(createdPageNo);
+      setEditingId(null);
+      setPluginPickerOpen(false);
+      setMessage(`已新建实验页并插入「${entry.name}」。`);
+      return;
+    }
+    const node = configure(newNode(page, identifier(), 'workshop_plugin'));
     controller.add(page.page_no, node);
     setSelected([node.id]);
+    setActiveWorkshopId(null);
     setEditingId(null);
     setPluginPickerOpen(false);
-    setMessage(`已插入定象坊插件「${entry.name}」，可拖动位置或在演示态直接操作。`);
+    setMessage(`已插入定象坊插件「${entry.name}」：单击拖动排版，双击进入内部实验。`);
   };
   const generateDiagram=async(id:string,text:string,ai:boolean)=>{
     const pageNo=page.page_no;
@@ -475,10 +622,20 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       controller.getSnapshot().document));
   };
   const distribute=(axis:'h'|'v')=>{if(canEdit&&unlocked.length>=3)controller.replace(distributeNodes(controller.getSnapshot().document,page.page_no,unlocked.map(n=>n.id),axis),`distribute.${axis}`);};
+  const fillWorkshopPlugin=()=>{
+    if(!canEdit||primary?.type!=='workshop_plugin'||primary.locked)return;
+    controller.patch(page.page_no,[primary.id],{x:0,y:0,width:page.width,height:page.height,rotation:0},'workshop.fill');
+  };
   const point=(e:{clientX:number;clientY:number})=>{const rect=frame.current!.getBoundingClientRect();return {x:(e.clientX-rect.left)/scale,y:(e.clientY-rect.top)/scale};};
   const panDown=(e:ReactPointerEvent<HTMLDivElement>)=>{
-    if(!canPan||(e.button!==0&&e.button!==1)||!(panMode||spaceRef.current||e.button===1))return;
-    if((e.target as Element).closest('input,textarea,select,button,a,[contenteditable=true]'))return;
+    if(!canPan||(e.button!==0&&e.button!==1))return;
+    const target=e.target as Element;
+    if(target.closest('input,textarea,select,button,a,[contenteditable=true],[data-editor-control]'))return;
+    const insideSlide=Boolean(frame.current?.contains(target));
+    // 支持：1) 开启平移模式/按住空格/鼠标中键在任意处拖动；2) 在幻灯片外围灰色画板空白处按左键直接拖动页面
+    const explicitPan=panMode||spaceRef.current||e.button===1;
+    const outerCanvasDrag=e.button===0&&!insideSlide&&!cropId&&!painter;
+    if(!explicitPan&&!outerCanvasDrag)return;
     const node=e.currentTarget;
     panRef.current={x:e.clientX,y:e.clientY,left:node.scrollLeft,top:node.scrollTop};
     setPanning(true);node.setPointerCapture(e.pointerId);e.preventDefault();
@@ -496,11 +653,17 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const begin=(e:ReactPointerEvent<HTMLDivElement>)=>{
     if(panMode||spaceRef.current||cropId)return;
     if(!canEdit||e.button!==0||(e.target as Element).closest('textarea,input,select,button,a,[contenteditable=true],[data-editor-control]'))return;
-    const handle=(e.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle;
     const target=e.target as Element;
+    // 在幻灯片外围灰色空白区点击时，放行给 viewport 的 panDown 直接拖动画布（不拦截做框选）
+    if(frame.current&&!frame.current.contains(target)){
+      setSelected([]);setEditingId(null);setIsolatedObject(null);
+      return;
+    }
+    const handle=target.closest<HTMLElement>('[data-handle]')?.dataset.handle;
     const id=target.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId??
       (target.matches('[data-vector-select]')?target.closest<SVGSVGElement>('[data-vector-node]')?.dataset.vectorNode:undefined);
     const fallbackNode=id?page.nodes.find(n=>n.id===id):undefined;
+    if(!handle&&activeWorkshopId&&id!==activeWorkshopId)setActiveWorkshopId(null);
     if(painter&&fallbackNode&&!fallbackNode.locked&&!page.preparation?.frozen_ids?.includes(fallbackNode.id)){
       controller.patch(page.page_no,[fallbackNode.id],{style:painter.style});
       setSelected([fallbackNode.id]);setEditingId(null);
@@ -626,10 +789,24 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   };
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{
+      const inField=!!(e.target as Element)?.closest('input,textarea,select,[contenteditable=true]');
       if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();void controller.save();return;}
-      if((e.target as Element)?.closest('input,textarea,select,[contenteditable=true]'))return;
-      if(e.key==='Escape'){if(contextMenu){setContextMenu(null);return;}if(painter){setPainter(null);setMessage('');return;}
+      if(!inField&&!editingId&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='b'){
+        e.preventDefault();toggleRail();return;
+      }
+      if(!inField&&!editingId&&e.key==='PageUp'){
+        const previous=document.pages[pageIndex-1];
+        if(previous){e.preventDefault();selectPage(previous.page_no);}
+        return;
+      }
+      if(!inField&&!editingId&&e.key==='PageDown'){
+        if(nextPage){e.preventDefault();selectPage(nextPage.page_no);}
+        return;
+      }
+      if(e.key==='Escape'){if(contextMenu){setContextMenu(null);return;}if(painter){setPainter(null);setMessage('');return;}if(activeWorkshopId){setActiveWorkshopId(null);return;}
+      if(inField)return;
         setEditingId(null);setSelected([]);setIsolatedObject(null);setDrawBox(null);drawing.current=null;end(true);return;}
+      if(inField)return;
       if(!reinteracting&&(e.ctrlKey||e.metaKey)&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();e.shiftKey||e.key.toLowerCase()==='y'?controller.redo():controller.undo();return;}
       if(!canEdit)return;
       if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='c'){e.preventDefault();startPainter();return;}
@@ -671,13 +848,28 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       if(Object.keys(patch).length)controller.patch(page.page_no,[id],patch,`grow.${id}`);
     });
   },[controller,page.page_no,scale]);
-  // 画布内输入结束、或在右侧面板改文字后，内容超过框高就自动撑高（400ms 去抖，避免逐字触发）。
+  // 仅当选中文本框的文字内容或字号/字体/行高确实发生变化时才自动撑高，避免单纯点击选中原稿文本框就误改页面状态
+  const prevTextMetricsRef=useRef<{id:string;text:string;fontSize?:number;fontFamily?:string;lineHeight?:number}|null>(null);
   useEffect(()=>{
     const node=primary;
-    if(!node||node.type!=='text'||editingId===node.id)return;
-    const timer=setTimeout(()=>growText(node.id),400);
+    if(!node||node.type!=='text'){prevTextMetricsRef.current=null;return;}
+    const cur={id:node.id,text:node.text,fontSize:node.style.font_size,fontFamily:node.style.font_family,lineHeight:node.style.line_height};
+    const prev=prevTextMetricsRef.current;
+    if(editingId===node.id){
+      if(!prev||prev.id!==node.id)prevTextMetricsRef.current=cur;
+      return;
+    }
+    const changed=Boolean(
+      prev&&prev.id===node.id&&(
+        prev.text!==cur.text||prev.fontSize!==cur.fontSize||
+        prev.fontFamily!==cur.fontFamily||prev.lineHeight!==cur.lineHeight
+      ),
+    );
+    prevTextMetricsRef.current=cur;
+    if(!changed)return;
+    const timer=setTimeout(()=>growText(node.id),250);
     return ()=>clearTimeout(timer);
-  }, [primary, editingId, growText]);
+  },[primary,editingId,growText]);
   const recover=async(mode:'merge'|'local'|'server')=>{try{const remote=await getDocument(materialId);if(mode==='server')controller.loadServer(remote);else controller.mergeServer(remote,mode==='local');}catch(error){setMessage(errorMessage(error));}};
   const autoSpecs=((material.ispecs??[]) as ISpec[]).filter(spec=>spec.anchor?.page===page.page_no||
     spec.parameters?.some(parameter=>parameter.source?.page===page.page_no));
@@ -745,6 +937,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       </div>
       <div className={styles.toolGroup}>
         <button type="button" className={styles.featurePrimary} onClick={()=>{closePopover();setPluginPickerOpen(true);}} disabled={!canEdit}><EditorIcon name="plugin"/>插入定象坊插件</button>
+        {onGenerateLab && <button type="button" className={styles.featureSecondary} onClick={()=>{closePopover();onGenerateLab();}} disabled={!canEdit}><span aria-hidden="true">✦</span>生成实验</button>}
       </div>
       <input type="file" accept="image/png,image/jpeg,image/webp" ref={file} hidden onChange={e=>{
         const image=e.target.files?.[0],id=replacement.current,slotId=imageSlot.current;
@@ -759,9 +952,11 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       {state.conflict?<><button onClick={()=>void recover('merge')}>合并最新修改</button><button onClick={()=>void recover('local')}>使用本机冲突项</button><button onClick={()=>void recover('server')}>放弃草稿并载入服务端</button></>:
         state.error?<button onClick={()=>void controller.save()}>重试同步</button>:null}{message&&<button onClick={()=>setMessage('')} aria-label="关闭提示">×</button>}</div>}
     <div className={styles.workspace}>
-      <aside className={styles.rail}><div className={styles.tabs}><button aria-pressed={tab==='pages'} onClick={()=>setTab('pages')}>页面</button><button aria-pressed={tab==='layers'} onClick={()=>setTab('layers')}>图层</button>
+      {railOpen&&<aside className={styles.rail}><div className={styles.tabs}><button aria-pressed={tab==='pages'} onClick={()=>setTab('pages')}>页面</button><button aria-pressed={tab==='layers'} onClick={()=>setTab('layers')}>图层</button>
         {tab==='pages'&&<button type="button" className={styles.addPage} aria-label="新建页面" title="新建页面（可选颜色与版式）"
-          onClick={()=>setNewPageAfter(page.page_no)} disabled={reinteracting}>＋</button>}</div>
+          onClick={()=>setNewPageAfter(page.page_no)} disabled={reinteracting}>＋</button>}
+        <button type="button" className={styles.railCollapseBtn} aria-label="隐藏页面与图层栏" title="隐藏左侧页面栏"
+          onClick={()=>toggleRail(false)}>⟨</button></div>
         <div ref={rail} className={styles.railBody}>{tab==='pages'?document.pages.map((p,index)=>{
           const original=sourceFor(p);
           return <div key={p.page_no} className={styles.thumbWrap}>
@@ -796,8 +991,11 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
             <button aria-label={`${node.hidden?'显示':'隐藏'}图层 ${label}`} onClick={()=>controller.patch(page.page_no,[node.id],{hidden:!node.hidden})} disabled={!canEdit}>{node.hidden?'◌':'◉'}</button>
             <button aria-label={`${node.locked?'解锁':'锁定'}图层 ${label}`} onClick={()=>controller.patch(page.page_no,[node.id],{locked:!node.locked})} disabled={!canEdit}>{node.locked?'🔒':'🔓'}</button>
           </div>;})}</div>
-      </aside>
+      </aside>}
       <main className={styles.main}>
+        {!railOpen&&<button type="button" className={styles.railExpandTab}
+          aria-label="展开页面与图层栏" title="展开左侧页面与图层栏"
+          onClick={()=>toggleRail(true)}>{tab==='pages'?'页面':'图层'} ⟩</button>}
         {(ready&&stage==='failed')&&<div className={styles.canvasChips}>
           {ready&&stage==='failed'&&<button className={styles.retryLayers} onClick={()=>setRetry(n=>n+1)}>重试复杂图层</button>}
         </div>}
@@ -821,7 +1019,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
           }}
           onPointerDown={panDown} onPointerMove={panMove} onPointerUp={panEnd} onPointerCancel={panEnd}>
           <div className={styles.workarea} data-comparing={reference}
-            style={zoom==='fit'?undefined:{minWidth:displayWidth,minHeight:page.height*scale+80}}
+            style={displayWidth!==undefined&&displayHeight!==undefined?{width:displayWidth,height:displayHeight}:undefined}
             onPointerDownCapture={e=>{if((e.target as Element).matches('[data-vector-select]')||
               (e.shiftKey&&(e.target as Element).closest('[data-node-id]')))begin(e);}}
             onPointerDown={e=>{if(!(e.target as Element).matches('[data-vector-select]')&&
@@ -832,6 +1030,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
               const id=(e.target as Element).closest<HTMLElement>('[data-node-id]')?.dataset.nodeId??
                 (recent&&Date.now()-recent.time<500&&Math.hypot(e.clientX-recent.x,e.clientY-recent.y)<6?recent.id:undefined);
               const node=page.nodes.find(n=>n.id===id);
+              if(node?.type==='workshop_plugin'&&!node.locked){setSelected([node.id]);setEditingId(null);setActiveWorkshopId(node.id);return;}
               if(node?.group_id&&!node.locked){setSelected([node.id]);setIsolatedObject(node.id);}
               if(node?.type==='image'&&!node.locked){setSelected([node.id]);setCropId(node.id);}
               else if(node&&acceptsText(node)&&!node.locked){setSelected([node.id]);setEditingId(node.id);}
@@ -840,17 +1039,21 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
             onPointerCancel={()=>{drawing.current=null;setDrawBox(null);end(true);}}>
             {reference&&<figure className={styles.referenceFigure} onPointerDown={event=>event.stopPropagation()}>
               <figcaption>原稿</figcaption>
-              <div className={styles.frame} style={{width:page.width*scale,height:page.height*scale}}>
-                <img className={styles.original} src={source?.image_url??undefined} alt={`第 ${pageIndex+1} 页原稿`} draggable={false}/>
+              <div className={styles.frame} data-zoom-anim={zoomAnim||undefined} style={{width:page.width*scale,height:page.height*scale}}>
+                <img className={styles.original} src={referenceImage??undefined} style={source?.source_image_url?{objectFit:'contain'}:undefined} alt={`第 ${pageIndex+1} 页原稿`} draggable={false}/>
               </div>
             </figure>}
-            <div ref={frame} className={styles.frame} style={{width:page.width*scale,height:page.height*scale}} aria-label={`可编辑画布第 ${pageIndex+1} 页`}>
+            <div ref={frame} className={styles.frame} data-zoom-anim={zoomAnim||undefined} style={{width:page.width*scale,height:page.height*scale}} aria-label={`可编辑画布第 ${pageIndex+1} 页`}>
               {reference&&<div className={styles.referenceLabel}>编辑稿</div>}
+              <div className={styles.transitionPreviewViewport}>
+              <div ref={transitionLayer} className={`${styles.transitionPreviewLayer} ${transitionStyles.motion}`}
+                onAnimationEnd={event=>{if(event.target===event.currentTarget)clearTransitionPreview(event.currentTarget);}}>
               {!ready?(source?.image_url?<img className={styles.original} src={source.image_url} alt={`第 ${pageIndex+1} 页原稿预览`} draggable={false}/>:null):
                 <ScenePageView page={page} scale={scale}
                   master={document.theme?{theme:document.theme,index:pageIndex+1,total:document.pages.length}:undefined} editing={canEdit} editingId={editingId} preview={preview} onText={onText} onCompose={onCompose} onTextBlur={closeText} vectorId={primary?.id}
+                  activeWorkshopId={activeWorkshopId} editingSelection={selected}
                   fallbackImageUrl={page.native_fallback && stage !== 'ready' && !page.modified ? source?.image_url ?? undefined : undefined}
-                  onVectorSelect={id=>{setSelected(ids=>ids.includes(id)?ids:[id]);setEditingId(null);}}
+                  onVectorSelect={id=>{setSelected(ids=>ids.includes(id)?ids:[id]);setEditingId(null);if(id!==activeWorkshopId)setActiveWorkshopId(null);}}
                   onVectorPatch={(id, patch,key)=>{
                     if(key==='workshop-preview'&&patch.workshop_plugin)controller.cacheWorkshopPreview(page.page_no,id,patch.workshop_plugin);
                     else controller.patch(page.page_no,[id],patch,key?`${id}.${key}`:'');
@@ -874,7 +1077,10 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                       onStyle={style=>patch({style})} onAlign={align} onDistribute={distribute} onGroup={groupSelection}
                       onDuplicate={duplicate} onDelete={remove} onPainter={startPainter}
                       onCrop={primary?.type==='image'?()=>setCropId(primary.id):undefined}
-                      onReplace={primary?.type==='image'?()=>{replacement.current=primary.id;imageSlot.current=null;file.current?.click();}:undefined}/>}
+                      onReplace={primary?.type==='image'?()=>{replacement.current=primary.id;imageSlot.current=null;file.current?.click();}:undefined}
+                      workshopActive={!!primary&&activeWorkshopId===primary.id}
+                      onWorkshopToggle={primary?.type==='workshop_plugin'?()=>setActiveWorkshopId(current=>current===primary.id?null:primary.id):undefined}
+                      onWorkshopFill={primary?.type==='workshop_plugin'?fillWorkshopPlugin:undefined}/>}
                   {drawBox&&<div className={styles.drawBox} style={{...drawBox,borderWidth:1/scale}}/>}
                   {box&&(shown.length>1||primary?.type!=='vector')&&<div className={styles.selection} style={{left:box.x,top:box.y,width:box.width,height:box.height,
                     transform:shown.length===1?`rotate(${shown[0]!.rotation}deg)`:undefined,borderWidth:1/scale}}>
@@ -886,13 +1092,19 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                     </>}
                   </div>}
                 </ScenePageView>}
+              </div>
+              </div>
             </div>
           </div>
         </div>
         {!ready&&<div className={styles.preparing} role="status">{status==='failed'?page.preparation?.message??'本页对象准备失败':'正在准备本页可编辑对象，首次需要几秒；后续输入和拖动即时显示。'}
           {status==='failed'&&<button onClick={()=>setRetry(n=>n+1)}>重新准备本页</button>}</div>}
+        {!inspectorOpen&&<button type="button" className={styles.inspectorExpandTab}
+          aria-label={primary?'展开对象属性面板':'展开页面设置面板'}
+          title={primary?'展开对象属性':'展开页面设置'}
+          onClick={()=>toggleInspector(true)}>⟨ {primary?'对象属性':'页面设置'}</button>}
       </main>
-      <NodeProperties node={primary} count={selectedNodes.length}
+      {inspectorOpen&&<NodeProperties node={primary} count={selectedNodes.length}
         generating={!!(primary&&generating[primary.id])}
         onDiagramBuild={(text,ai)=>primary?generateDiagram(primary.id,text,ai):undefined}
         pageMeta={{notes:page.notes??'',backgroundColor:page.background_color??document.theme?.palette.background??'#ffffff',backgroundModified:!!page.background_modified,
@@ -915,29 +1127,53 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
           }))});
         }}
         onPatchPage={patchValue=>controller.patchPage(page.page_no,patchValue)}
+        onPreviewTransition={ready&&!reducedMotion?playTransitionPreview:undefined}
         onApplyTransition={()=>{
           const latest=controller.getSnapshot().document;
           controller.replace({...latest,pages:latest.pages.map(slide=>({
             ...slide,modified:true,transition:page.transition??null,
           }))});
         }}
-        pageTab={pageInspector} onPageTab={setPageInspector}
         onAlign={align} onDistribute={distribute} onLayer={layer} onLayerStep={layerStep} onGroup={groupSelection}
         canMoveInside={!!canMoveInside} hasGroup={unlocked.some(node=>!!node.group_id)} unlockedCount={unlocked.length}
         disabled={!canEdit||!!(primary&&page.preparation?.frozen_ids?.includes(primary.id))}
-        onPatch={patch} onDuplicate={duplicate} onDelete={remove}/>
+        onCollapse={()=>toggleInspector(false)}
+        onPatch={patch} onDuplicate={duplicate} onDelete={remove}/>}
     </div>
-    <footer className={styles.footer}>
-      <button ref={helpButton} type="button" className={styles.shortcutButton} aria-expanded={popover==='help'}
-        onClick={()=>togglePopover('help')}><EditorIcon name="help"/>快捷键</button>
-      {popover==='help'&&<EditorPopover anchor={helpButton} label="编辑快捷键" above onClose={closePopover}><ShortcutHelp/></EditorPopover>}
-      <div><button disabled={pageIndex===0} onClick={()=>{const previous=document.pages[pageIndex-1];if(previous)selectPage(previous.page_no);}}>上一页</button><span>{pageIndex+1} / {document.pages.length}</span>
-        <button disabled={!nextPage} onClick={()=>{if(nextPage)selectPage(nextPage.page_no);}}>下一页</button></div>
-      <div className={styles.footerTools}>
-        <button aria-pressed={reference} disabled={!source?.image_url} onClick={()=>{setReference(!reference);setEditingId(null);}}>原稿对照</button>
-        <button aria-pressed={panMode} title="放大后拖动画布；也可按住空格或鼠标中键拖动" onClick={()=>{setPanMode(value=>!value);setEditingId(null);}}>平移</button>
-        <ZoomControl className={styles.zoomControl} value={zoom} fitValue={fit} min={.25} max={4} step={.1} onChange={setZoom}/>
-      </div></footer>
+    <EditorFooterBar
+      pages={document.pages}
+      theme={document.theme}
+      pageIndex={pageIndex}
+      page={page}
+      sourceFor={sourceFor}
+      onSelectPage={selectPage}
+      railOpen={railOpen}
+      onToggleRail={()=>toggleRail()}
+      reference={reference}
+      hasSourceImage={Boolean(referenceImage)}
+      onToggleReference={toggleReference}
+      inspectorOpen={inspectorOpen}
+      onToggleInspector={()=>toggleInspector()}
+      selectedCount={selectedNodes.length}
+      panMode={panMode}
+      onTogglePanMode={()=>{setPanMode(value=>!value);setEditingId(null);}}
+      zoom={zoom}
+      fitValue={fit}
+      fitWidthValue={fitWidth}
+      onZoomChange={handleFooterZoom}
+      saveStatus={{
+        online,
+        dirty:state.dirty,
+        saving:state.saving,
+        conflict:state.conflict,
+        error:state.error,
+      }}
+      onSaveNow={()=>{void controller.save();}}
+      helpOpen={popover==='help'}
+      helpButtonRef={helpButton}
+      onToggleHelp={()=>togglePopover('help')}
+      onCloseHelp={closePopover}
+    />
     {relayoutOpen&&createPortal(<div className={styles.relayoutBackdrop} onClick={()=>setRelayoutOpen(false)}>
       <section className={styles.relayoutPanel} role="dialog" aria-modal="true" aria-label="智能重排"
         onClick={event=>event.stopPropagation()} onKeyDown={event=>{
@@ -973,8 +1209,12 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
         ] as const:[
           ['新建文本框',()=>add('text')],['切换本页版式',()=>setRelayoutOpen(true)],
           ['修改背景色',()=>{
-            flushSync(()=>setPageInspector('page'));
-            editorRoot.current?.querySelector<HTMLInputElement>('[aria-label="页面背景色"]')?.click();
+            if(!inspectorOpen){
+              toggleInspector(true);
+              window.setTimeout(()=>editorRoot.current?.querySelector<HTMLInputElement>('[aria-label="页面背景色"]')?.click(),40);
+            }else{
+              editorRoot.current?.querySelector<HTMLInputElement>('[aria-label="页面背景色"]')?.click();
+            }
           }],
          ] as const),...(clipboard.current?[['粘贴对象',()=>void pasteNodes(clipboard.current!).catch(error=>setMessage(errorMessage(error)))] as const]:[]) ]
           .map(([label,action],index)=><button key={label} type="button" autoFocus={index===0}

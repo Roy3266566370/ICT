@@ -33,6 +33,12 @@ from sqlalchemy.orm import Session
 from ..db.models import ElementRecord, PageRecord
 from ..settings import DATA_DIR
 from .client import PPTAIClient, PPTAIError
+from .lab_recipes import (
+    build_recipe_skeleton_lab,
+    get_deck_recipe_hint,
+    remember_deck_recipe_context,
+    route_page_recipe,
+)
 from .math_recheck import MathRecheckError, build_source_trace, normalize_math_checks, run_deterministic_recheck, select_probe_samples, source_expression_check
 from .contracts import ContractError, validate_view_ast
 from .generated_views import FORBIDDEN_PROGRAM_TOKENS, GeneratedViewError, validate_program_static
@@ -79,6 +85,21 @@ OUTPUT_CONTRACT = """只输出一个 JSON 对象：
  {id,type:'point',x,y,r,style:{fill,opacity}}
  {id,type:'mermaid',x,y,w,h,mermaid:{code:'flowchart LR\\nA[步骤1]-->B[步骤2]',activeNodes:['A']}}  (算法流程/状态机/时序图/架构图优先使用，随 input.step 切换 activeNodes 高亮当前步骤；禁止 click/href/script)
  {id,type:'chart',x,y,w,h,chart:{chartType:'bar|line|area|scatter|pie',title,xLabel,yLabel,categories:['A','B'],series:[{name:'S1',values:[1,2],color:'#c4622d'}],yDomain:[0,5]}}  (统计分布/函数对比/多系列数值变化优先使用，scatter 时 values 为 [[x,y],...]，无需手算柱状图坐标)
+ 【高层数学与教学图元（强烈优先使用，由渲染器自动保证安全区、坐标刻度与标签避让）】
+ {id,type:'axes',box:{x,y,w,h},x_min,x_max,y_min,y_max,x_label,y_label}
+ {id,type:'transform-grid',box:{x,y,w,h},x_min,x_max,y_min,y_max,matrix:[[a,b],[c,d]],grid_range:4}
+ {id,type:'unit-shape',box:{x,y,w,h},x_min,x_max,y_min,y_max,matrix:[[a,b],[c,d]],shape:'square|circle'}
+ {id,type:'vector',box:{x,y,w,h},x_min,x_max,y_min,y_max,from:[0,0],to:[x,y],label:'v',color:'#2563eb'}
+ {id,type:'function-plot',box:{x,y,w,h},x_min,x_max,y_min,y_max,points:[[x,y],...],color:'#2563eb',label:'f(x)'}
+ {id,type:'area-under-curve',box:{x,y,w,h},x_min,x_max,y_min,y_max,points:[[x,y],...],color:'#0f766e',label:'面积'}
+ {id,type:'distribution',box:{x,y,w,h},x_min,x_max,y_min,y_max,points:[[x,y],...],mean:0,shade:[-1,1],color:'#2563eb'}
+ {id,type:'scatter',box:{x,y,w,h},x_min,x_max,y_min,y_max,points:[[x,y],...],fitLine:[[x1,y1],[x2,y2]]}
+ {id,type:'step-flow',box:{x,y,w,h},steps:['步骤1','步骤2','步骤3'],activeIndex:0}
+ {id,type:'array-viz',box:{x,y,w,h},items:[5,2,8,1],activeIndices:[0,1],sortedIndices:[3]}
+ {id,type:'graph-viz',box:{x,y,w,h},nodes:[{id:'A',label:'A',x:0.2,y:0.5,state:'idle|visited|active'}],edges:[{from:'A',to:'B',weight:3,state:'idle|selected|active'}]}
+ {id,type:'force-diagram',cx,cy,bodyLabel:'m',forces:[{label:'mg',dx:0,dy:50,color:'#dc2626'}]}
+ {id,type:'circuit',box:{x,y,w,h},elements:[{kind:'resistor|capacitor',label:'R',value:'4 Ω'}],currentLabel:'I=2A'}
+ 【防复刻硬要求】画布上只放实时读数、坐标与简短图例，严禁把原稿标题或大段正文以淡色文字复刻叠在画布上！
 5. interactions 支持画布直接拖动手柄（强烈建议至少提供 1 个，让用户可以直接在图画上拖动几何点、向量终点、采样点或状态滑标）：
  {type:'drag-handle',id:'h1',label:'拖动提示',x,y,xParam:'可选参数id',yParam:'可选参数id',bounds:{xMin,xMax,yMin,yMax},valueRange:{x:[min,max],y:[min,max]}}
  其中 xParam/yParam 必须来自 params，且至少绑定一个。
@@ -597,7 +618,105 @@ def _node_permission_flags(node_bin: str) -> tuple[str, ...]:
 
 _GRAPHIC_NODE_TYPES = frozenset({
     "rect", "circle", "line", "arrow", "polyline", "polygon", "curve", "point", "mermaid", "chart",
+    "axes", "vector", "function-plot", "area-under-curve", "transform-grid", "unit-shape",
+    "scatter", "distribution", "step-flow", "array-viz", "graph-viz", "force-diagram", "circuit",
 })
+_SELF_LAYOUT_HIGH_LEVEL_TYPES = frozenset({
+    "axes", "vector", "function-plot", "area-under-curve", "transform-grid", "unit-shape",
+    "scatter", "distribution", "step-flow", "array-viz", "graph-viz", "force-diagram", "circuit",
+    "chart", "mermaid",
+})
+
+_SHORT_HEX_RE = re.compile(r"(['\"])#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])\1")
+_RGB_LITERAL_RE = re.compile(r"(['\"])rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)\1", re.I)
+
+
+def _auto_repair_program_colors(program: str) -> str:
+    """本地确定性修复常见颜色写法（#RGB -> #RRGGBB、rgb(...) -> #RRGGBB），避免白白触发整次模型重试。"""
+    fixed = _SHORT_HEX_RE.sub(lambda m: f"{m.group(1)}#{m.group(2)*2}{m.group(3)*2}{m.group(4)*2}{m.group(1)}", program)
+
+    def _rgb_to_hex(m: re.Match[str]) -> str:
+        r = max(0, min(255, int(m.group(2))))
+        g = max(0, min(255, int(m.group(3))))
+        b = max(0, min(255, int(m.group(4))))
+        return f"{m.group(1)}#{r:02x}{g:02x}{b:02x}{m.group(1)}"
+
+    return _RGB_LITERAL_RE.sub(_rgb_to_hex, fixed)
+
+
+def _measure_ast_layout_quality(ast: Mapping[str, Any]) -> dict[str, Any]:
+    """统计单帧 ViewAST 的越界比例与文字节点重叠数量，用于质量监控与评测回归。"""
+    width = float(ast.get("width") or 720)
+    height = float(ast.get("height") or 420)
+    nodes = ast.get("nodes") if isinstance(ast.get("nodes"), list) else []
+    checked = 0
+    out_of_bounds = 0
+    text_rects: list[tuple[float, float, float, float]] = []
+    has_high_level = False
+
+    def _in_bounds(x: float, y: float, tol: float = 8.0) -> bool:
+        return -tol <= x <= width + tol and -tol <= y <= height + tol
+
+    for node in nodes:
+        if not isinstance(node, Mapping):
+            continue
+        ntype = str(node.get("type") or "")
+        if ntype in _SELF_LAYOUT_HIGH_LEVEL_TYPES:
+            has_high_level = True
+            box = node.get("box") if isinstance(node.get("box"), Mapping) else node
+            if all(isinstance(box.get(k), (int, float)) for k in ("x", "y", "w", "h")):
+                checked += 1
+                bx, by, bw, bh = float(box["x"]), float(box["y"]), float(box["w"]), float(box["h"])
+                if not (_in_bounds(bx, by) and _in_bounds(bx + bw, by + bh)):
+                    out_of_bounds += 1
+            continue
+        if ntype in ("line", "arrow"):
+            if all(isinstance(node.get(k), (int, float)) for k in ("x1", "y1", "x2", "y2")):
+                checked += 1
+                if not (_in_bounds(float(node["x1"]), float(node["y1"])) and _in_bounds(float(node["x2"]), float(node["y2"]))):
+                    out_of_bounds += 1
+        elif ntype == "rect":
+            if all(isinstance(node.get(k), (int, float)) for k in ("x", "y", "w", "h")):
+                rx, ry, rw, rh = float(node["x"]), float(node["y"]), float(node["w"]), float(node["h"])
+                if rw < width * 0.98 or rh < height * 0.98:
+                    checked += 1
+                    if not (_in_bounds(rx, ry) and _in_bounds(rx + rw, ry + rh)):
+                        out_of_bounds += 1
+        elif ntype == "circle":
+            if all(isinstance(node.get(k), (int, float)) for k in ("cx", "cy", "r")):
+                checked += 1
+                cx, cy, r = float(node["cx"]), float(node["cy"]), float(node["r"])
+                if not (_in_bounds(cx - r, cy - r) and _in_bounds(cx + r, cy + r)):
+                    out_of_bounds += 1
+        elif ntype == "text":
+            if isinstance(node.get("x"), (int, float)) and isinstance(node.get("y"), (int, float)):
+                tx, ty = float(node["x"]), float(node["y"])
+                text = str(node.get("text") or "")
+                style = node.get("style") if isinstance(node.get("style"), Mapping) else {}
+                fs = float(style.get("fontSize") or 13)
+                est_w = max(14.0, len(text) * fs * 0.62)
+                est_h = fs * 1.2
+                anchor = str(style.get("textAnchor") or "start")
+                left = tx - est_w / 2 if anchor == "middle" else (tx - est_w if anchor == "end" else tx)
+                checked += 1
+                if not (_in_bounds(left, ty - est_h) and _in_bounds(left + est_w, ty + 4)):
+                    out_of_bounds += 1
+                text_rects.append((left, ty - est_h, left + est_w, ty + 2))
+
+    overlaps = 0
+    for i in range(len(text_rects)):
+        ax1, ay1, ax2, ay2 = text_rects[i]
+        for j in range(i + 1, len(text_rects)):
+            bx1, by1, bx2, by2 = text_rects[j]
+            if ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1:
+                overlaps += 1
+
+    ratio = round(out_of_bounds / max(1, checked), 4) if checked else 0.0
+    return {
+        "out_of_bounds_ratio": ratio,
+        "text_overlap_count": overlaps,
+        "has_high_level": has_high_level,
+    }
 
 
 def _has_graphic_node(ast: Mapping[str, Any]) -> bool:
@@ -701,6 +820,17 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
                 raise PageLabError("调节参数滑块时图画视觉状态未发生任何变化，请让 params 参数真正控制图形几何、曲线或数据")
 
 
+    layout_metrics = [_measure_ast_layout_quality(ast) for ast in asts[: max(1, min(len(asts), 8))]]
+    avg_oob = round(sum(m["out_of_bounds_ratio"] for m in layout_metrics) / len(layout_metrics), 4)
+    max_overlap = max((m["text_overlap_count"] for m in layout_metrics), default=0)
+    uses_high_level = any(m["has_high_level"] for m in layout_metrics)
+    if avg_oob > 0.5 and not uses_high_level:
+        raise PageLabError(
+            f"画布中有超过 {round(avg_oob * 100)}% 的图元越界（超出 720×420 安全区），请将坐标收进 [25, 695]×[25, 395] 或改用高层图元"
+        )
+    if max_overlap >= 6:
+        raise PageLabError(f"画布中有 {max_overlap} 处文字严重重叠，请精简文字标注并分区分行排版")
+
     return {
         "sandbox_dry_run": "passed",
         "view_ast_valid": True,
@@ -709,6 +839,8 @@ def dry_run(program: str, params: list[dict[str, Any]], timeline: Mapping[str, A
         "probe_samples": select_probe_samples(inputs, samples, params),
         "node_count": len(asts[0]["nodes"]),
         "drag_handle_count": sum(item.get("type") == "drag-handle" for item in asts[0].get("interactions", [])),
+        "out_of_bounds_ratio": avg_oob,
+        "text_overlap_count": max_overlap,
     }
 
 
@@ -719,6 +851,8 @@ def validate_lab(
     program = data.get("program")
     if not isinstance(program, str) or "function render" not in program:
         raise PageLabError("program 必须定义 function render(input)")
+    # 本地确定性自动修复颜色格式（如 #fff -> #ffffff / rgb(...) -> #rrggbb），减少不必要重试
+    program = _auto_repair_program_colors(program)
     if len(program) > MAX_PROGRAM_CHARS:
         raise PageLabError("program 过长")
     try:
@@ -727,7 +861,7 @@ def validate_lab(
         raise PageLabError(str(exc)) from exc
     params = normalize_params(data.get("params"))
     try:
-        math_checks = normalize_math_checks(data.get("math_checks"))
+        math_checks = normalize_math_checks(data.get("math_checks"), tolerant=True)
     except MathRecheckError as exc:
         raise PageLabError(str(exc)) from exc
     timeline = normalize_timeline(data["timeline"]) if "timeline" in data else None
@@ -744,12 +878,33 @@ def validate_lab(
             telemetry.update(evidence)
     explain = data.get("explain")
     points = [_clip(str(item), 120) for item in explain[:4]] if isinstance(explain, list) else []
+
+    presets_clean: list[dict[str, Any]] = []
+    if isinstance(data.get("presets"), list):
+        for pr in data["presets"][:6]:
+            if not isinstance(pr, Mapping):
+                continue
+            pid = _clip(str(pr.get("id") or ""), 32)
+            lbl = _clip(str(pr.get("label") or ""), 24)
+            p_vals = pr.get("params")
+            if pid and lbl and isinstance(p_vals, Mapping):
+                safe_p = {
+                    str(k): float(v)
+                    for k, v in p_vals.items()
+                    if str(k) in valid_ids and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+                }
+                if safe_p:
+                    presets_clean.append({"id": pid, "label": lbl, "params": safe_p})
+
     return {
         "title": _clip(str(data.get("title") or "AI 交互实验"), 40),
         "summary": _clip(str(data.get("summary") or ""), 160),
         "explain": [item for item in points if item],
         "params": params,
         "public_params": list(public),
+        **({"presets": presets_clean} if presets_clean else {}),
+        **({"recipe_id": str(data["recipe_id"])} if data.get("recipe_id") else {}),
+        **({"data_origin": str(data["data_origin"])} if data.get("data_origin") else {}),
         **({"timeline": timeline} if timeline is not None else {}),
         **({"math_checks": math_checks} if math_checks else {}),
         "_probe_samples": (evidence or {}).get("probe_samples", []),
@@ -815,38 +970,298 @@ def _describe_page_figure(
         return None, None
 
 
+def _can_single_pass_multimodal(client: Any) -> bool:
+    """文本与视觉指向同一多模态模型（如华为云 MaaS deepseek-v4.1-flash-1017）时合并为单趟直出。"""
+
+    if not callable(getattr(client, "has_vision_target", None)) or not client.has_vision_target():
+        return False
+    active_target = getattr(client, "_active_target", None)
+    if not callable(active_target):
+        return False
+    try:
+        text_target = active_target(role="text")
+        vision_target = active_target(role="vision")
+    except Exception:  # noqa: BLE001
+        return False
+    if not text_target or not vision_target:
+        return False
+    return (
+        str(text_target[0]).strip().lower() == str(vision_target[0]).strip().lower()
+        and str(text_target[1]).strip().lower() == str(vision_target[1]).strip().lower()
+    )
+
+
+def _compress_image_data_uri(image_uri: str, *, max_width: int = 768, quality: int = 75) -> str:
+    """将原页截图缩放为轻量 JPEG data URI（<=768px 宽），降低单趟多模态请求的传输与首包耗时。"""
+
+    if not image_uri.startswith("data:image/") or ";base64," not in image_uri:
+        return image_uri
+    try:
+        from PIL import Image
+
+        raw = base64.b64decode(image_uri.split(";base64,", 1)[1])
+        with Image.open(BytesIO(raw)) as img:
+            rgb = img.convert("RGB")
+            if rgb.width > max_width:
+                ratio = max_width / float(rgb.width)
+                rgb = rgb.resize((max_width, max(1, round(rgb.height * ratio))), Image.LANCZOS)
+            out = BytesIO()
+            rgb.save(out, format="JPEG", quality=quality, optimize=True)
+            encoded = base64.b64encode(out.getvalue()).decode("ascii")
+            candidate = f"data:image/jpeg;base64,{encoded}"
+            return candidate if len(candidate) < len(image_uri) else image_uri
+    except Exception:  # noqa: BLE001
+        return image_uri
+
+
+def _finalize_lab_envelope(
+    lab: dict[str, Any],
+    *,
+    context: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    deterministic_recheck: Mapping[str, Any],
+    model_name: str,
+    vision_model: str | None,
+    pipeline_name: str,
+    attempts: int,
+    started: float,
+    cache_hit: bool = False,
+    visual_brief_used: bool = False,
+    recipe_id: str | None = None,
+) -> dict[str, Any]:
+    """统一封装 PageLab 的元数据、独立验证报告与内容指纹。"""
+    lab.update(
+        {
+            "version": PAGE_LAB_VERSION,
+            "page_no": context["page_no"],
+            "generator": {
+                "model": model_name,
+                **({"vision_model": vision_model} if vision_model else {}),
+                **({"recipe_id": recipe_id} if recipe_id else {}),
+                "pipeline": pipeline_name,
+                "attempts": attempts,
+            },
+            "created_at": now_iso(),
+        }
+    )
+    lab["verification"] = {
+        "status": "passed",
+        "static_security_check": "passed",
+        "forbidden_apis_blocked": list(FORBIDDEN_PROGRAM_TOKENS),
+        **evidence,
+        "param_count": len(lab["params"]),
+        "timeline_stops": len(lab["timeline"]["stops"]),
+        "visual_brief_used": visual_brief_used,
+        "source_trace": build_source_trace(context),
+        "deterministic_recheck": dict(deterministic_recheck),
+        "math_checks_declared": bool(lab.get("math_checks")),
+        "cache_hit": cache_hit,
+        "duration_ms": round((perf_counter() - started) * 1000),
+        "ai_proposal": {
+            **lab["generator"],
+            "title": lab["title"],
+            "param_labels": [param["label"] for param in lab["params"]],
+            "source_page": context["page_no"],
+            "source_excerpt": _clip(str(context.get("page_text") or ""), 120),
+        },
+    }
+    hash_keys = ["program", "params", "timeline", "public_params"] + (
+        ["math_checks"] if lab.get("math_checks") else []
+    ) + (["presets"] if lab.get("presets") else [])
+    lab["content_hash"] = hash_json({key: lab.get(key) for key in hash_keys})
+    return lab
+
+
+def _enrich_recipe_with_llm(
+    skeleton: dict[str, Any],
+    clean_page: Mapping[str, Any],
+    *,
+    client: PPTAIClient,
+) -> tuple[dict[str, Any], str]:
+    """第二层轻量填参：仅输出几百 token 为配方定制标题、摘要、检查点文案与讲解要点。"""
+    fill_prompt = (
+        "你是理科课件交互实验文案定制器。严禁输出代码，只输出一个紧凑 JSON：\n"
+        "{\"title\":\"贴合本页的标题(<=24字)\",\"summary\":\"一句话说明拖动参数观察到什么(<=80字)\","
+        "\"stop_labels\":[\"检查点1\",\"检查点2\",...],"
+        "\"explain\":[\"要点1\",\"要点2\"]}"
+    )
+    payload = {
+        "page_title": clean_page.get("page_title", ""),
+        "page_text": _clip(str(clean_page.get("page_text") or ""), 900),
+        "recipe_id": skeleton.get("recipe_id"),
+        "default_title": skeleton.get("title"),
+        "stop_count": len(skeleton.get("timeline", {}).get("stops") or []),
+        "params": [{"id": p["id"], "label": p["label"], "default": p["default"]} for p in skeleton.get("params") or []],
+    }
+    try:
+        resp = client.generate_json(
+            "page_lab_recipe_fill",
+            payload,
+            PAGE_LAB_VERSION,
+            CallBudget(max_calls=1, deadline_s=22),
+            system_prompt=fill_prompt,
+            max_output_tokens=650,
+            timeout_s=18.0,
+            thinking=False,
+            image_urls=None,
+            target_role="text",
+        )
+        data = resp.data if isinstance(resp.data, Mapping) else {}
+        enriched = dict(skeleton)
+        if isinstance(data.get("title"), str) and data["title"].strip():
+            enriched["title"] = _clip(data["title"], 36)
+        if isinstance(data.get("summary"), str) and data["summary"].strip():
+            enriched["summary"] = _clip(data["summary"], 140)
+        if isinstance(data.get("explain"), list):
+            pts = [_clip(str(x), 110) for x in data["explain"][:4] if str(x).strip()]
+            if pts:
+                enriched["explain"] = pts
+        stop_labels = data.get("stop_labels")
+        stops = skeleton.get("timeline", {}).get("stops") or []
+        if isinstance(stop_labels, list) and len(stop_labels) == len(stops):
+            new_stops = []
+            for s, lbl in zip(stops, stop_labels):
+                clean_lbl = _clip(str(lbl or s["label"]), 56) or s["label"]
+                new_stops.append({"t": s["t"], "label": clean_lbl})
+            enriched["timeline"] = {"duration_s": skeleton["timeline"]["duration_s"], "stops": new_stops}
+        return enriched, (resp.model or client.settings.llm_model or "recipe")
+    except Exception as exc:  # noqa: BLE001
+        logger.info("配方轻量文案定制跳过，直接保留确定性配方骨架：%s", exc)
+        return skeleton, "deterministic-recipe"
+
+
 def generate_page_lab(
     context: Mapping[str, Any],
     *,
     client: PPTAIClient,
     max_attempts: int = 3,
     on_stage: Callable[[int], None] | None = None,
+    on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    material_id: str = "",
+    use_recipes: bool = True,
 ) -> dict[str, Any]:
-    """两段式生成按页 AI 交互实验：
-    1. 阶段 1（可选，视觉模型）：仅看原页截图，输出精简图示结构与交互图画蓝图（visual_figure_brief）；
-    2. 阶段 2（主力强代码文本模型）：基于页面文字 + 图示结构描述编写带交互图画的 render(input) 程序。
+    """三层架构生成按页 AI 交互实验：
+    - 第一层：规则路由 + 槽位抽取 + 同课件上下文提示；
+    - 第二层：命中学科配方 → 零延迟产出高层图元确定性骨架（先推给前端预览）+ 几百 token 轻量定制文案；
+    - 第三层：未命中配方 → 走带高层图元契约的自由生成（单趟多模态或两段式）+ 本地修色与增量修复重试。
     """
 
     started = perf_counter()
+    image_uri = context.get("_image_data_uri") if isinstance(context.get("_image_data_uri"), str) else None
+    clean_page = {k: v for k, v in context.items() if not str(k).startswith("_")}
+
+    def _emit(event: str, payload: dict[str, Any]) -> None:
+        if on_event is not None:
+            try:
+                on_event(event, payload)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # 第一层 + 第二层：路由命中学科配方（快、稳、美观、数学可核查）
+    if use_recipes:
+        deck_hint = get_deck_recipe_hint(material_id, int(context.get("page_no") or 1)) if material_id else None
+        decision = route_page_recipe(clean_page, deck_hint=deck_hint)
+        if decision.recipe is not None:
+            spec = decision.recipe
+            _emit("progress", {"stage": 1, "message": f"命中「{spec.discipline}」学科配方：{spec.default_title}"})
+            if on_stage is not None:
+                on_stage(2)
+            skeleton_raw = build_recipe_skeleton_lab(spec, clean_page, decision.slots)
+            skel_evidence: dict[str, Any] = {}
+            skel_lab = validate_lab(skeleton_raw, telemetry=skel_evidence)
+            skel_probes = list(skel_lab.pop("_probe_samples", []))
+            skel_recheck = (
+                run_deterministic_recheck(skel_lab["math_checks"], skel_probes)
+                if skel_lab.get("math_checks")
+                else source_expression_check(context, skel_lab["params"])
+            )
+            skel_final = _finalize_lab_envelope(
+                dict(skel_lab),
+                context=context,
+                evidence=skel_evidence,
+                deterministic_recheck=skel_recheck,
+                model_name="deterministic-recipe",
+                vision_model=None,
+                pipeline_name="recipe_skeleton",
+                attempts=0,
+                started=started,
+                recipe_id=spec.id,
+            )
+            # 先发确定性骨架，前端几百毫秒即可展示并拖动！
+            _emit("skeleton", {"lab": skel_final, "recipe_id": spec.id})
+
+            enriched_raw = skeleton_raw
+            used_model = "deterministic-recipe"
+            attempts = 0
+            if client.available():
+                _emit("progress", {"stage": 2, "message": "正在结合本页内容定制阶段说明与讲解要点…"})
+                enriched_raw, used_model = _enrich_recipe_with_llm(skeleton_raw, clean_page, client=client)
+                attempts = 1 if used_model != "deterministic-recipe" else 0
+            if on_stage is not None:
+                on_stage(4)
+            _emit("progress", {"stage": 4, "message": "正在完成契约与确定性数学重算核验…"})
+
+            if enriched_raw is skeleton_raw:
+                final_lab = skel_final
+            else:
+                evidence: dict[str, Any] = {}
+                lab = validate_lab(enriched_raw, telemetry=evidence)
+                probe_samples = list(lab.pop("_probe_samples", []))
+                recheck = (
+                    run_deterministic_recheck(lab["math_checks"], probe_samples)
+                    if lab.get("math_checks")
+                    else source_expression_check(context, lab["params"])
+                )
+                final_lab = _finalize_lab_envelope(
+                    lab,
+                    context=context,
+                    evidence=evidence,
+                    deterministic_recheck=recheck,
+                    model_name=used_model,
+                    vision_model=None,
+                    pipeline_name="recipe_guided",
+                    attempts=attempts,
+                    started=started,
+                    recipe_id=spec.id,
+                )
+            if material_id:
+                remember_deck_recipe_context(
+                    material_id,
+                    int(context.get("page_no") or 1),
+                    spec.id,
+                    discipline=spec.discipline,
+                    title=final_lab["title"],
+                )
+            return final_lab
+
+    # 第三层兜底：未命中配方，走自由生成（带高层图元契约与增量修复）
     if not client.available():
         raise PPTAIError("disabled", "未配置模型服务，无法生成交互")
     budget = CallBudget(max_calls=max_attempts)
     feedback = ""
+    previous_program = ""
     last_error = ""
-    image_uri = context.get("_image_data_uri") if isinstance(context.get("_image_data_uri"), str) else None
-    clean_page = {k: v for k, v in context.items() if not str(k).startswith("_")}
 
     if on_stage is not None:
         on_stage(2)
-    # 阶段 1：视觉模型只负责“看图出图示结构描述”
-    visual_brief, vision_model = _describe_page_figure(clean_page, image_uri or "", client=client)
-    if visual_brief is not None:
-        clean_page["visual_figure_brief"] = visual_brief
+    _emit("progress", {"stage": 2, "message": "未命中固定配方，正在调用模型生成定制交互实验…"})
 
-    # 阶段 2：主力强代码文本模型只负责“写交互图画程序”（不再重复传大图 Base64）
+    single_pass = bool(image_uri) and _can_single_pass_multimodal(client)
+    single_pass_image = _compress_image_data_uri(image_uri) if (single_pass and image_uri) else None
+    visual_brief: dict[str, Any] | None = None
+    vision_model: str | None = None
+
+    if not single_pass:
+        # 回退两段式：阶段 1 视觉模型负责“看图出图示结构描述”
+        visual_brief, vision_model = _describe_page_figure(clean_page, image_uri or "", client=client)
+        if visual_brief is not None:
+            clean_page["visual_figure_brief"] = visual_brief
+
     for attempt in range(max_attempts):
-        if attempt and on_stage is not None:
-            on_stage(2)
+        if attempt:
+            if on_stage is not None:
+                on_stage(2)
+            _emit("progress", {"stage": 2, "message": f"第 {attempt + 1} 次增量修复：{feedback[:60]}"})
         example = _timeline_example(clean_page)
         payload: dict[str, Any] = {
             "page": clean_page,
@@ -854,10 +1269,12 @@ def generate_page_lab(
             "example_program": example["program"],
             "example_params": [{"id": "gain", "min": 0.5, "max": 2, "step": 0.1, "default": 1}],
             "page_animation_guidance": example["mechanism"],
-            "example_note": "仅示范 input.t/step 接口和安全节点格式，不能直接复制；必须按照 page 与 visual_figure_brief 重写可交互图画与教学机制。",
+            "example_note": "优先使用高层数学/教学图元（axes/transform-grid/unit-shape/vector/function-plot/distribution/step-flow/array-viz/graph-viz/force-diagram/circuit），不要手画复杂坐标网格或复刻原稿标题。",
         }
         if feedback:
             payload["previous_error"] = feedback
+            if previous_program:
+                payload["previous_program_snippet"] = previous_program[:3000]
         try:
             response = client.generate_json(
                 "page_lab",
@@ -865,32 +1282,38 @@ def generate_page_lab(
                 PAGE_LAB_VERSION,
                 budget,
                 instructions=(
-                    "为这一页课件设计一个带有实质性交互图画的时间轴实验，必须有 timeline 与图形图元（arrow/circle/rect/polyline/curve/chart/mermaid 等，严禁纯文字页）；"
+                    "请直接结合附带的原页截图与文字，为这一页课件设计一个带有实质性交互图画的时间轴实验，优先调用高层数学/教学图元，严禁纯文字页或复刻原稿标题；"
+                    if single_pass_image
+                    else "为这一页课件设计一个带有实质性交互图画的时间轴实验，优先调用高层数学/教学图元，严禁纯文字页或复刻原稿标题；"
+                ) + (
                     "program 必须同时响应 input.t 连续演化与 params 滑块调节（优先附带画布 drag-handle 拖动手柄）；"
-                    "若 page.visual_figure_brief 存在，请严格按其描述的图示结构与交互蓝图还原图画；"
-                    "严格按 output_contract 输出 JSON；若有 previous_error，先修复它。"
+                    "若 page.visual_figure_brief 存在或附带了原页截图，请忠实还原原页图示结构与联动机理；"
+                    "严格按 output_contract 输出 JSON；若有 previous_error，请直接基于 previous_program_snippet 做增量修复。"
                     "阶段名称和专业术语优先沿用课件原文；翻译时结合上下文，不确定含义时保留原词。"
                 ),
                 max_output_tokens=MAX_OUTPUT_TOKENS,
                 timeout_s=LLM_TIMEOUT_S,
                 thinking=False,
-                image_urls=None,
-                target_role="text",
+                image_urls=[single_pass_image] if single_pass_image else None,
+                target_role="vision" if single_pass_image else "text",
             )
         except PPTAIError as exc:
             if exc.kind not in ("invalid_json", "truncated", "schema") or budget.remaining <= 0:
                 raise
             last_error = feedback = f"上一次输出无法解析为 JSON（{exc}）；请只输出合法 JSON，program 中的换行与引号要正确转义"
             continue
+        if isinstance(response.data.get("program"), str):
+            previous_program = response.data["program"]
         try:
             if "timeline" not in response.data:
                 raise PageLabError("新生成的实验必须包含 timeline")
             if on_stage is not None:
                 on_stage(3)
+            _emit("progress", {"stage": 3, "message": "正在执行静态安全审查与隔离沙箱试跑…"})
             evidence: dict[str, Any] = {}
             lab = validate_lab(
                 response.data, telemetry=evidence,
-                on_view_validation=(lambda: on_stage(4)) if on_stage is not None else None,
+                on_view_validation=(lambda: (on_stage(4) if on_stage else None, _emit("progress", {"stage": 4, "message": "正在核验 ViewAST 契约与动态响应…"}))) if (on_stage or on_event) else None,
             )
         except PageLabError as exc:
             last_error = feedback = str(exc)
@@ -906,43 +1329,26 @@ def generate_page_lab(
             last_error = feedback = str(exc)
             logger.info("page_lab 第 %d 次生成未通过确定性重算：%s", budget.used_calls, exc)
             continue
-        lab.update(
-            {
-                "version": PAGE_LAB_VERSION,
-                "page_no": context["page_no"],
-                "generator": {
-                    "model": response.model or client.settings.llm_model,
-                    **({"vision_model": vision_model} if vision_model else {}),
-                    "pipeline": "vision_describe+text_code" if visual_brief is not None else "text_code",
-                    "attempts": budget.used_calls,
-                },
-                "created_at": now_iso(),
-            }
+        resolved_model = response.model or client.settings.llm_model
+        resolved_vision = resolved_model if single_pass_image else vision_model
+        pipeline_name = (
+            "single_pass_multimodal"
+            if single_pass_image
+            else ("vision_describe+text_code" if visual_brief is not None else "text_code")
         )
-        lab["verification"] = {
-            "status": "passed",
-            "static_security_check": "passed",
-            "forbidden_apis_blocked": list(FORBIDDEN_PROGRAM_TOKENS),
-            **evidence,
-            "param_count": len(lab["params"]),
-            "timeline_stops": len(lab["timeline"]["stops"]),
-            "visual_brief_used": visual_brief is not None,
-            "source_trace": build_source_trace(context),
-            "deterministic_recheck": deterministic_recheck,
-            "math_checks_declared": bool(lab.get("math_checks")),
-            "cache_hit": response.finish_reason == "cached",
-            "duration_ms": round((perf_counter() - started) * 1000),
-            "ai_proposal": {
-                **lab["generator"],
-                "title": lab["title"],
-                "param_labels": [param["label"] for param in lab["params"]],
-                "source_page": context["page_no"],
-                "source_excerpt": _clip(str(context.get("page_text") or ""), 120),
-            },
-        }
-        hash_keys = ["program", "params", "timeline", "public_params"] + (["math_checks"] if lab.get("math_checks") else [])
-        lab["content_hash"] = hash_json({key: lab.get(key) for key in hash_keys})
-        return lab
+        return _finalize_lab_envelope(
+            lab,
+            context=context,
+            evidence=evidence,
+            deterministic_recheck=deterministic_recheck,
+            model_name=resolved_model,
+            vision_model=resolved_vision,
+            pipeline_name=pipeline_name,
+            attempts=budget.used_calls,
+            started=started,
+            cache_hit=response.finish_reason == "cached",
+            visual_brief_used=bool(single_pass_image or visual_brief is not None),
+        )
     raise PageLabError(f"模型生成的交互未通过校验：{last_error}")
 
 

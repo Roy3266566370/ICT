@@ -598,31 +598,240 @@
   flex-wrap: wrap;
 }
 
-/* ================= 5. §04 原则 + 双子收口 ================= */
-.wx-home .principles-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 44px; }
+/* ================= 5. 为什么值得信任 + 收尾行动区 ================= */
+.wx-home .section--trust {
+  padding: clamp(46px, 5.6vw, 74px) 0 clamp(50px, 6vw, 80px);
+}
+
+.wx-home .trust-head {
+  text-align: center;
+  max-width: 760px;
+  margin: 0 auto 34px;
+}
+.wx-home .trust-head h2 {
+  font-family: var(--serif);
+  font-size: clamp(26px, 3vw, 38px);
+  line-height: 1.22;
+  letter-spacing: -.015em;
+  margin: 0 0 10px;
+  color: var(--ink);
+}
+.wx-home .trust-head p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.wx-home .principles-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+  margin-bottom: 36px;
+}
+
 .wx-home .principle-card {
   border-radius: 16px;
-  border: 1px solid rgba(17, 19, 18, .1);
+  border: 1px solid rgba(17, 19, 18, .12);
   background: var(--paper-card);
-  padding: 22px 22px 24px;
-  box-shadow: 0 10px 26px rgba(17, 19, 18, .04);
-  display: grid;
-  gap: 8px;
-  align-content: start;
+  padding: 24px 24px 22px;
+  box-shadow: 0 2px 10px rgba(17, 19, 18, .04);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
 }
-.wx-home .principle-card__no {
-  display: inline-flex;
-  width: fit-content;
-  padding: 3px 9px;
-  border-radius: 999px;
+.wx-home .principle-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 26px rgba(17, 19, 18, .08);
+}
+.wx-home .principle-card--blue:hover { border-color: rgba(34, 52, 212, .32); }
+.wx-home .principle-card--teal:hover { border-color: rgba(15, 118, 110, .34); }
+.wx-home .principle-card--red:hover { border-color: rgba(222, 66, 31, .32); }
+
+.wx-home .principle-card__icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+  flex: none;
+}
+.wx-home .principle-card--blue .principle-card__icon {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border: 1px solid rgba(34, 52, 212, .14);
+}
+.wx-home .principle-card--teal .principle-card__icon {
+  background: var(--teal-soft);
+  color: var(--teal);
+  border: 1px solid rgba(15, 118, 110, .16);
+}
+.wx-home .principle-card--red .principle-card__icon {
   background: var(--red-soft);
   color: var(--red);
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 700;
+  border: 1px solid rgba(222, 66, 31, .16);
 }
-.wx-home .principle-card h3 { font-size: 18px; margin: 4px 0 0; }
-.wx-home .principle-card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+.wx-home .principle-card h3 {
+  font-family: var(--serif);
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0;
+}
+.wx-home .principle-card p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.68;
+  color: #3a3e36;
+}
+
+.wx-home .principle-card__link {
+  margin-top: auto;
+  padding: 10px 0 0;
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  transition: color .16s ease;
+}
+.wx-home .principle-card--blue .principle-card__link { color: var(--blue-deep); }
+.wx-home .principle-card--teal .principle-card__link { color: var(--teal); }
+.wx-home .principle-card--red .principle-card__link { color: #b83718; }
+.wx-home .principle-card__arrow {
+  display: inline-block;
+  transition: transform .16s ease;
+}
+.wx-home .principle-card__link:hover .principle-card__arrow {
+  transform: translateX(3px);
+}
+.wx-home .principle-card__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* 收尾居中行动区 */
+.wx-home .trust-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding-top: 8px;
+}
+.wx-home .trust-cta__lead {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.wx-home .trust-cta__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.wx-home .trust-cta__primary {
+  min-height: 44px;
+  padding: 10px 24px;
+  font-size: 14.5px;
+}
+.wx-home .trust-cta__secondary {
+  min-height: 44px;
+  padding: 10px 20px;
+  font-size: 14.5px;
+  border-color: rgba(17, 19, 18, .2);
+}
+
+/* 离线导出说明轻量弹窗 */
+.wx-home .trust-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(17, 19, 18, .44);
+  backdrop-filter: blur(4px);
+}
+.wx-home .trust-modal {
+  width: min(480px, 100%);
+  border-radius: 18px;
+  border: 1px solid rgba(17, 19, 18, .12);
+  background: var(--paper-card);
+  padding: 22px 24px;
+  box-shadow: 0 22px 54px rgba(17, 19, 18, .22);
+}
+.wx-home .trust-modal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.wx-home .trust-modal__head h3 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 20px;
+  color: var(--ink);
+}
+.wx-home .trust-modal__close {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper-hi);
+  color: var(--ink-2);
+  font-size: 18px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+.wx-home .trust-modal__close:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.wx-home .trust-modal__list {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.wx-home .trust-modal__list li {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--paper-hi);
+  border: 1px solid var(--line);
+}
+.wx-home .trust-modal__list strong {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.wx-home .trust-modal__list p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+.wx-home .trust-modal__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
 
 .wx-home .dual-cta { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .wx-home .cta-card {
@@ -760,5 +969,24 @@
 @media (max-width: 520px) {
   .wx-home .hero-quick-actions {
     grid-template-columns: 1fr;
+  }
+  .wx-home .principle-card {
+    padding: 20px 18px 18px;
+  }
+  .wx-home .trust-cta__actions {
+    width: 100%;
+    flex-direction: column;
+  }
+  .wx-home .trust-cta__actions .btn {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wx-home .principle-card,
+  .wx-home .principle-card__arrow {
+    transition: none;
+  }
+  .wx-home .principle-card:hover {
+    transform: none;
   }
 }
