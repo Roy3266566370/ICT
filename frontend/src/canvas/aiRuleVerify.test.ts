@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { verifyAiRulePayload, type RuleCheckRunner } from './aiRuleVerify.ts';
+import { humanizeRuleError, verifyAiRulePayload, type RuleCheckRunner } from './aiRuleVerify.ts';
 import type { AiRuleBlockPayload } from './aiRuleBlock.ts';
 import type { PipelineFrame, PipelineResult } from './lab408PipelineTypes.ts';
 
@@ -94,4 +94,12 @@ test('第三关：presets 少于 2 组或任一预设输出 NaN 被拦截', asyn
     frames: [seriesFrame('响应', params.rate === 0.9 ? [Number.NaN, 1] : [params.rate ?? 0.5, 1])],
   }));
   assert.match(await verifyAiRulePayload(withPresets, undefined, '', [], {}, { run: badPreset, requirePresets: true }), /非有限数值/);
+});
+
+test('humanizeRuleError 翻译常见报错并提取行号', () => {
+  assert.match(humanizeRuleError('ReferenceError: params is not defined（第 12 行）'), /第 12 行：变量 params 未定义/);
+  assert.match(humanizeRuleError('TypeError: Cannot read properties of undefined'), /类型不匹配/);
+  assert.match(humanizeRuleError('计算超时（可能存在死循环）'), /300ms/);
+  assert.match(humanizeRuleError('data.outputs 缺少有效的「price」'), /输出端口/);
+  assert.match(humanizeRuleError('输出包含非有限数值（NaN/Infinity）：frames[2].series'), /非有限数值/);
 });

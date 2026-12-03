@@ -72,6 +72,7 @@ export interface AiComposeRequest {
   catalog: ComposeCatalogItem[];
   existing_nodes: ComposeExistingNode[];
   existing_wires: ComposePlanWire[];
+  previous_plan?: AiComposePlan | null;
 }
 
 export async function composeWorkshopCanvas(input: AiComposeRequest, signal?: AbortSignal): Promise<AiComposePlan> {

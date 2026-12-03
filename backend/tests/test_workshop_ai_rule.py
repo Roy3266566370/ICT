@@ -440,3 +440,94 @@ def test_compose_topology_rejects_orphan_slider_and_empty_view():
         "add_nodes": [{"ref": "s", "type": "slider"}, {"ref": "v", "type": "universalStageView"}],
         "wires": [{"from": "s", "fromPort": "out", "to": "v", "toPort": "in"}],
     })
+
+
+def test_compose_previous_plan_enables_incremental_edits(monkeypatch):
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    calls = []
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        calls.append(context)
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{"name": "弹簧振子", "requirement": "胡克定律与机械能", "catalog_type": "springOsc"}],
+                "support_types": ["slider", "universalStageView"],
+            })
+        else:
+            assert context["previous_plan"]["title"] == "旧方案"
+            assert context["previous_plan"]["add_nodes"][0]["ref"] == "old"
+            assert "springOsc" in {item["type"] for item in context["catalog"]}
+            kwargs["validator"]({
+                "model_refs": ["old"],
+                "add_nodes": [
+                    {"ref": "old", "type": "springOsc"},
+                    {"ref": "view", "type": "universalStageView"},
+                ],
+                "wires": [{"from": "old", "fromPort": "out", "to": "view", "toPort": "in"}],
+            })
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    catalog = [
+        {"type": "springOsc", "badge": "源"},
+        {"type": "universalStageView", "badge": "视图"},
+    ]
+    plan = ai_rule.compose_workshop_canvas(
+        "在现有实验上再接一个视图",
+        mode="compose",
+        catalog=catalog,
+        existing_nodes=[],
+        existing_wires=[],
+        previous_plan={"title": "旧方案", "summary": "", "add_nodes": [{"ref": "old", "type": "springOsc"}], "wires": []},
+    )
+    assert len(calls) == 2
+    assert [node["ref"] for node in plan["add_nodes"]] == ["old", "view"]
+    assert plan["wires"] == [{"from": "old", "fromPort": "out", "to": "view", "toPort": "in"}]
+
+
+def test_compose_previous_plan_keeps_forged_refs_eligible(monkeypatch):
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    calls = []
+    prior_spec = {"title": "滴定模型", "prompt": "计算 pH", "preferredView": "chart",
+                  "inputs": [{"id": "Ca", "label": "酸浓度", "kind": "scalar"}],
+                  "outputs": [{"id": "pH", "label": "pH", "kind": "series"}]}
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        calls.append(context)
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{"name": "滴定模型", "requirement": "pH 曲线", "catalog_type": None}],
+                "support_types": ["slider", "universalStageView"],
+            })
+        else:
+            kwargs["validator"]({
+                "model_refs": ["model"],
+                "add_nodes": [
+                    {"ref": "slider", "type": "slider", "params": {"v": 0.1, "min": 0, "max": 1, "step": 0.01}},
+                    {"ref": "model", "type": "aiRuleBlock", "rule_spec": prior_spec},
+                    {"ref": "view", "type": "universalStageView"},
+                ],
+                "wires": [
+                    {"from": "slider", "fromPort": "out", "to": "model", "toPort": "Ca"},
+                    {"from": "model", "fromPort": "pH", "to": "view", "toPort": "in"},
+                ],
+            })
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    plan = ai_rule.compose_workshop_canvas(
+        "在这个滴定实验上再加一个视图",
+        mode="compose",
+        catalog=[{"type": "slider", "badge": "源"}, {"type": "universalStageView", "badge": "视图"}],
+        existing_nodes=[],
+        existing_wires=[],
+        previous_plan={"title": "旧滴定", "summary": "", "add_nodes": [
+            {"ref": "model", "type": "aiRuleBlock", "rule_spec": prior_spec},
+        ], "wires": []},
+    )
+    assert len(calls) == 2
+    assert any(node.get("rule_spec") for node in plan["add_nodes"])

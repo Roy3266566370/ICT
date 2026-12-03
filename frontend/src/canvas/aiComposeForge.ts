@@ -26,6 +26,8 @@ interface ForgeOptions {
   existingNodes?: readonly ComposeExistingNode[];
   onlyRef?: string;
   previous?: Readonly<Record<string, ForgeNodeState>>;
+  /** 多轮增量：ref 与 rule_spec 未变化的已通过积木直接复用，不重复消耗模型配额 */
+  previousPlan?: AiComposePlan;
   /** 测试注入点 */
   generate?: GenerateRule;
   run?: RuleCheckRunner;
@@ -132,6 +134,15 @@ export async function forgeComposeRuleNodes(plan: AiComposePlan, options: ForgeO
   });
   const forgeNode = async (node: ComposePlanNode) => {
     const spec = node.rule_spec!;
+    const saved = states[node.ref];
+    const priorSpec = options.previousPlan?.add_nodes
+      .find((item) => item.ref === node.ref && item.rule_spec)?.rule_spec;
+    if (saved?.status === 'ready' && saved.payload && priorSpec
+      && JSON.stringify(priorSpec) === JSON.stringify(spec)) {
+      states[node.ref] = { ...saved, title: saved.title || spec.title };
+      publish();
+      return;
+    }
     const { prompt, title, summary, ...port_contract } = spec;
     const incoming = plan.wires.filter((wire) => wire.to === node.ref);
     const upstream_hints = incoming.slice(0, 8).map((wire) => {

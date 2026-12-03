@@ -77,6 +77,7 @@ class AiComposeRequest(BaseModel):
     allow_forge: bool = True
     existing_nodes: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     existing_wires: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
+    previous_plan: dict[str, Any] | None = None
 
 
 class SaveBlueprintRequest(BaseModel):
@@ -481,6 +482,7 @@ def ai_compose_endpoint(payload: AiComposeRequest, request: Request, ctx: WriteD
             existing_nodes=payload.existing_nodes,
             existing_wires=payload.existing_wires,
             allow_forge=payload.allow_forge,
+            previous_plan=payload.previous_plan,
         )
     except AiRuleUnavailable as exc:
         raise model_unavailable(str(exc)) from exc

@@ -211,3 +211,19 @@
   color: #4b4f4c;
   margin: 0;
 }
+
+.duplicatePanel {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #eef3fb;
+  border: 1px solid #c9d8ee;
+}
+
+.duplicatePanel p {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2b5b84;
+}

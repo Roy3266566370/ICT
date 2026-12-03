@@ -146,18 +146,41 @@ export function saveCustomBlock(
   return record;
 }
 
+/** 标准化积木标题：去空白、标点与符号后比较，避免“弹簧振子!”与“弹簧 振子”重复入库。 */
+export function normalizeBlockTitle(title: string): string {
+  return title.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+/** 查找同名或包含度高的已有积木，用于保存前提示「覆盖更新 / 另存为新积木」。 */
+export function findSimilarCustomBlock(
+  title: string,
+  blocks: readonly CustomBlockRecord[],
+): CustomBlockRecord | null {
+  const target = normalizeBlockTitle(title);
+  if (!target) return null;
+  for (const block of blocks) {
+    const candidate = normalizeBlockTitle(block.title);
+    if (!candidate) continue;
+    if (candidate === target) return block;
+    const [shorter, longer] = candidate.length <= target.length ? [candidate, target] : [target, candidate];
+    if (longer.includes(shorter) && shorter.length / longer.length >= 0.6) return block;
+  }
+  return null;
+}
+
 export function saveCustomAiRuleBlock(
   title: string,
   payload: AiRuleBlockPayload,
   params?: Record<string, number>,
   text?: string,
   scope: string = activeCustomBlockScope,
+  options: { overwriteId?: string } = {},
 ): CustomAiRuleBlockRecord {
   const cleanTitle = title.trim().slice(0, 60) || payload.title || '自建智能积木';
   const serialized = serializeAiRulePayload({ ...payload, title: cleanTitle });
   const mergedParams = { ...defaultAiRuleParams(payload), ...(params ?? {}) };
   const record: CustomAiRuleBlockRecord = {
-    id: nextId('cb'),
+    id: options.overwriteId ?? nextId('cb'),
     kind: 'aiRule',
     title: cleanTitle,
     createdAt: Date.now(),
@@ -363,8 +386,9 @@ export function cloudBlueprintToRecord(dto: {
   return { ...candidate, source: 'cloud' };
 }
 
-/** 将本地 CustomBlockRecord 转为后端保存入参 */
+/** 将本地 CustomBlockRecord 转为后端保存入参；带 id 时后端原地更新已有蓝图。 */
 export function recordToCloudBlueprintInput(record: CustomBlockRecord): {
+  id: string;
   kind: 'composite' | 'aiRule';
   title: string;
   summary: string;
@@ -373,6 +397,7 @@ export function recordToCloudBlueprintInput(record: CustomBlockRecord): {
   if (record.kind === 'aiRule') {
     const parsed = parseAiRulePayload(record.payload);
     return {
+      id: record.id,
       kind: 'aiRule',
       title: record.title,
       summary: record.summary || parsed?.summary || '',
@@ -384,6 +409,7 @@ export function recordToCloudBlueprintInput(record: CustomBlockRecord): {
     };
   }
   return {
+    id: record.id,
     kind: 'composite',
     title: record.title,
     summary: record.summary || record.sub.summary || '',

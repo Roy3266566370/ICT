@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CUSTOM_BLOCKS_KEY, customBlockBadge, exportBlueprintPackage, instantiateCustomBlock, listCustomBlocks,
-  parseBlueprintPackage, removeCustomBlock, saveCustomAiRuleBlock, saveCustomBlock, setCustomBlockScope,
+  findSimilarCustomBlock, parseBlueprintPackage, recordToCloudBlueprintInput, removeCustomBlock,
+  saveCustomAiRuleBlock, saveCustomBlock, setCustomBlockScope,
 } from './customBlocks.ts';
 import { defaultAiRulePayload } from './aiRuleBlock.ts';
 import type { CompositeSub } from './types.ts';
@@ -140,6 +141,28 @@ test('我的积木库按账号 scope 隔离，且兼容新旧导出包导入', (
     const parsedLegacy = parseBlueprintPackage(legacyBackup);
     assert.equal(parsedLegacy.length, 1);
     assert.equal(parsedLegacy[0]!.title, 'Alice 专属积木');
+  } finally {
+    setCustomBlockScope('guest');
+    if (previous === undefined) delete (globalThis as { localStorage?: Storage }).localStorage;
+    else Object.defineProperty(globalThis, 'localStorage', { value: previous, configurable: true });
+  }
+});
+
+test('积木库同名/高相似检测与覆盖更新不重复膨胀', () => {
+  const previous = globalThis.localStorage;
+  const storage = new MemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  try {
+    const payload = defaultAiRulePayload();
+    const first = saveCustomAiRuleBlock('弹簧振子', payload);
+    assert.equal(findSimilarCustomBlock(' 弹簧-振子! ', listCustomBlocks())?.id, first.id);
+    assert.equal(findSimilarCustomBlock('弹簧振子实验', listCustomBlocks())?.id, first.id);
+    assert.equal(findSimilarCustomBlock('完全不同的模型', listCustomBlocks()), null);
+
+    const updated = saveCustomAiRuleBlock('弹簧振子', payload, undefined, undefined, undefined, { overwriteId: first.id });
+    assert.equal(updated.id, first.id);
+    assert.equal(listCustomBlocks().length, 1);
+    assert.equal(recordToCloudBlueprintInput(updated).id, first.id);
   } finally {
     setCustomBlockScope('guest');
     if (previous === undefined) delete (globalThis as { localStorage?: Storage }).localStorage;

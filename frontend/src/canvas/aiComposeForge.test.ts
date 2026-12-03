@@ -95,3 +95,35 @@ test('铸造队列：有限并发 2，逐块状态推进到通过', async () => 
   assert.ok(seen.some((statuses) => statuses.includes('forging')));
   assert.ok(seen.some((statuses) => statuses.includes('verifying')));
 });
+
+test('多轮增量：ref 与 rule_spec 未变化的已通过积木直接复用，不重复消耗生成配额', async () => {
+  const plan: AiComposePlan = {
+    title: '增量方案',
+    summary: '',
+    add_nodes: [node],
+    wires: [],
+  };
+  let calls = 0;
+  const generate = async () => {
+    calls += 1;
+    return makePayload();
+  };
+  const run: RuleCheckRunner = async (_code, input) => ({
+    result: respond(input.params.rate ?? 0.5), elapsedMs: 1,
+  });
+  const first = await forgeComposeRuleNodes(plan, { generate, run });
+  assert.equal(calls, 1);
+  assert.equal(first.states.r1?.status, 'ready');
+
+  const extended: AiComposePlan = { ...plan, add_nodes: [...plan.add_nodes, {
+    ref: 'r2', type: 'aiRuleBlock',
+    rule_spec: { title: '新指标', prompt: '计算指标', preferredView: 'chart',
+      inputs: [], outputs: [{ id: 'trend', label: '趋势', kind: 'series' }] },
+  }] };
+  const second = await forgeComposeRuleNodes(extended, {
+    generate, run, previous: first.states, previousPlan: plan,
+  });
+  assert.equal(calls, 2);
+  assert.equal(second.states.r1?.status, 'ready');
+  assert.equal(second.states.r2?.status, 'ready');
+});

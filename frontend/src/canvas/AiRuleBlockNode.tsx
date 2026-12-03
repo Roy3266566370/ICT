@@ -13,7 +13,7 @@ import {
 import { ruleAuxiliaryOutputs, ruleNamedInputs, upstreamHint } from './aiRulePorts.ts';
 import { runRuleInSandbox } from './ruleSandbox.ts';
 import { verifyAiRulePayload, VIEW_LABELS } from './aiRuleVerify.ts';
-import { saveCustomAiRuleBlock } from './customBlocks.ts';
+import { findSimilarCustomBlock, listCustomBlocks, saveCustomAiRuleBlock } from './customBlocks.ts';
 import { PipelineFrameDetails } from './Lab408PipelineNode.tsx';
 import { generateAiRuleBlock } from '@/api/workshopAi';
 import { errorMessage } from '@/api/client';
@@ -123,6 +123,7 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
   const [generateError, setGenerateError] = useState('');
   const [applyError, setApplyError] = useState('');
   const [notice, setNotice] = useState('');
+  const [duplicateSave, setDuplicateSave] = useState<{ title: string; similarId: string; similarTitle: string } | null>(null);
   useEffect(() => setPrompt(payload.prompt), [payload.prompt]);
   useEffect(() => setCodeDraft(payload.code), [payload.code]);
 
@@ -191,15 +192,25 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
     }
   };
 
-  const saveToLibrary = (): void => {
-    const title = window.prompt('给这块自建积木起个名字', payload.title || '我的自建积木');
-    if (title === null) return;
+  const commitSaveToLibrary = (title: string, overwriteId?: string): void => {
     try {
-      saveCustomAiRuleBlock(title, payload, payloadParams(node, payload), node.text ?? payload.defaultText);
+      saveCustomAiRuleBlock(title, payload, payloadParams(node, payload), node.text ?? payload.defaultText,
+        undefined, overwriteId ? { overwriteId } : {});
       setNotice('已存入「我的积木库」，可在任意画布拖出复用');
     } catch (cause) {
       setNotice(errorMessage(cause));
     }
+  };
+
+  const saveToLibrary = (): void => {
+    const title = window.prompt('给这块自建积木起个名字', payload.title || '我的自建积木');
+    if (title === null) return;
+    const similar = findSimilarCustomBlock(title, listCustomBlocks());
+    if (similar) {
+      setDuplicateSave({ title, similarId: similar.id, similarTitle: similar.title });
+      return;
+    }
+    commitSaveToLibrary(title);
   };
 
   const activeFrame = frames[Math.min(frameIndex, lastFrame)];
@@ -402,6 +413,23 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
           </div>
           {notice ? <span className={styles.fileStatus}>{notice}</span> : null}
           {generateError ? <p className={styles.fileStatus} data-error="true" role="alert">{generateError}</p> : null}
+        </div>
+      ) : null}
+
+      {duplicateSave ? (
+        <div className={styles.duplicatePanel} role="dialog" aria-label="积木库同名确认">
+          <p>「我的积木库」已有相似积木「{duplicateSave.similarTitle}」</p>
+          <div className={styles.presets}>
+            <button type="button" onClick={() => {
+              commitSaveToLibrary(duplicateSave.title, duplicateSave.similarId);
+              setDuplicateSave(null);
+            }}>更新已有积木</button>
+            <button type="button" onClick={() => {
+              commitSaveToLibrary(duplicateSave.title);
+              setDuplicateSave(null);
+            }}>另存为新积木</button>
+            <button type="button" onClick={() => setDuplicateSave(null)}>取消</button>
+          </div>
         </div>
       ) : null}
 

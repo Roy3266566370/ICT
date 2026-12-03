@@ -616,7 +616,8 @@ COMPOSE_SYSTEM_PROMPT = """你是定象坊的积木实验编排师。根据用�
 8. 若添加 functionSource，请在 text 中提供合法表达式（如 "sin(x)+0.5*x"）；若添加 slider，必须显式设置 params: { v, min, max, step }，v 落在量程内。
 9. 滑杆量程规范：step 必须让用户能精细调节；遇到跨越多个数量级的物理/化学量（弱酸电离常数 Ka≈10^-5、信噪比、电容/电感），优先采用对数尺度参数（pKa、dB、μF/mH）并在 aiRuleBlock 计算时换算，禁止用 0~1 线性滑杆硬调极小区间。
 10. 所有下游指标展示/读数节点必须设置清晰的中文 title，包含指标名与单位（如「LTV 客户生命周期价值 ($)」「平衡常数 K」），禁止裸数字展示；每个视图/图表/指标块必须至少接入 1 条数据线。
-11. 拓扑自检：每个滑杆或输入源必须至少接出 1 条线，并接到真正支持该类型的命名输入口；若目标内置块没有对应输入口，改用声明了该命名输入口的 aiRuleBlock，或移除多余悬空滑杆。整套实验至少包含 1 个可调滑杆或带 controls 的交互积木。"""
+11. 拓扑自检：每个滑杆或输入源必须至少接出 1 条线，并接到真正支持该类型的命名输入口；若目标内置块没有对应输入口，改用声明了该命名输入口的 aiRuleBlock，或移除多余悬空滑杆。整套实验至少包含 1 个可调滑杆或带 controls 的交互积木。
+12. 当 previous_plan 非空时表示多轮增量修改：在保留其已可用积木与连线的基础上做增删改，未被要求删除的节点 ref 与连线尽量保持不变；输出完整的新方案（add_nodes 与 wires 都是全量），不要只返回差异。"""
 
 
 def _invoke_rule_llm(
@@ -1109,6 +1110,7 @@ def compose_workshop_canvas(
     existing_nodes: list[dict[str, Any]],
     existing_wires: list[dict[str, Any]],
     allow_forge: bool = True,
+    previous_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """根据用户需求与画布现状，调用主力文本模型编排积木并生成端口兼容连线计划。"""
 
@@ -1150,6 +1152,13 @@ def compose_workshop_canvas(
     selected_types = set(allowed_types)
     selected_existing = {node_id: _text(item.get("type"), 80) for item in existing_nodes
                          if isinstance(item, dict) and (node_id := _text(item.get("id"), 48))}
+    previous_nodes = [
+        node for node in (previous_plan or {}).get("add_nodes", [])
+        if isinstance(node, dict)
+    ] if isinstance(previous_plan, dict) and isinstance((previous_plan or {}).get("add_nodes"), list) else []
+    previous_forged_refs = {
+        ref for node in previous_nodes if isinstance((ref := node.get("ref")), str) and "rule_spec" in node
+    }
 
     def send(url: str, *, headers: dict[str, str], json_body: dict[str, Any]):
         remaining = float(settings.llm_timeout_s) - (time.monotonic() - stage_started)
@@ -1192,7 +1201,7 @@ def compose_workshop_canvas(
                 raise ValueError("model_refs 必须逐项指向 required_models 中的核心积木")
             additions = {node["ref"]: node for node in plan["add_nodes"]}
             forged_refs = {ref for ref, node in additions.items() if "rule_spec" in node}
-            if len(forged_refs) > context["forge_limit"]:
+            if len(forged_refs - previous_forged_refs) > context["forge_limit"]:
                 raise ValueError("每个缺失核心现造一块即可。由核心规则输出图表帧，连接通用舞台展示")
             eligible_ids = additions.keys() | selected_existing.keys()
             if any(wire["from"] not in eligible_ids or wire["to"] not in eligible_ids for wire in plan["wires"]):
@@ -1235,7 +1244,7 @@ def compose_workshop_canvas(
                             outgoing[0]["fromPort"] = "out"
                             description += f"\n将{labels}画在同一帧的 frames[i].series 中，data.outputs.out 仅写 true。"
                     spec["prompt"] = f"{description}\n必须实现「{name}」：{model['requirement']}。\n用户原始要求：{prompt[:600]}"
-            if not forged_refs.issubset(bound_refs):
+            if not forged_refs.issubset(bound_refs | previous_forged_refs):
                 raise ValueError("每个现造积木必须对应 required_models 中缺失的核心模型")
         _check_compose_topology(plan, port_map, existing_nodes, mode)
         normalized = plan
@@ -1248,6 +1257,17 @@ def compose_workshop_canvas(
         "catalog": catalog[:130],
         "forge_limit": MAX_COMPOSE_ADD_NODES if allow_forge else 0,
     }
+    if isinstance(previous_plan, dict) and previous_plan:
+        raw_nodes = previous_plan.get("add_nodes")
+        raw_wires = previous_plan.get("wires")
+        context["previous_plan"] = {
+            "title": _text(previous_plan.get("title"), 48),
+            "summary": _text(previous_plan.get("summary"), 200),
+            "add_nodes": [node for node in raw_nodes[:MAX_COMPOSE_ADD_NODES] if isinstance(node, dict)]
+            if isinstance(raw_nodes, list) else [],
+            "wires": [wire for wire in raw_wires[:MAX_COMPOSE_WIRES] if isinstance(wire, dict)]
+            if isinstance(raw_wires, list) else [],
+        }
 
     def complete(system_prompt: str, payload: dict[str, Any], validator, *, max_tokens: int) -> None:
         nonlocal stage_started
@@ -1269,6 +1289,11 @@ def compose_workshop_canvas(
                 "catalog": [_model_selection_catalog_entry(item)
                             for item in context["catalog"] if isinstance(item, dict)],
             }, select_models, max_tokens=1400)
+            if previous_nodes:
+                for node in previous_nodes:
+                    previous_type = _text(node.get("type"), 80)
+                    if previous_type in allowed_types:
+                        selected_types.add(previous_type)
             missing = [model["name"] for model in models if not (model["catalog_type"] or model["existing_id"])]
             if missing and not allow_forge:
                 raise AiRuleUnavailable(f"目录缺少「{'、'.join(missing)}」，请允许现造积木后重试")

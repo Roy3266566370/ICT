@@ -73,6 +73,10 @@ export interface AiComposePlan {
   wires: ComposePlanWire[];
 }
 
+export function composeWireKey(wire: ComposePlanWire): string {
+  return `${wire.from}|${wire.fromPort}|${wire.to}|${wire.toPort}`;
+}
+
 const INTERNAL_TYPES = new Set<NodeType>([
   'portIn', 'portOut', 'composite', 'attentionSim', 'pageLabSim', 'aiRuleBlock',
 ]);

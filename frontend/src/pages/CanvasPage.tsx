@@ -732,10 +732,13 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     setDoc((d) => ({ ...d, strokes: [] }));
   }, [setDoc]);
 
-  const saveRuleBlueprint = useCallback((payload: AiRuleBlockPayload, params?: Record<string, number>, text?: string) => {
+  const saveRuleBlueprint = useCallback((
+    payload: AiRuleBlockPayload, params?: Record<string, number>, text?: string, overwriteId?: string,
+  ) => {
     try {
       const targetScope = scopeRef.current;
-      const saved = saveCustomAiRuleBlock(payload.title, payload, params, text, targetScope);
+      const saved = saveCustomAiRuleBlock(payload.title, payload, params, text, targetScope,
+        overwriteId ? { overwriteId } : {});
       setCustomBlocks((prev) => mergeBlueprintLibraries(prev.filter((b) => b.source === 'cloud'), listCustomBlocks(targetScope)));
       syncBlockToCloud(saved);
     } catch {
@@ -776,11 +779,12 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
 
   const insertCreatedBlockAndCompose = useCallback((
     payload: AiRuleBlockPayload, params: Record<string, number>, text: string, saveToLibrary: boolean,
+    options?: { overwriteBlockId?: string },
   ) => {
     const next = applyComposePlan(docRef.current, buildStarterExperimentForRule(payload, params, text),
       NODE_DEFS, nodePorts, createCanvasNode, { forgedPayloads: new Map([['rule', payload]]) });
     applyExperiment(next.doc, `已插入「${payload.title}」并配好 ${next.addedNodeIds.length - 1} 块关联积木与 ${next.addedWireCount} 条连线（支持 Ctrl+Z 撤销）`);
-    if (saveToLibrary) saveRuleBlueprint(payload, params, text);
+    if (saveToLibrary) saveRuleBlueprint(payload, params, text, options?.overwriteBlockId);
     setBlockCreatorOpen(false);
   }, [applyExperiment, saveRuleBlueprint]);
 
@@ -791,8 +795,9 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     saveToLibrary: boolean,
     wire?: RuleWireRequest,
     fuse?: { request: RuleFuseRequest; keepOriginals: boolean },
+    options?: { overwriteBlockId?: string },
   ) => {
-    if (saveToLibrary) saveRuleBlueprint(payload, params, text);
+    if (saveToLibrary) saveRuleBlueprint(payload, params, text, options?.overwriteBlockId);
     const offset = (spawn.current % 6) * 28;
     spawn.current += 1;
     const node = {
@@ -1258,25 +1263,28 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
 
       <BlockCreatorModal
         open={blockCreatorOpen}
+        customBlocks={customBlocks}
         onInsertAndCompose={insertCreatedBlockAndCompose}
         onClose={() => setBlockCreatorOpen(false)}
-        onInsert={(payload, draftParams, text, saveToLibrary) =>
-          insertCreatedBlock(payload, draftParams, text, saveToLibrary)}
+        onInsert={(payload, draftParams, text, saveToLibrary, options) =>
+          insertCreatedBlock(payload, draftParams, text, saveToLibrary, undefined, undefined, options)}
       />
       {pendingAiWire && <BlockCreatorModal
         open upstreamContext={pendingAiWire.context}
+        customBlocks={customBlocks}
         onClose={() => setPendingAiWire(null)}
-        onInsert={(payload, draftParams, text, saveToLibrary) =>
-          insertCreatedBlock(payload, draftParams, text, saveToLibrary, pendingAiWire)}
+        onInsert={(payload, draftParams, text, saveToLibrary, options) =>
+          insertCreatedBlock(payload, draftParams, text, saveToLibrary, pendingAiWire, undefined, options)}
       />}
       {pendingAiFuse && <BlockCreatorModal
         open fuseContext={pendingAiFuse.context}
+        customBlocks={customBlocks}
         onClose={() => setPendingAiFuse(null)}
         onInsert={(payload, draftParams, text, saveToLibrary, options) =>
           insertCreatedBlock(payload, draftParams, text, saveToLibrary, undefined, {
             request: pendingAiFuse,
             keepOriginals: Boolean(options?.keepOriginals),
-          })}
+          }, options)}
       />}
 
       {inkReview ? (

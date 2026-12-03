@@ -358,3 +358,150 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+
+/* P1：预览播放速度 / 循环、端口铭牌、精修芯片与去重确认 */
+.playToggle,
+.speedBtn {
+  border: 1px solid rgba(17, 19, 18, 0.14);
+  background: #fffdf8;
+  color: #4b4f4c;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.playToggle[aria-pressed='true'],
+.speedBtn[aria-pressed='true'] {
+  background: #111312;
+  border-color: #111312;
+  color: #fff;
+}
+
+.presetStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.portPlates {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f7f4ec;
+  border: 1px dashed rgba(17, 19, 18, 0.16);
+}
+
+.portPlateRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.portPlateTitle {
+  min-width: 30px;
+  font-weight: 700;
+  color: #4b4f4c;
+}
+
+.portPlate {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fffdf8;
+  border: 1px solid rgba(17, 19, 18, 0.12);
+  color: #2f3a49;
+}
+
+.portPlate em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: #6b706c;
+}
+
+.portPlateEmpty {
+  color: #6b706c;
+  font-size: 11.5px;
+}
+
+.refineRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.refineLabel {
+  font-size: 12px;
+  font-weight: 700;
+  color: #4b4f4c;
+}
+
+.errorBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fdf1ed;
+  border: 1px solid rgba(192, 57, 43, 0.28);
+  color: #9f2f20;
+}
+
+.errorBarText {
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.errorBarText strong {
+  font-weight: 700;
+}
+
+.errorBarText details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: #9f4b30;
+}
+
+.errorBarText code {
+  display: block;
+  max-height: 120px;
+  overflow: auto;
+  margin-top: 4px;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #6b4a40;
+}
+
+.duplicatePanel {
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eef3fb;
+  border: 1px solid #c9d8ee;
+}
+
+.duplicatePanel p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #2b5b84;
+  font-weight: 600;
+}
+
+.duplicatePanel .actionRow {
+  justify-content: flex-start;
+}

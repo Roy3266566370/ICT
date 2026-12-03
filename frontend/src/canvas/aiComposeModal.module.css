@@ -286,3 +286,37 @@
 .skipped .secondaryBtn { justify-self: start; }
 .verified { color: #246746; }
 .saveOption { font-size: 13px; margin-inline-end: auto; }
+
+/* P1：示例学科分组与迷你拓扑图 / 逐块活预览 */
+.groupRow { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
+.groupChip {
+  padding: 3px 10px;
+  border: 1px solid rgba(47, 58, 73, 0.14);
+  border-radius: 999px;
+  background: #fffdfa;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.groupChip[aria-selected='true'] {
+  border-color: #2b5b84;
+  background: rgba(43, 91, 132, 0.1);
+  color: #2b5b84;
+}
+.topology { width: 100%; height: auto; display: block; border-radius: 10px; background: #f6f1e8; border: 1px solid rgba(47, 58, 73, 0.1); }
+.topology text { font-family: inherit; }
+.topoNode { cursor: pointer; }
+.topoNode rect { transition: opacity 0.15s ease; }
+.topoEdge { cursor: pointer; }
+.topoEdge[data-disabled='true'] { opacity: 0.25; }
+.stageDot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-inline-end: 4px; background: #c07b3a; }
+.stageDot[data-status='ready'] { background: #2E8B57; }
+.stageDot[data-status='error'] { background: #C0392B; }
+.stageDot[data-status='verifying'] { background: #2B5B84; }
+.previewFrames { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.previewFrames input { flex: 1; min-width: 60px; accent-color: #b65a3c; }
+.previewFrames span { font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; }
+.forgePreview { margin-top: 6px; padding: 6px; border-radius: 8px; background: #fbf9f4; border: 1px solid rgba(47, 58, 73, 0.1); }
+button.nodePill { border: none; cursor: pointer; }
+.nodePill[aria-pressed='false'] { opacity: 0.45; text-decoration: line-through; }

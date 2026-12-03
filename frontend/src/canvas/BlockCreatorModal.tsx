@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
+  aiRulePorts,
   defaultAiRuleParams,
   defaultAiRulePayload,
   normalizeAiRulePayload,
@@ -9,10 +10,12 @@ import {
 } from './aiRuleBlock.ts';
 import { RULE_TIMEOUT_MS, runRuleInSandbox } from './ruleSandbox.ts';
 import type { RuleUpstreamContext } from './aiRulePorts.ts';
-import { verifyAiRulePayload } from './aiRuleVerify.ts';
+import { humanizeRuleError, verifyAiRulePayload } from './aiRuleVerify.ts';
+import { findSimilarCustomBlock, listCustomBlocks, type CustomBlockRecord } from './customBlocks.ts';
 import { PipelineFrameDetails } from './Lab408PipelineNode.tsx';
 import { fuseAiRuleBlock, generateAiRuleBlock } from '@/api/workshopAi';
 import { errorMessage } from '@/api/client';
+import type { ValueKind } from './types.ts';
 import blockStyles from './blocks.module.css';
 import styles from './blockCreator.module.css';
 
@@ -36,14 +39,19 @@ interface BlockCreatorModalProps {
   fuseContext?: RuleFuseContext | null;
   initialPayload?: AiRuleBlockPayload;
   initialError?: string;
-  onInsertAndCompose?: (payload: AiRuleBlockPayload, params: Record<string, number>, text: string, saveToLibrary: boolean) => void;
+  /** 已合并的云端 + 本地积木库，用于保存前的同名/高相似检测 */
+  customBlocks?: readonly CustomBlockRecord[];
+  onInsertAndCompose?: (
+    payload: AiRuleBlockPayload, params: Record<string, number>, text: string, saveToLibrary: boolean,
+    options?: { overwriteBlockId?: string },
+  ) => void;
   onClose: () => void;
   onInsert: (
     payload: AiRuleBlockPayload,
     params: Record<string, number>,
     text: string,
     saveToLibrary: boolean,
-    options?: { keepOriginals?: boolean },
+    options?: { keepOriginals?: boolean; overwriteBlockId?: string },
   ) => void;
 }
 
@@ -58,6 +66,34 @@ const AI_EXAMPLES = [
   { label: 'B 树节点分裂', prompt: '演示 3 阶 B 树依次插入关键字时节点分裂的逐帧图拓扑结构' },
   { label: '排队论 M/M/1', prompt: '演示 M/M/1 排队模型在不同到达率 λ 和服务率 μ 下的平均等待时间与队列长度变化曲线' },
 ];
+
+const PLAY_SPEEDS = [0.5, 1, 2] as const;
+
+const REFINE_CHIPS = [
+  { label: '🎨 美化配色与标注', prompt: '统一使用教学色板（靛蓝 #2B5B84、暖橙 #D96B43、翠绿 #2E8B57、砖红 #C0392B），补充图例、避免文字重叠，并在右上角加入简洁数值 HUD 读数。' },
+  { label: '📈 增加理论参考线 / 对照组', prompt: '增加理论参考线、基准线或对比曲线/对照指标，并在帧摘要中说明参照关系。' },
+  { label: '🎬 让动画更流畅', prompt: '加密过渡帧（至少 8 帧），让首帧展示初始态、中间帧平滑演化并高亮当前关键状态，末帧给出结论摘要与实时数值。' },
+  { label: '🎛️ 优化滑杆量程与情景预设', prompt: '合并冗余滑杆，修正量程与步长使精细可调（跨数量级量用 pKa/dB 等对数尺度），并补齐 2–4 个典型教学情景预设。' },
+] as const;
+
+const PORT_KIND_LABELS: Partial<Record<ValueKind, string>> = {
+  scalar: '数值',
+  series: '曲线',
+  customFrames: '实验帧',
+  matrix2: '矩阵',
+  body: '质点',
+  function: '函数',
+  function2d: '二元函数',
+  vectorFunction2d: '向量函数',
+  field2d: '场',
+  tensor2d: '张量',
+  dataset2d: '数据集',
+  algoData: '算法数据',
+  lab408Data: '408 数据',
+  physicsData: '物理数据',
+  calculusData: '微积分数据',
+  businessData: '商业数据',
+};
 
 const VIEW_OPTIONS: Array<{ value: PreferredView; label: string }> = [
   { value: 'auto', label: '自动选择' },
@@ -275,7 +311,7 @@ const STARTER_TEMPLATES: Record<Exclude<PreferredView, 'auto'>, AiRuleBlockPaylo
   },
 };
 
-export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialPayload, initialError, onClose, onInsert, onInsertAndCompose }: BlockCreatorModalProps): JSX.Element | null {
+export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialPayload, initialError, customBlocks, onClose, onInsert, onInsertAndCompose }: BlockCreatorModalProps): JSX.Element | null {
   const isFuse = Boolean(fuseContext);
   const seed = initialPayload ?? defaultAiRulePayload();
   const [tab, setTab] = useState<CreatorTab>(initialPayload ? 'manual' : 'ai');
@@ -304,6 +340,17 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
   const [previewError, setPreviewError] = useState('');
   const [frameIndex, setFrameIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [playSpeed, setPlaySpeed] = useState<(typeof PLAY_SPEEDS)[number]>(1);
+  const [loopPlayback, setLoopPlayback] = useState(true);
+  const [payloadHistory, setPayloadHistory] = useState<AiRuleBlockPayload[]>([]);
+  const [pendingSave, setPendingSave] = useState<{ similar: CustomBlockRecord; run: (overwriteId?: string) => void } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setPayloadHistory([]);
+      setPendingSave(null);
+    }
+  }, [open]);
 
   const upstream = useMemo(
     () => fuseContext ? fuseContext.sampleUpstream : upstreamContext?.value ? [upstreamContext.value] : [],
@@ -343,10 +390,19 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
   useEffect(() => {
     if (!playing || frames.length <= 1) return undefined;
     const timer = window.setInterval(() => {
-      setFrameIndex((prev) => (prev >= lastFrame ? 0 : prev + 1));
-    }, 650);
+      setFrameIndex((prev) => {
+        if (prev >= lastFrame) {
+          if (!loopPlayback) {
+            setPlaying(false);
+            return prev;
+          }
+          return 0;
+        }
+        return prev + 1;
+      });
+    }, 650 / playSpeed);
     return () => window.clearInterval(timer);
-  }, [playing, frames.length, lastFrame]);
+  }, [playing, frames.length, lastFrame, playSpeed, loopPlayback]);
 
   if (!open) return null;
 
@@ -362,20 +418,53 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
     setFrameIndex(0);
   };
 
-  const handleAiGenerate = async (fixError?: string): Promise<void> => {
-    const rawPrompt = (aiPrompt.trim() || payload.prompt || titleDraft).trim();
+  const undoAiChange = (): void => {
+    const previous = payloadHistory.at(-1);
+    if (!previous) return;
+    setPayloadHistory((history) => history.slice(0, -1));
+    applyPayloadToDraft(previous);
+    setStatusError('');
+    setStatusOk('已撤销上一次 AI 修改');
+  };
+
+  const libraryBlocks = (): CustomBlockRecord[] => {
+    const seen = new Set<string>();
+    const merged: CustomBlockRecord[] = [];
+    for (const block of [...(customBlocks ?? []), ...listCustomBlocks()]) {
+      if (seen.has(block.id)) continue;
+      seen.add(block.id);
+      merged.push(block);
+    }
+    return merged;
+  };
+
+  const requestSave = (run: (overwriteId?: string) => void): void => {
+    const similar = findSimilarCustomBlock(payload.title, libraryBlocks());
+    if (similar) {
+      setPendingSave({ similar, run });
+      return;
+    }
+    run();
+  };
+
+  const handleAiGenerate = async (options?: { fixError?: string; refinePrompt?: string }): Promise<void> => {
+    const fixError = options?.fixError;
+    const refinePrompt = options?.refinePrompt?.trim();
+    const rawPrompt = (refinePrompt || aiPrompt.trim() || payload.prompt || titleDraft).trim();
     if (!rawPrompt) {
       setStatusError('请先输入你想创建的积木内容或实验主题');
       return;
     }
-    const viewHint = preferredView === 'auto'
+    const viewHint = refinePrompt || preferredView === 'auto'
       ? ''
       : `（请优先使用 ${VIEW_OPTIONS.find((o) => o.value === preferredView)?.label ?? preferredView} 形态展示）`;
     setAiBusy(true);
     setStatusError('');
     setStatusOk('');
     let lastError = fixError ?? '';
-    let current: AiRuleBlockPayload | null = fixError ? { ...payload, code: codeDraft, title: titleDraft } : null;
+    let current: AiRuleBlockPayload | null = fixError
+      ? { ...payload, code: codeDraft, title: titleDraft }
+      : refinePrompt ? payload : null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const next = fuseContext
@@ -397,9 +486,12 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
         const failure = await verifyAiRulePayload(next, defaultAiRuleParams(next), next.defaultText, upstream, sampleInputs,
           { requirePresets: !fuseContext });
         if (!failure) {
+          setPayloadHistory((history) => [...history, payload].slice(-10));
           applyPayloadToDraft(next);
           if (fuseContext) setFuseGenerated(true);
-          setStatusOk(`✓ 已${fuseContext ? '融合生成' : '生成'}「${next.title}」· ${next.controls.length} 个可调参数`);
+          setStatusOk(fixError ? `✓ 已按报错修复「${next.title}」`
+            : refinePrompt ? `✓ 已精修「${next.title}」· ${next.controls.length} 个可调参数`
+              : `✓ 已${fuseContext ? '融合生成' : '生成'}「${next.title}」· ${next.controls.length} 个可调参数`);
           setAiBusy(false);
           return;
         }
@@ -443,6 +535,13 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
   };
 
   const activeFrame = frames[Math.min(frameIndex, lastFrame)];
+  const inputPorts = aiRulePorts(payload, 'in');
+  const outputPorts = aiRulePorts(payload, 'out');
+  const kindLabelOf = (kind?: ValueKind): string => (kind ? PORT_KIND_LABELS[kind] : undefined) ?? '通用';
+  const buildInsertOptions = (overwriteId?: string) => ({
+    ...(isFuse ? { keepOriginals } : {}),
+    ...(overwriteId ? { overwriteBlockId: overwriteId } : {}),
+  });
 
   return (
     <div className={styles.backdrop} role="dialog" aria-modal="true" aria-label="创建积木工作台">
@@ -615,21 +714,29 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
                   <button type="button" className={styles.primaryBtn} onClick={() => void handleApplyManual()}>
                     ▶ 试跑并更新预览
                   </button>
-                  {statusError || previewError ? (
-                    <button
-                      type="button"
-                      className={styles.secondaryBtn}
-                      disabled={aiBusy}
-                      onClick={() => void handleAiGenerate(statusError || previewError)}
-                    >
-                      {aiBusy ? 'AI 修复中…' : '✨ 让 AI 帮我修复代码'}
-                    </button>
-                  ) : null}
                 </div>
               </>
             )}
 
-            {statusError ? <p className={styles.errorText} role="alert">{statusError}</p> : null}
+            {statusError || previewError ? (
+              <div className={styles.errorBar} role="alert">
+                <div className={styles.errorBarText}>
+                  <strong>{humanizeRuleError(statusError || previewError)}</strong>
+                  <details>
+                    <summary>查看详情</summary>
+                    <code>{statusError || previewError}</code>
+                  </details>
+                </div>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={aiBusy}
+                  onClick={() => void handleAiGenerate({ fixError: statusError || previewError })}
+                >
+                  {aiBusy ? 'AI 修复中…' : '✨ 让 AI 修复这个问题'}
+                </button>
+              </div>
+            ) : null}
             {statusOk ? <p className={styles.okText}>{statusOk}</p> : null}
           </div>
 
@@ -682,13 +789,89 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
                   <span className={blockStyles.aiCardFrameCount}>
                     {Math.min(frameIndex, lastFrame) + 1}/{frames.length}
                   </span>
+                  <button
+                    type="button"
+                    className={styles.playToggle}
+                    aria-pressed={loopPlayback}
+                    title={loopPlayback ? '循环播放：开' : '循环播放：关'}
+                    onClick={() => setLoopPlayback((value) => !value)}
+                  >
+                    ↻
+                  </button>
+                  {PLAY_SPEEDS.map((speed) => (
+                    <button
+                      key={speed}
+                      type="button"
+                      className={styles.speedBtn}
+                      aria-pressed={playSpeed === speed}
+                      onClick={() => setPlaySpeed(speed)}
+                    >
+                      {speed}×
+                    </button>
+                  ))}
                 </div>
               ) : null}
 
               {activeFrame?.summary ? (
                 <p className={blockStyles.aiCardSummary}>{activeFrame.summary}</p>
               ) : null}
+
+              {payload.presets?.length ? (
+                <div className={styles.presetStrip} role="group" aria-label="情景预设">
+                  {payload.presets.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className={styles.chip}
+                      onClick={() => {
+                        setPlaying(false);
+                        setParams((prev) => ({ ...prev, ...preset.params }));
+                        if (preset.text !== undefined) setTextInput(preset.text);
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
+
+            <div className={styles.portPlates} aria-label="输入输出端口铭牌">
+              <div className={styles.portPlateRow}>
+                <span className={styles.portPlateTitle}>输入</span>
+                {inputPorts.length ? inputPorts.map((port) => (
+                  <span key={port.id} className={styles.portPlate}>{port.label}<em>{kindLabelOf(port.kind)}</em></span>
+                )) : <span className={styles.portPlateEmpty}>无可连线输入（纯参数积木）</span>}
+              </div>
+              <div className={styles.portPlateRow}>
+                <span className={styles.portPlateTitle}>输出</span>
+                {outputPorts.map((port) => (
+                  <span key={port.id} className={styles.portPlate}>{port.label}<em>{kindLabelOf(port.kind)}</em></span>
+                ))}
+              </div>
+            </div>
+
+            {previewRun && !previewError ? (
+              <div className={styles.refineRow}>
+                <span className={styles.refineLabel}>一键精修</span>
+                {REFINE_CHIPS.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className={styles.chip}
+                    disabled={aiBusy}
+                    onClick={() => void handleAiGenerate({ refinePrompt: chip.prompt })}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+                {payloadHistory.length > 0 ? (
+                  <button type="button" className={styles.chip} disabled={aiBusy} onClick={undoAiChange}>
+                    ↶ 撤销本次 AI 修改
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className={styles.previewControls}>
               <div className={styles.previewTitle}>
@@ -724,24 +907,6 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
                   />
                 </label>
               ))}
-
-              {payload.presets?.length ? (
-                <div className={styles.chipRow}>
-                  {payload.presets.map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      className={styles.chip}
-                      onClick={() => {
-                        setParams((prev) => ({ ...prev, ...preset.params }));
-                        if (preset.text !== undefined) setTextInput(preset.text);
-                      }}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
             </div>
           </div>
         </div>
@@ -761,6 +926,36 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
               放入画布不会清空已有内容；选中卡片后，在右侧检查器即可调参或输入自己的数据。
             </span>
           )}
+          {pendingSave ? (
+            <div className={styles.duplicatePanel} role="dialog" aria-label="积木库同名确认">
+              <p>「我的积木库」已有相似积木「{pendingSave.similar.title}」。请选择保存方式：</p>
+              <div className={styles.actionRow}>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  onClick={() => {
+                    const run = pendingSave.run;
+                    setPendingSave(null);
+                    run(pendingSave.similar.id);
+                  }}
+                >
+                  更新已有积木（保持库整洁）
+                </button>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={() => {
+                    const run = pendingSave.run;
+                    setPendingSave(null);
+                    run();
+                  }}
+                >
+                  另存为新积木
+                </button>
+                <button type="button" className={styles.secondaryBtn} onClick={() => setPendingSave(null)}>取消</button>
+              </div>
+            </div>
+          ) : null}
           <div className={styles.actionRow}>
             <button type="button" className={styles.secondaryBtn} onClick={onClose}>取消</button>
             <button
@@ -776,7 +971,12 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
                 onChange={(event) => setSaveExperimentBlock(event.target.checked)} /> 自动配线时存入积木库</label>
               <button type="button" className={styles.secondaryBtn}
                 disabled={!previewRun?.result.frames.length || completedPreview !== previewSig || Boolean(previewError) || aiBusy}
-                onClick={() => onInsertAndCompose(payload, params, textInput, saveExperimentBlock)}>
+                onClick={() => {
+                  const run = (overwriteId?: string) => onInsertAndCompose(payload, params, textInput, saveExperimentBlock,
+                    overwriteId ? { overwriteBlockId: overwriteId } : undefined);
+                  if (saveExperimentBlock) requestSave(run);
+                  else run();
+                }}>
                 插入并自动配成实验
               </button>
             </>}
@@ -784,7 +984,7 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
               type="button"
               className={styles.primaryBtn}
               disabled={!previewRun || completedPreview !== previewSig || Boolean(previewError) || aiBusy || (isFuse && !fuseGenerated)}
-              onClick={() => onInsert(payload, params, textInput, true, isFuse ? { keepOriginals } : undefined)}
+              onClick={() => requestSave((overwriteId) => onInsert(payload, params, textInput, true, buildInsertOptions(overwriteId)))}
             >
               {isFuse ? '融合并存入我的积木库' : '放到画布并存入我的积木库'}
             </button>}

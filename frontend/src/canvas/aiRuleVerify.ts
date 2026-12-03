@@ -48,6 +48,38 @@ function probeForControl(control: RuleControlSpec, current: number): number | nu
   return candidates.find((value) => Number.isFinite(value) && value !== current && inRange(value)) ?? null;
 }
 
+const ERROR_LINE_RE = /(?:第\s*(\d+)\s*行|line\s*(\d+)|:(\d+):\d+)/i;
+
+/** 把沙箱/契约原始报错翻译成人话，并尽量指出出错行号。 */
+export function humanizeRuleError(raw: string): string {
+  const text = (raw || '').trim();
+  if (!text) return '规则试跑失败，请检查代码后重试';
+  const lineMatch = text.match(ERROR_LINE_RE);
+  const line = lineMatch ? Number(lineMatch[1] || lineMatch[2] || lineMatch[3]) : null;
+  const prefix = line && Number.isFinite(line) ? `第 ${line} 行：` : '';
+  if (/ReferenceError|is not defined|未定义|not defined/i.test(text)) {
+    const name = text.match(/(?:ReferenceError:\s*)?([A-Za-z_$][\w$]*)\s+is not defined/)?.[1]
+      ?? text.match(/(?:变量|params\.)([A-Za-z_$][\w$]*)[^\n]*未定义/)?.[1];
+    return `${prefix}变量 ${name ?? '（未命名）'} 未定义，无法继续计算`;
+  }
+  if (/TypeError|not a function|Cannot read propert|undefined is not|null is not/i.test(text)) {
+    return `${prefix}类型不匹配：读取空值或调用了非函数，请检查数组越界或 undefined`;
+  }
+  if (/非有限数值/.test(text)) {
+    return `${prefix}计算出现非有限数值（NaN/Infinity），请检查除零、对数/开方定义域或未定义变量`;
+  }
+  if (/超时|timeout/i.test(text)) {
+    return `${prefix}计算超过 300ms 沙箱预算，请减少循环次数或降低采样密度`;
+  }
+  if (/data\.outputs|输出端口|必须是非空有限数值数组|必须是有限数值/.test(text)) {
+    return `${prefix}输出端口没有写入有效数据：请把结果写入 data.outputs.端口名`;
+  }
+  if (/至少需要 8 帧|完全相同|没有有效曲线|全为零常数|主视图|教学情景预设/.test(text)) {
+    return `${prefix}${text}`;
+  }
+  return `${prefix}${text.length > 160 ? `${text.slice(0, 160)}…` : text}`;
+}
+
 export function assertFrameQuality(payload: AiRuleBlockPayload, result: PipelineResult): void {
   const frames = result.frames;
   if (!frames.length) throw new Error('规则至少需要返回 1 帧数据');
