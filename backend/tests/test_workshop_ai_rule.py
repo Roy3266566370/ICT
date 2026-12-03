@@ -1,5 +1,6 @@
 """AI 规则方块：结构化清洗与未配置模型的明确状态。"""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -174,7 +175,7 @@ def test_compose_forge_contract_and_limits():
     ], "wires": [{"from": "mine", "to": "bridge0", "toPort": "missing"},
                  {"from": "mine", "to": "bridge0", "toPort": "m"}]}
     plan = ai_rule.normalize_compose_plan(raw, allowed_types={"custom:test"}, existing_ids=set())
-    assert [node["ref"] for node in plan["add_nodes"]] == ["mine", "bridge0", "bridge1"]
+    assert [node["ref"] for node in plan["add_nodes"]] == ["mine", "bridge0", "bridge1", "bridge2"]
     assert plan["add_nodes"][1]["rule_spec"]["inputs"] == spec["inputs"]
     assert [wire["toPort"] for wire in plan["wires"]] == ["m"]
     standalone = {"add_nodes": [{"type": "aiRuleBlock", "rule_spec": {**spec, "outputs": []}}]}
@@ -185,9 +186,8 @@ def test_compose_forge_contract_and_limits():
     standalone["add_nodes"][0]["rule_spec"]["preferredView"] = "invalid"
     with pytest.raises(ValueError):
         ai_rule.normalize_compose_plan(standalone, allowed_types=set(), existing_ids=set())
-    for options in ({"mode": "wire_existing"}, {"allow_forge": False}):
-        limited = ai_rule.normalize_compose_plan(raw, allowed_types={"custom:test"}, existing_ids=set(), **options)
-        assert len(limited["add_nodes"]) == (1 if "allow_forge" in options else 2)
+    builtins_only = ai_rule.normalize_compose_plan(raw, allowed_types={"custom:test"}, existing_ids=set(), allow_forge=False)
+    assert [node["ref"] for node in builtins_only["add_nodes"]] == ["mine"]
 
 
 def test_generate_rule_passes_clean_port_contract(monkeypatch):
@@ -195,3 +195,248 @@ def test_generate_rule_passes_clean_port_contract(monkeypatch):
     outputs = [{"id": "reading", "label": "读数", "kind": "scalar"}]
     context = ai_rule.generate_ai_rule("生成读数积木", port_contract={"inputs": [], "outputs": outputs})
     assert context["port_contract"] == {"inputs": [], "outputs": outputs}
+
+
+@pytest.mark.parametrize("prompt", ["生成人船模型", "帮我搭一个人船模型。", "人船系统实验"])
+def test_person_boat_compose_routes_to_the_conservation_model(monkeypatch, prompt):
+    def unexpected_model_call():
+        pytest.fail("The standard person–boat model should use the verified experiment")
+
+    monkeypatch.setattr(ai_rule, "get_settings", unexpected_model_call)
+    plan = ai_rule.compose_workshop_canvas(
+        prompt, mode="compose", existing_nodes=[{"id": "personBoat"}], existing_wires=[],
+        catalog=[{"type": "projectile"}, {"type": "universalStageView"}],
+    )
+    model, stage = plan["add_nodes"]
+    assert model["type"] == "aiRuleBlock"
+    assert model["ref"] != "personBoat"
+    assert stage["type"] == "universalStageView"
+    assert plan["wires"] == [{"from": model["ref"], "fromPort": "out", "to": stage["ref"], "toPort": "in"}]
+    spec = model["rule_spec"]
+    forge_prompt = f'{spec["title"]}：{spec["prompt"]}。 {spec["summary"]}'
+    payload = ai_rule.generate_ai_rule(forge_prompt, port_contract=spec)
+    assert payload["title"] == "人船模型"
+    assert payload["outputs"] == spec["outputs"]
+    assert [control["key"] for control in payload["controls"]] == ["personMass", "boatMass", "distance"]
+
+
+@pytest.mark.parametrize("matched_type", [None, "springOsc"])
+def test_compose_requires_the_requested_core_even_when_other_experiments_are_compatible(monkeypatch, matched_type):
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    prompt = "搭一个弹簧振子，保留机械能随时间的读数"
+    model = {"name": "弹簧振子", "requirement": "胡克定律与机械能", "catalog_type": matched_type}
+    stage = {"ref": "stage", "type": "universalStageView"}
+    wrong_plan = {"model_refs": ["core"], "add_nodes": [{"ref": "core", "type": "projectile"}, stage]}
+    core = {"ref": "core", "type": matched_type or "aiRuleBlock"}
+    if not matched_type:
+        core["rule_spec"] = {"title": "弹簧振子", "prompt": "按胡克定律计算", "preferredView": "chart", "outputs": [
+            {"id": "position", "label": "位移", "kind": "series"},
+            {"id": "energy", "label": "能量", "kind": "series"},
+        ]}
+    right_plan = {"model_refs": [matched_type or "core"], "add_nodes": [core, stage],
+                  "wires": [{"from": "core", "fromPort": "out" if matched_type else "position", "to": "stage"}]}
+    calls = []
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        calls.append(context)
+        if len(calls) == 1:
+            kwargs["validator"]({"models": [model]})
+        else:
+            assert "projectile" not in {item["type"] for item in context["catalog"]}
+            assert context["forge_limit"] == (0 if matched_type else 1)
+            with pytest.raises(ValueError, match="弹簧振子"):
+                kwargs["validator"](wrong_plan)
+            if not matched_type:
+                redundant_chart = {**core, "ref": "chart"}
+                with pytest.raises(ValueError, match="由核心规则输出图表帧"):
+                    kwargs["validator"]({**right_plan, "add_nodes": [core, stage, redundant_chart]})
+            kwargs["validator"](right_plan)
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    catalog = [{"type": "projectile"}, {"type": "universalStageView"}]
+    if matched_type:
+        catalog.append({"type": matched_type})
+    plan = ai_rule.compose_workshop_canvas(prompt, mode="compose", catalog=catalog,
+                                         existing_nodes=[], existing_wires=[])
+    assert len(calls) == 2
+    assert plan["add_nodes"][0]["type"] == core["type"]
+    if not matched_type:
+        spec = plan["add_nodes"][0]["rule_spec"]
+        assert prompt in spec["prompt"]
+        assert "位移、能量" in spec["prompt"]
+        assert spec["outputs"] == [{"id": "out", "kind": "customFrames", "label": "多曲线实验帧"}]
+        assert plan["wires"][0]["fromPort"] == "out"
+
+
+def test_compose_stage1_preserves_custom_block_ports_and_full_summary(monkeypatch):
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    long_summary = "强碱滴定弱酸模型：输入酸浓度 Ca 与电离常数 Ka，计算完整 pH 滴定曲线并标出等当点突跃区间。" * 3
+    calls = []
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        calls.append(context)
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{
+                    "name": "强碱滴定弱酸模型",
+                    "requirement": "输入酸浓度与 Ka，输出 pH 序列",
+                    "catalog_type": "custom:titration_1",
+                }],
+                "support_types": ["slider", "universalStageView"],
+            })
+        else:
+            kwargs["validator"]({
+                "title": "复用滴定模型",
+                "summary": "复用个人积木完成滴定实验",
+                "model_refs": ["m1"],
+                "add_nodes": [
+                    {"ref": "s1", "type": "slider"},
+                    {"ref": "m1", "type": "custom:titration_1"},
+                    {"ref": "v1", "type": "universalStageView"},
+                ],
+                "wires": [
+                    {"from": "s1", "fromPort": "out", "to": "m1", "toPort": "Ca"},
+                    {"from": "m1", "fromPort": "pH_series", "to": "v1", "toPort": "in"},
+                ],
+            })
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    catalog = [
+        {
+            "type": "slider",
+            "title": "滑杆",
+            "badge": "输入",
+            "source": "builtin",
+            "summary": "输出标量",
+            "inputs": [],
+            "outputs": [{"id": "out", "label": "值", "kind": "scalar"}],
+        },
+        {
+            "type": "universalStageView",
+            "title": "通用舞台",
+            "badge": "视图",
+            "source": "builtin",
+            "inputs": [{"id": "in", "label": "输入"}],
+            "outputs": [],
+        },
+        {
+            "type": "custom:titration_1",
+            "title": "强碱滴定弱酸 pH 模型",
+            "badge": "自建规则",
+            "source": "custom",
+            "summary": long_summary,
+            "inputs": [
+                {"id": "Ca", "label": "酸浓度", "kind": "scalar"},
+                {"id": "Ka", "label": "电离常数", "kind": "scalar"},
+            ],
+            "outputs": [
+                {"id": "pH_series", "label": "pH 序列", "kind": "series"},
+            ],
+        },
+    ]
+    plan = ai_rule.compose_workshop_canvas(
+        "搭一个强碱滴定弱酸的 pH 曲线实验",
+        mode="compose",
+        catalog=catalog,
+        existing_nodes=[],
+        existing_wires=[],
+    )
+    stage1_catalog = {item["type"]: item for item in calls[0]["catalog"]}
+    assert stage1_catalog["slider"]["purpose"] == "输出标量"
+    assert stage1_catalog["slider"]["outputs"] == [{"id": "out", "kind": "scalar"}]
+    assert "inputs" not in stage1_catalog["slider"]
+    custom_entry = stage1_catalog["custom:titration_1"]
+    assert custom_entry["source"] == "custom"
+    assert custom_entry["purpose"] == long_summary[:300]
+    assert custom_entry["inputs"] == [
+        {"id": "Ca", "label": "酸浓度", "kind": "scalar"},
+        {"id": "Ka", "label": "电离常数", "kind": "scalar"},
+    ]
+    assert custom_entry["outputs"] == [{"id": "pH_series", "label": "pH 序列", "kind": "series"}]
+    assert any(node["type"] == "custom:titration_1" for node in plan["add_nodes"])
+
+
+
+def test_system_prompt_declares_teaching_palette_and_view_few_shots():
+    for color in ("#2B5B84", "#D96B43", "#2E8B57", "#C0392B", "#0F172A", "#6B7280"):
+        assert color in ai_rule.SYSTEM_PROMPT
+    for keyword in ("440,240", "20px 安全边距", "右上角简洁数值 HUD", "禁止只返回一个纯 table"):
+        assert keyword in ai_rule.SYSTEM_PROMPT
+    view, sample = ai_rule.pick_view_few_shot("演示二维热扩散与网格演化")
+    assert view == "grid"
+    assert sample["preferredView"] == "grid"
+    assert "presets" in sample and len(sample["presets"]) >= 2
+    view, sample = ai_rule.pick_view_few_shot("任意描述", "timeline")
+    assert view == "timeline"
+    assert sample["preferredView"] == "timeline"
+
+
+def test_generate_rule_injects_single_few_shot_and_retry_escalation(monkeypatch):
+    captured: dict = {}
+
+    def fake_invoke(**kwargs):
+        captured["system"] = kwargs["system_prompt"]
+        captured["context"] = kwargs["context"]
+        return {"ok": True}
+
+    monkeypatch.setattr(ai_rule, "_invoke_rule_llm", fake_invoke)
+    contract = {"preferredView": "shapes", "inputs": [], "outputs": []}
+    ai_rule.generate_ai_rule("搭一个弹簧振子", port_contract=contract)
+    assert captured["context"]["few_shot_view"] == "shapes"
+    assert captured["context"]["few_shot"]["preferredView"] == "shapes"
+    assert "第 2 次尝试" not in captured["system"]
+    assert "第 3 次尝试" not in captured["system"]
+
+    ai_rule.generate_ai_rule("搭一个弹簧振子", last_error="参数 amplitude 未被使用", port_contract=contract, retry_attempt=1)
+    assert "第 2 次尝试" in captured["system"]
+    assert "第 3 次尝试" not in captured["system"]
+
+    ai_rule.generate_ai_rule("搭一个弹簧振子", last_error="仍然失败", port_contract=contract, retry_attempt=2)
+    assert "第 3 次尝试" in captured["system"]
+    assert "降级" in captured["system"]
+
+
+def test_normalize_rule_payload_keeps_optional_assertions():
+    result = ai_rule.normalize_rule_payload({
+        "code": VALID_CODE,
+        "assertions": [
+            {"desc": "平衡时输出为零", "params": {"n": 2}, "expr": "data.value === 0", "expect": 0},
+            {"desc": "   "},
+            {"desc": "带非法参数", "params": {"bad key": 1, "n": float("nan")}},
+        ],
+    })
+    assert result["assertions"] == [
+        {"desc": "平衡时输出为零", "params": {"n": 2.0}, "expr": "data.value === 0", "expect": 0.0},
+        {"desc": "带非法参数"},
+    ]
+
+
+def test_compose_topology_rejects_orphan_slider_and_empty_view():
+    port_map = {
+        "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+        "energyMeter": {"badge": "视图", "inputs": [{"id": "in", "kind": "body"}], "outputs": []},
+        "universalStageView": {"badge": "视图", "inputs": [{"id": "in", "kind": ""}], "outputs": []},
+    }
+
+    def check(plan):
+        ai_rule._check_compose_topology(plan, port_map, [], "compose")
+
+    with pytest.raises(ValueError, match="没有任何出线"):
+        check({"add_nodes": [{"ref": "s", "type": "slider"}], "wires": []})
+    with pytest.raises(ValueError, match="没有可接标量的输入口"):
+        check({
+            "add_nodes": [{"ref": "s", "type": "slider"}, {"ref": "m", "type": "energyMeter"}],
+            "wires": [{"from": "s", "fromPort": "out", "to": "m", "toPort": "in"}],
+        })
+    with pytest.raises(ValueError, match="没有接入任何数据"):
+        check({"add_nodes": [{"ref": "v", "type": "universalStageView"}], "wires": []})
+    check({
+        "add_nodes": [{"ref": "s", "type": "slider"}, {"ref": "v", "type": "universalStageView"}],
+        "wires": [{"from": "s", "fromPort": "out", "to": "v", "toPort": "in"}],
+    })

@@ -223,6 +223,15 @@ def test_budget_is_enforced_and_success_increments() -> None:
     assert transport.requests[0]["headers"]["Authorization"].startswith("Bearer ")
 
 
+def test_default_task_budget_allows_calls_after_resuming_a_used_task() -> None:
+    config = settings()
+    budget = CallBudget(max_calls=config.ppt_ai_task_max_calls, used_calls=101)
+    transport = FakeTransport(200, response(json.dumps({"ok": True})))
+    client = PPTAIClient(config, transport=transport)
+    assert client.generate_json("plan", {}, "v1", budget).data == {"ok": True}
+    assert budget.used_calls == 102
+
+
 def test_request_limit_and_unavailable() -> None:
     client = PPTAIClient(settings(), transport=FakeTransport())
     budget = CallBudget(max_calls=1, request_bytes_limit=64)

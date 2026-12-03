@@ -36,14 +36,14 @@ const COMPOSE_EXAMPLES = [
   { label: '弹簧振子 + 能量守恒', prompt: '搭一个弹簧振子实验，同时连接轨迹仪和能量表观察动能与势能转换' },
   { label: '微积分三连实验', prompt: '创建一个函数源 f(x)=sin(x)+0.3*x^2，分别连接函数图像、导数和定积分视图' },
   { label: '旋转矩阵向量场', prompt: '用时间源驱动旋转矩阵器，再连接到向量场和单位正方形视图观察实时旋转' },
-  { label: '化学滴定 pH 曲线', allowForge: true, prompt: '搭一个强碱滴定弱酸的 pH 滴定曲线实验。现造一块滴定模型，分别用两个滑杆接入酸浓度和 Ka，输出 pH 序列接通用舞台观察等当点突跃。' },
-  { label: '生态捕食者-猎物', allowForge: true, prompt: '搭一个生态学 Lotka-Volterra 兔狐种群波动实验。现造一块种群模型，用滑杆接入繁殖率与捕食率，把种群序列输出接通用舞台观察波动。' },
+  { label: '化学滴定 pH 曲线', prompt: '搭一个强碱滴定弱酸的 pH 滴定曲线实验。现造一块滴定模型，分别用两个滑杆接入酸浓度和 Ka，输出 pH 序列接通用舞台观察等当点突跃。' },
+  { label: '生态捕食者-猎物', prompt: '搭一个生态学 Lotka-Volterra 兔狐种群波动实验。现造一块种群模型，用滑杆接入繁殖率与捕食率，把种群序列输出接通用舞台观察波动。' },
   { label: '抛体运动监控台', prompt: '创建一个抛体实验，连接轨迹仪和能量表观察抛物线运动轨迹与能量变化' },
 ];
 
 export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: AiComposeModalProps): JSX.Element | null {
   const canWireExisting = doc.nodes.filter((n) => n.type !== 'portIn' && n.type !== 'portOut').length >= 2;
-  const [mode, setMode] = useState<AiComposeMode>(canWireExisting ? 'wire_existing' : 'compose');
+  const [mode, setMode] = useState<AiComposeMode>('compose');
   const [prompt, setPrompt] = useState('');
   const [stage, setStage] = useState<'plan' | 'forge' | null>(null);
   const loading = stage !== null;
@@ -61,7 +61,7 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
     setStates({});
     setSave(true);
     setManualRef(null);
-    setMode(canWireExisting && doc.wires.length === 0 ? 'wire_existing' : 'compose');
+    setMode('compose');
   }, [open]);
   useEffect(() => () => request.current?.abort(), [open]);
 
@@ -85,6 +85,7 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
 
   const forgeNodes = plan?.add_nodes.filter((node) => node.rule_spec) ?? [];
   const incomplete = forgeNodes.some((node) => states[node.ref]?.status !== 'ready');
+  const needsVerification = mode === 'compose' && incomplete;
 
   const runTask = async (phase: 'plan' | 'forge', run: (signal: AbortSignal) => Promise<void>) => {
     if (request.current) return;
@@ -114,8 +115,8 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
     });
   };
 
-  const handleGenerate = async (): Promise<void> => {
-    const cleanPrompt = prompt.trim();
+  const handleGenerate = async (overridePrompt?: string): Promise<void> => {
+    const cleanPrompt = (overridePrompt ?? prompt).trim();
     if (mode === 'compose' && cleanPrompt.length < 2) {
       setError('请先描述你想搭建的实验（或点击下方示例）');
       return;
@@ -128,14 +129,12 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
       setPlan(null);
       setStates({});
       const { existing_nodes, existing_wires } = summarizeCanvasForCompose(doc, NODE_DEFS, nodePorts);
-      const example = COMPOSE_EXAMPLES.find((item) => item.prompt === cleanPrompt);
       const nextPlan = await composeWorkshopCanvas({
         prompt: cleanPrompt || '将当前画布上尚未连接的积木按端口类型合理连接成完整可运行的实验',
         mode,
         catalog,
         existing_nodes,
         existing_wires,
-        allow_forge: mode === 'wire_existing' || !example || example.allowForge === true,
       }, signal);
       signal.throwIfAborted();
       setPlan(nextPlan);
@@ -166,6 +165,16 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
         || existing.type;
     }
     return refOrId;
+  };
+
+  const handleFixWires = (): void => {
+    if (!plan || !previewResult?.skippedWires.length) return;
+    const reasons = previewResult.skippedWires.slice(0, 8)
+      .map((wire) => `${resolvePlanNodeLabel(wire.from)}.${wire.fromPort} → ${resolvePlanNodeLabel(wire.to)}.${wire.toPort}：${wire.reason}`)
+      .join('；');
+    const nextPrompt = `${prompt.trim() || plan.title}。上次方案中有 ${previewResult.skippedWires.length} 条连线未接通：${reasons}。请修正端口或新增桥接积木，确保每条线都真实接通。`;
+    setPrompt(nextPrompt);
+    void handleGenerate(nextPrompt);
   };
 
   const manualNode = forgeNodes.find((node) => node.ref === manualRef);
@@ -313,6 +322,21 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
                   ))}
                 </ul>
               ) : null}
+              {previewResult.skippedWires.length > 0 ? (
+                <details className={styles.skipped}>
+                  <summary>已过滤 {previewResult.skippedWires.length} 条不兼容连线（点击展开原因）</summary>
+                  <ul className={styles.wireList}>
+                    {previewResult.skippedWires.map((wire, idx) => (
+                      <li key={`${wire.from}-${wire.to}-${idx}`} data-error="true">
+                        {resolvePlanNodeLabel(wire.from)} <code>.{wire.fromPort}</code> → {resolvePlanNodeLabel(wire.to)} <code>.{wire.toPort}</code>：{wire.reason}
+                      </li>
+                    ))}
+                  </ul>
+                  <button type="button" className={styles.secondaryBtn} disabled={loading} onClick={handleFixWires}>
+                    ✨ 让 AI 自动补桥接积木 / 修正连线
+                  </button>
+                </details>
+              ) : null}
             </section>
           ) : null}
         </div>
@@ -337,9 +361,9 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
             type="button"
             className={styles.primaryBtn}
             onClick={handleApply}
-            disabled={loading || !plan}
+            disabled={loading || !plan || needsVerification}
           >
-            {incomplete ? '忽略未通过的积木并应用其余部分' : '一键应用到画布'}
+            {needsVerification ? '现造积木通过校验后可应用' : incomplete ? '忽略未通过的积木并应用其余部分' : '一键应用到画布'}
           </button>
         </footer>
       </div>

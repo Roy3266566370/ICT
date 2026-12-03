@@ -9,7 +9,7 @@ import {
 } from './aiRuleBlock.ts';
 import { RULE_TIMEOUT_MS, runRuleInSandbox } from './ruleSandbox.ts';
 import type { RuleUpstreamContext } from './aiRulePorts.ts';
-import { verifyAiRulePayload } from './AiRuleBlockNode.tsx';
+import { verifyAiRulePayload } from './aiRuleVerify.ts';
 import { PipelineFrameDetails } from './Lab408PipelineNode.tsx';
 import { fuseAiRuleBlock, generateAiRuleBlock } from '@/api/workshopAi';
 import { errorMessage } from '@/api/client';
@@ -391,9 +391,11 @@ export function BlockCreatorModal({ open, upstreamContext, fuseContext, initialP
               prompt: `${rawPrompt}${viewHint}`,
               current_payload: current,
               ...(lastError ? { last_error: lastError } : {}),
+              retry_attempt: attempt,
               upstream_hints: upstreamContext ? [upstreamContext.hint] : [],
             });
-        const failure = await verifyAiRulePayload(next, defaultAiRuleParams(next), next.defaultText, upstream, sampleInputs);
+        const failure = await verifyAiRulePayload(next, defaultAiRuleParams(next), next.defaultText, upstream, sampleInputs,
+          { requirePresets: !fuseContext });
         if (!failure) {
           applyPayloadToDraft(next);
           if (fuseContext) setFuseGenerated(true);

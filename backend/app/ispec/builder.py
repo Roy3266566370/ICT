@@ -914,12 +914,12 @@ MAX_LLM_IMAGE_BYTES = 12 * 1024 * 1024
 
 
 def _llm_budget() -> int:
-    """本次识别允许调用模型的页数（``LLM_MAX_CALLS``，默认 3，0 表示关闭）。"""
+    """图片兜底页数。-1 不限，0 关闭图片兜底。"""
 
     try:
         from ..settings import get_settings
 
-        return max(0, int(get_settings().llm_max_calls))
+        return get_settings().llm_max_calls
     except Exception:  # noqa: BLE001 - 配置读不到就当作关闭
         return 0
 
@@ -1098,7 +1098,6 @@ def build_ispecs_detailed(
 
     # --- LLM 兜底：逐页补识别（只对"本页没有任何原生 iSpec 且含图片"的页）---
     # 原实现是"整份材料一条都没产出才调模型"，导致有原生图表的材料永远不会用到模型；
-    # 现在改成按页推进：已有交互对象的页跳过，剩下的页最多调用 LLM_MAX_CALLS 次。
     llm_count = 0
     llm_note: str | None = None
     llm_tried = 0
@@ -1128,7 +1127,7 @@ def build_ispecs_detailed(
                 page_no = page.get("page_no")
                 if isinstance(page_no, bool) or not isinstance(page_no, int) or page_no < 1:
                     continue
-                if page_no in page_owner or budget <= 0:
+                if page_no in page_owner or (budget >= 0 and llm_tried >= budget):
                     continue
                 if not any(
                     isinstance(element, Mapping) and element.get("kind") == "picture"
@@ -1138,7 +1137,6 @@ def build_ispecs_detailed(
                 image = _page_image_data_uri(resolved_material, page_no)
                 if image is None:
                     continue
-                budget -= 1
                 llm_tried += 1
                 request = _page_llm_request(page, image, resolved_material)
                 try:

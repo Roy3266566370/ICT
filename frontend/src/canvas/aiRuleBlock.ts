@@ -17,6 +17,13 @@ export interface AiRuleOutputPort {
   kind: 'scalar' | 'series' | 'customFrames';
 }
 
+export interface RuleAssertion {
+  desc: string;
+  params?: Record<string, number>;
+  expr?: string;
+  expect?: number;
+}
+
 export interface AiRuleBlockPayload {
   version: 1;
   prompt: string;
@@ -26,6 +33,8 @@ export interface AiRuleBlockPayload {
   defaultText?: string;
   controls: RuleControlSpec[];
   presets?: RulePreset[];
+  /** 可选轻量不变量描述（用于核对说明，不执行复杂测试） */
+  assertions?: RuleAssertion[];
   /** 可选自定义多输入端口（支持 2~6 路网状汇聚） */
   inputs?: AiRuleInputPort[];
   /** 可选自定义多输出端口（通过 data.outputs[id] 分流输出） */
@@ -121,6 +130,32 @@ function normalizePreset(value: unknown, allowedKeys: Set<string>): RulePreset |
   return { label, ...(presetText ? { text: presetText } : {}), params };
 }
 
+function normalizeAssertions(value: unknown): RuleAssertion[] {
+  if (!Array.isArray(value)) return [];
+  const items: RuleAssertion[] = [];
+  for (const item of value.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const desc = text(raw.desc, 120);
+    if (!desc) continue;
+    const assertion: RuleAssertion = { desc };
+    if (raw.params && typeof raw.params === 'object') {
+      const params: Record<string, number> = {};
+      for (const [key, number] of Object.entries(raw.params as Record<string, unknown>)) {
+        const parsed = finite(number);
+        if (KEY_RE.test(key) && parsed !== undefined) params[key] = parsed;
+      }
+      if (Object.keys(params).length) assertion.params = params;
+    }
+    const expr = text(raw.expr, 200);
+    if (expr) assertion.expr = expr;
+    const expect = finite(raw.expect);
+    if (expect !== undefined) assertion.expect = expect;
+    items.push(assertion);
+  }
+  return items;
+}
+
 export function normalizeAiRulePayload(value: unknown): AiRuleBlockPayload {
   if (!value || typeof value !== 'object') throw new Error('AI 规则载荷必须是 JSON 对象');
   const raw = value as Record<string, unknown>;
@@ -178,6 +213,7 @@ export function normalizeAiRulePayload(value: unknown): AiRuleBlockPayload {
       if (outputs.length >= MAX_CUSTOM_PORTS) break;
     }
   }
+  const assertions = normalizeAssertions(raw.assertions);
   return {
     version: 1,
     prompt,
@@ -187,6 +223,7 @@ export function normalizeAiRulePayload(value: unknown): AiRuleBlockPayload {
     ...(text(raw.defaultText, 4000) ? { defaultText: text(raw.defaultText, 4000) } : {}),
     controls,
     ...(presets.length ? { presets } : {}),
+    ...(assertions.length ? { assertions } : {}),
     ...(inputs.length ? { inputs } : {}),
     ...(outputs.length ? { outputs } : {}),
     ...(raw.namedOut === true ? { namedOut: true } : {}),

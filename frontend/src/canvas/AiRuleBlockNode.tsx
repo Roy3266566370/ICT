@@ -12,6 +12,7 @@ import {
 } from './aiRuleBlock.ts';
 import { ruleAuxiliaryOutputs, ruleNamedInputs, upstreamHint } from './aiRulePorts.ts';
 import { runRuleInSandbox } from './ruleSandbox.ts';
+import { verifyAiRulePayload, VIEW_LABELS } from './aiRuleVerify.ts';
 import { saveCustomAiRuleBlock } from './customBlocks.ts';
 import { PipelineFrameDetails } from './Lab408PipelineNode.tsx';
 import { generateAiRuleBlock } from '@/api/workshopAi';
@@ -21,58 +22,6 @@ import styles from './blocks.module.css';
 
 function payloadParams(node: CanvasNode, payload: AiRuleBlockPayload): Record<string, number> {
   return { ...defaultAiRuleParams(payload), ...node.params };
-}
-
-const VIEW_LABELS: Record<AiRuleBlockPayload['preferredView'], string> = {
-  auto: '自动图画',
-  shapes: '2D 图形',
-  grid: '网格热图',
-  chart: '折线图',
-  graph: '节点图',
-  timeline: '时间轴',
-  table: '数据表',
-};
-
-export async function verifyAiRulePayload(
-  payload: AiRuleBlockPayload,
-  params?: Record<string, number>,
-  text?: string,
-  upstream: Record<string, unknown>[] = [],
-  inputs: Record<string, unknown> = {},
-  checkOutputs = false,
-): Promise<string> {
-  const effectiveText = text ?? payload.defaultText ?? '';
-  const base = { ...defaultAiRuleParams(payload), ...(params ?? {}) };
-  try {
-    const verify = async (text: string, samples: Record<string, number>): Promise<void> => {
-      const { result } = await runRuleInSandbox(payload.code, { text, params: samples, upstream, inputs });
-      if (result.frames.length < 1) throw new Error('规则至少需要返回 1 帧数据');
-      if (!checkOutputs) return;
-      const declared = result.data.outputs;
-      const values = ruleAuxiliaryOutputs(result, payload.title, payload.outputs, payload.controls, undefined, payload.namedOut);
-      for (const port of payload.outputs ?? []) {
-        if (!declared || typeof declared !== 'object' || !Object.hasOwn(declared, port.id)
-          || ((port.id !== 'out' || payload.namedOut) && values[port.id]?.kind !== port.kind)) {
-          throw new Error(`data.outputs 缺少有效的「${port.id}」(${port.kind})`);
-        }
-        const value = (declared as Record<string, unknown>)[port.id];
-        if (port.kind === 'scalar' && (typeof value !== 'number' || !Number.isFinite(value))) {
-          throw new Error(`「${port.id}」必须是有限数值`);
-        }
-        if (port.kind === 'series' && (!Array.isArray(value) || !value.length
-          || !value.every((item) => typeof item === 'number' && Number.isFinite(item)))) {
-          throw new Error(`「${port.id}」必须是非空有限数值数组`);
-        }
-      }
-    };
-    await verify(effectiveText, base);
-    for (const preset of payload.presets ?? []) {
-      await verify(preset.text ?? effectiveText, { ...base, ...preset.params });
-    }
-    return '';
-  } catch (error) {
-    return error instanceof Error ? error.message : '规则试跑失败';
-  }
 }
 
 export function AiRuleLive({ node, values, onLive }: Pick<NodeBodyProps, 'node' | 'values' | 'onLive'>): null {
@@ -195,6 +144,7 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
           prompt: prompt.trim(),
           current_payload: current,
           ...(lastError ? { last_error: lastError } : {}),
+          retry_attempt: attempt,
           upstream_hints: props.upstreamLabel ? [`${props.upstreamLabel} · ${upstreamHint(upstream()[0] ?? null)}`] : [],
         });
       } catch (cause) {
@@ -207,7 +157,8 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
         current = next;
         continue;
       }
-      const failure = await verifyAiRulePayload(next, payloadParams(node, next), node.text ?? next.defaultText, namedInputs().upstream, namedInputs().inputs);
+      const failure = await verifyAiRulePayload(next, payloadParams(node, next), node.text ?? next.defaultText,
+        namedInputs().upstream, namedInputs().inputs, { requirePresets: true });
       if (!failure) {
         savePayload(next);
         onParams?.(defaultAiRuleParams(next));
@@ -266,17 +217,17 @@ export function AiRuleBlockBody(props: NodeBodyProps): JSX.Element {
 
   // 1) 画布卡片态：展示对应图画 + 极简 ▶ 播放/进度条 + 一行核心结论
   if (inCard) {
+    const statusText = busy ? '计算中' : error ? '试跑失败' : result ? `✓ ${frames.length} 帧` : '等待运行';
+    const statusTitle = `${VIEW_LABELS[payload.preferredView]}${props.upstreamLabel ? ` · 已接入上游数据（${props.upstreamLabel}）` : ''} · ${statusText}${error ? `：${error}` : ''}`;
     return (
       <div className={styles.aiCardShell}>
-        <div className={styles.aiCardHeader}>
-          <div className={styles.tagRow}>
-            <span className={styles.tag}>{VIEW_LABELS[payload.preferredView]}</span>
-            {props.upstreamLabel && <span className={styles.tag} title={props.upstreamLabel}>已接入上游数据</span>}
-            <span className={styles.tag}>
-              {busy ? '计算中…' : error ? '试跑失败' : result ? `✓ ${frames.length} 帧` : '就绪'}
-            </span>
-          </div>
-        </div>
+        <span
+          className={styles.aiCardStatusDot}
+          data-state={error ? 'error' : busy ? 'busy' : 'ready'}
+          title={statusTitle}
+          aria-label={statusTitle}
+          role="status"
+        />
 
         <div className={styles.aiCardVisual}>
           {error ? (

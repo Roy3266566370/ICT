@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from ..ppt_ai.client import HttpxTransport
 from ..settings import get_settings
 from ..structured_llm import JsonObject, complete_json
+from . import person_boat
 
 AI_RULE_VERSION = 1
 MAX_CODE = 24000
@@ -122,6 +123,34 @@ def _control(raw: Any) -> dict[str, Any] | None:
     return result
 
 
+def _assertions(raw: Any) -> list[dict[str, Any]]:
+    """可选轻断言：只保留描述、参数快照与四则表达式，不执行复杂测试。"""
+    items: list[dict[str, Any]] = []
+    for item in raw[:6] if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        desc = _text(item.get("desc"), 120)
+        if not desc:
+            continue
+        entry: dict[str, Any] = {"desc": desc}
+        params = item.get("params")
+        if isinstance(params, dict):
+            numeric = {
+                key: number for key, value in params.items()
+                if isinstance(key, str) and KEY_RE.fullmatch(key) and (number := _number(value)) is not None
+            }
+            if numeric:
+                entry["params"] = numeric
+        expr = _text(item.get("expr"), 200)
+        if expr:
+            entry["expr"] = expr
+        expect = _number(item.get("expect"))
+        if expect is not None:
+            entry["expect"] = expect
+        items.append(entry)
+    return items
+
+
 def normalize_rule_payload(raw: Any, fallback_prompt: str = "") -> dict[str, Any]:
     """把模型 JSON 收敛为前端 AiRuleBlockPayload；非法时抛 ValueError。"""
 
@@ -183,6 +212,9 @@ def normalize_rule_payload(raw: Any, fallback_prompt: str = "") -> dict[str, Any
         value = _text(raw.get(key), limit)
         if value:
             result[key] = value
+    assertions = _assertions(raw.get("assertions"))
+    if assertions:
+        result["assertions"] = assertions
     # 可选自定义多输入端口声明（最多 6 个）
     raw_inputs = raw.get("inputs")
     if isinstance(raw_inputs, list):
@@ -248,8 +280,289 @@ SYSTEM_PROMPT = """你是定象坊的 AI 规则方块生成器。只输出一个
 10. 如果提供 port_contract，严格保留 inputs 与 outputs 的 id 和 kind，使用 inputs[id] 读取对应输入（标量为 .v，矩阵为 a/b/c/d，函数可使用 samples），缺线时使用参数默认值。逐个写入 data.outputs[id]，首个标量同时写入 data.value。preferredView 与 controls_hint 是视图和控件建议。
 11. 多输入/多输出扩展（当任务涉及多路子系统汇聚或分流时使用，最多 6 路）：
    - inputs: [{ id, label, kind? }]，id 为英文标识符（如 supply/demand/policy），代码中通过 inputs[id] 读取对应端口值（如 inputs.supply?.v），无连线时回退默认值。
-   - outputs: [{ id, label, kind: 'scalar'|'series'|'customFrames' }]，代码中把对应输出写入 data.outputs = { [id]: 数值或数字数组 }。
-12. 微调已有规则：当输入上下文中的 current_payload 非空时，你正在根据用户的新要求修改已有积木。必须切实改动 code 中的计算与帧渲染逻辑以满足新的 prompt 需求（例如新增最终汇总帧、累计高亮完整路径、增加控件或视图字段），绝不能只改 summary/title 而原样照搬旧 code！"""
+   - outputs: [{ id, label, kind: 'scalar'|'series'|'customFrames' }]。data.outputs[id] 对 scalar 写有限数字，对 series 写最多 100 个等间隔采样的有限数字，对 customFrames 写 true。完整的可视化帧只放在最外层 frames，不在 data 或 data.outputs 中复制。
+   - data 序列化长度必须小于 24000 字符，否则沙箱会丢弃整个 data。计算可用更密的内部步长，但只输出采样结果；不要在其他 data 字段重复曲线数组。默认值、预设与模拟上游输入都必须满足此限制。
+12. 微调已有规则：当输入上下文中的 current_payload 非空时，你正在根据用户的新要求修改已有积木。必须切实改动 code 中的计算与帧渲染逻辑以满足新的 prompt 需求（例如新增最终汇总帧、累计高亮完整路径、增加控件或视图字段），绝不能只改 summary/title 而原样照搬旧 code！
+13. 教学视觉规范（必须遵守）：
+   - 统一米白纸感教学色板：主色靛蓝 #2B5B84、强调暖橙 #D96B43、成功翠绿 #2E8B57、警示砖红 #C0392B、深墨文字 #0F172A、辅助灰 #6B7280。禁止高饱和荧光纯红、纯绿、纯蓝。
+   - shapes 固定 viewBox [440,240]，四周保留 20px 安全边距；图层顺序为：背景辅助网格/参考线 → 物理或几何主体 → 矢量箭头与标注 → 右上角简洁数值 HUD。严禁文字重叠、压线或超出安全边距。
+   - chart 必须给出坐标轴名称与单位、关键特征点或参考线（极值点、阈值线、等当点等），并用 series.label 写清“物理量 / 单位”。除真值表、迭代步骤表演示外，禁止只返回一个纯 table 作为默认主视图。
+   - 演化/仿真/步骤类动画（shapes、grid、graph、timeline）：首帧清晰展示初始态，中间帧平滑演化并高亮当前关键状态，末帧给出结论摘要；每帧 summary 必须包含实时计算数值，帧标题不能全部相同。至少提供 8 帧。
+   - 实时公式/曲线/数据计算类（正态密度、信道容量、NPV、敏感性计算器）允许 1 帧实时响应，但必须有 2–4 组有教学意义的情景预设。
+14. presets 必须提供 2–4 组有教学意义的典型场景，params 只能使用 controls 的 key 且落在量程内；controls 每个参数都必须在 code 中被真实使用，禁止出现拖动后画面毫无变化的摆设滑杆。
+15. 可选 assertions：若你能给出简单可核对的不变量，可附加 assertions: [{desc, params?, expr?, expect?}]，expr 写基于 params 与 data.value 的四则表达式（如 "Math.abs(data.value-1)<1e-6"）。不要编写复杂测试或副作用代码。"""
+
+
+TEACHING_PALETTE = {
+    "primary": "#2B5B84",
+    "accent": "#D96B43",
+    "success": "#2E8B57",
+    "alert": "#C0392B",
+    "ink": "#0F172A",
+    "muted": "#6B7280",
+}
+
+RETRY_REPAIR_PROMPT = """这是同一次生成的第 2 次尝试。上一次已在沙箱或契约校验中失败，失败原因和出错输入写在 user 消息的 last_error 中。
+请逐条修正失败点：真实使用报错中提到的 params 键、输出端口与帧字段；检查除零、对数/开方定义域、空数组与未定义变量。不要只改标题或摘要。"""
+
+RETRY_DEGRADE_PROMPT = """这是第 3 次尝试且前两次均失败。请立即降级为最稳妥的实现：优先改用 preferredView=chart 或只用基础 circle/rect/line/arrow 的精简 shapes；用最直接的算术和显式循环完成计算；减少控件到 1–2 个并在代码中全部使用；保证 8 帧或 1 帧实时响应都能稳定无 NaN 输出。"""
+
+#: 每个视图类型一份精炼标杆 Few-shot；生成时只注入与需求最匹配的 1 份，控制 token 开销。
+VIEW_FEW_SHOTS: dict[str, dict[str, Any]] = {
+    "shapes": {
+        "prompt": "演示阻尼振子的位移、速度与回复力",
+        "title": "阻尼振子受力演示",
+        "summary": "质点在弹簧上往复运动，橙色箭头显示回复力、绿色箭头显示速度，右上角 HUD 实时读数。",
+        "controls": [
+            {"key": "zeta", "label": "阻尼比 ζ", "value": 0.15, "min": 0.02, "max": 0.8, "step": 0.01},
+            {"key": "omega", "label": "角频率 ω (rad/s)", "value": 2.4, "min": 1, "max": 5, "step": 0.1},
+        ],
+        "presets": [
+            {"label": "欠阻尼振荡", "params": {"zeta": 0.08, "omega": 2.8}},
+            {"label": "过阻尼衰减", "params": {"zeta": 0.7, "omega": 2.0}},
+        ],
+        "preferredView": "shapes",
+        "verificationNote": "t=0 时位移最大、速度为 0；过平衡位置时回复力为 0。",
+        "code": """function run({ params }) {
+  const zeta = Number(params.zeta ?? 0.15);
+  const omega = Number(params.omega ?? 2.4);
+  const frames = [];
+  for (let i = 0; i < 16; i += 1) {
+    const t = i * 0.18;
+    const envelope = Math.exp(-zeta * omega * t);
+    const phase = omega * Math.sqrt(Math.max(0.05, 1 - zeta * zeta)) * t;
+    const x = envelope * Math.cos(phase);
+    const v = -zeta * omega * x - envelope * Math.sin(phase);
+    const px = 220 + 120 * x;
+    const energy = 0.5 * v * v + 0.5 * omega * omega * x * x;
+    const spring = Array.from({ length: 13 }, (_, j) => [56 + (px - 74) * j / 12, 140 + (j % 2 ? 9 : -9) * Number(j > 0 && j < 12)]);
+    frames.push({
+      title: 't = ' + t.toFixed(2) + ' s' + (i === 15 ? ' · 末帧结论' : ''),
+      summary: '位移 x=' + x.toFixed(3) + ' m，速度 v=' + v.toFixed(2) + ' m/s，机械能 E=' + energy.toFixed(3) + ' J',
+      shapes: {
+        viewBox: [440, 240],
+        items: [
+          { kind: 'rect', x: 20, y: 20, w: 400, h: 200, fill: 'none', stroke: '#6B7280', strokeWidth: 0.6, opacity: 0.35 },
+          { kind: 'line', x1: 220, y1: 58, x2: 220, y2: 212, stroke: '#6B7280', strokeWidth: 0.6, dashed: true, opacity: 0.5 },
+          ...spring.slice(1).map(([x2, y2], j) => ({ kind: 'line', x1: spring[j][0], y1: spring[j][1], x2, y2, stroke: '#2B5B84', strokeWidth: 2 })),
+          { kind: 'rect', x: 36, y: 112, w: 18, h: 56, fill: '#6B7280' },
+          { kind: 'circle', cx: px, cy: 140, r: 16, fill: '#2B5B84', label: 'm' },
+          { kind: 'arrow', x1: px, y1: 184, x2: px - 46 * v, y2: 184, stroke: '#2E8B57', strokeWidth: 2.4, label: 'v' },
+          { kind: 'arrow', x1: px, y1: 96, x2: px - 58 * x, y2: 96, stroke: '#D96B43', strokeWidth: 2.4, label: '回复力' },
+          { kind: 'text', x: 286, y: 36, text: 'x=' + x.toFixed(2) + ' m', size: 13, fill: '#0F172A' },
+          { kind: 'text', x: 286, y: 54, text: 'E=' + energy.toFixed(2) + ' J', size: 13, fill: '#2B5B84' },
+        ],
+      },
+    });
+  }
+  return { data: { value: frames.length }, frames };
+}""",
+    },
+    "grid": {
+        "prompt": "演示二维网格热扩散，中心热源向四周衰减",
+        "title": "二维热扩散",
+        "summary": "中心热源随扩散率逐帧向四周传递，暖色深浅表示温度，右上角读数给出中心温度。",
+        "controls": [
+            {"key": "rate", "label": "扩散率", "value": 0.35, "min": 0.05, "max": 0.6, "step": 0.01},
+            {"key": "radius", "label": "初始热斑半径", "value": 3.2, "min": 1, "max": 5, "step": 0.2},
+        ],
+        "presets": [
+            {"label": "缓慢扩散", "params": {"rate": 0.12, "radius": 2.4}},
+            {"label": "快速扩散", "params": {"rate": 0.5, "radius": 4.2}},
+        ],
+        "preferredView": "grid",
+        "verificationNote": "热源中心温度最高；每一步相邻格温度按扩散率向中心温度靠拢。",
+        "code": """function run({ params }) {
+  const rate = Number(params.rate ?? 0.35);
+  const radius = Number(params.radius ?? 3.2);
+  let cells = Array.from({ length: 12 }, (_, r) => Array.from({ length: 12 }, (_, c) => Math.exp(-((r - 5.5) ** 2 + (c - 5.5) ** 2) / (2 * radius * radius))));
+  const frames = [];
+  for (let step = 0; step < 10; step += 1) {
+    const center = cells[5][5];
+    frames.push({
+      title: '扩散第 ' + (step + 1) + ' 步',
+      summary: '中心温度 ' + center.toFixed(3) + '，扩散率 ' + rate.toFixed(2) + '，热斑半径 ' + radius.toFixed(1),
+      grid: { cells: cells.map((row) => row.map((v) => Number(v.toFixed(3)))), min: 0, max: 1, palette: 'heat', activeCell: [5, 5] },
+    });
+    cells = cells.map((row, r) => row.map((v, c) => {
+      const mean = ((cells[r - 1]?.[c] ?? v) + (cells[r + 1]?.[c] ?? v) + (row[c - 1] ?? v) + (row[c + 1] ?? v)) / 4;
+      return v + rate * (mean - v);
+    }));
+  }
+  return { data: { value: cells[5][5] }, frames };
+}""",
+    },
+    "chart": {
+        "prompt": "演示二阶阻尼振子的时域响应曲线",
+        "title": "二阶阻尼响应曲线",
+        "summary": "位移随时间的衰减振荡曲线，叠加指数包络参考线，标注阻尼比与角频率。",
+        "controls": [
+            {"key": "zeta", "label": "阻尼比 ζ", "value": 0.2, "min": 0.05, "max": 1.2, "step": 0.05},
+            {"key": "omega", "label": "角频率 ω (rad/s)", "value": 3, "min": 1, "max": 6, "step": 0.25},
+        ],
+        "presets": [
+            {"label": "欠阻尼振荡", "params": {"zeta": 0.12, "omega": 3.5}},
+            {"label": "接近临界阻尼", "params": {"zeta": 1.0, "omega": 2.5}},
+        ],
+        "preferredView": "chart",
+        "verificationNote": "t=0 时 y=1；ζ 越小，振荡衰减越慢。",
+        "code": """function run({ params }) {
+  const zeta = Number(params.zeta ?? 0.2);
+  const omega = Number(params.omega ?? 3);
+  const frames = [];
+  for (let step = 1; step <= 8; step += 1) {
+    const tMax = step * 0.8;
+    const ys = [];
+    const envelope = [];
+    for (let i = 0; i <= 60; i += 1) {
+      const t = tMax * i / 60;
+      ys.push(Number((Math.exp(-zeta * omega * t) * Math.cos(omega * t)).toFixed(4)));
+      envelope.push(Number(Math.exp(-zeta * omega * t).toFixed(4)));
+    }
+    frames.push({
+      title: '0 ~ ' + tMax.toFixed(2) + ' s 响应',
+      summary: 'ζ=' + zeta.toFixed(2) + '，ω=' + omega.toFixed(2) + ' rad/s，末端位移 y=' + ys[ys.length - 1] + ' m',
+      series: [
+        { label: '位移 y / m', values: ys },
+        { label: '包络 ±e^(-ζωt)', values: envelope },
+      ],
+    });
+  }
+  return { data: { value: 0 }, frames };
+}""",
+    },
+    "graph": {
+        "prompt": "演示图遍历时节点与边的逐步高亮",
+        "title": "图节点逐步遍历",
+        "summary": "六节点环形图从起点逐步访问，橙色为当前节点，翠绿为已访问节点与已选边。",
+        "controls": [
+            {"key": "start", "label": "起点编号", "value": 0, "min": 0, "max": 5, "step": 1},
+            {"key": "speed", "label": "每帧前进节点数", "value": 1, "min": 1, "max": 2, "step": 1},
+        ],
+        "presets": [
+            {"label": "从 A 出发", "params": {"start": 0, "speed": 1}},
+            {"label": "从 D 出发", "params": {"start": 3, "speed": 2}},
+        ],
+        "preferredView": "graph",
+        "verificationNote": "已访问节点数逐帧增加，最后一帧累计高亮完整路径。",
+        "code": """function run({ params }) {
+  const labels = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const start = Math.max(0, Math.min(5, Math.round(Number(params.start ?? 0))));
+  const speed = Math.max(1, Math.min(2, Math.round(Number(params.speed ?? 1))));
+  const visited = [];
+  const frames = [];
+  for (let step = 0; step < 8; step += 1) {
+    const current = (start + step * speed) % labels.length;
+    if (!visited.includes(current)) visited.push(current);
+    const nodes = labels.map((label, i) => ({
+      id: 'n' + i, label,
+      x: 50 + 32 * Math.cos(i * Math.PI / 3 - Math.PI / 2),
+      y: 50 + 34 * Math.sin(i * Math.PI / 3 - Math.PI / 2),
+      active: i === current,
+      selected: visited.includes(i),
+    }));
+    const edges = labels.map((_, i) => ({
+      from: 'n' + i, to: 'n' + ((i + 1) % labels.length),
+      selected: visited.includes(i) && visited.includes((i + 1) % labels.length),
+    }));
+    frames.push({
+      title: '第 ' + (step + 1) + ' 步 · 访问 ' + labels[current],
+      summary: '已访问 ' + visited.length + ' 个节点，当前节点 ' + labels[current] + '（共 6 个节点）',
+      graph: { nodes, edges },
+    });
+  }
+  return { data: { value: visited.length }, frames };
+}""",
+    },
+    "timeline": {
+        "prompt": "演示任务调度的甘特时间轴",
+        "title": "CPU 任务调度甘特图",
+        "summary": "按任务耗时逐帧追加调度条，橙色为当前任务，翠绿为已完成任务。",
+        "controls": [
+            {"key": "gap", "label": "切换开销 (s)", "value": 1, "min": 0, "max": 3, "step": 0.5},
+            {"key": "seed", "label": "任务序列编号", "value": 0, "min": 0, "max": 3, "step": 1},
+        ],
+        "presets": [
+            {"label": "零切换开销", "params": {"gap": 0, "seed": 0}},
+            {"label": "高切换开销", "params": {"gap": 2, "seed": 2}},
+        ],
+        "preferredView": "timeline",
+        "verificationNote": "总完工时间 = 各任务耗时之和 + 切换开销 × 任务间隔数。",
+        "code": """function run({ params }) {
+  const gap = Number(params.gap ?? 1);
+  const seed = Math.round(Number(params.seed ?? 0));
+  const durations = [4, 2, 5, 3, 2, 4, 3, 5].map((d, i) => d + ((i + seed) % 2));
+  const bars = [];
+  let clock = 0;
+  const frames = [];
+  for (let step = 0; step < 8; step += 1) {
+    bars.push({ label: 'P' + (step + 1), start: clock, end: clock + durations[step] });
+    clock += durations[step] + gap;
+    frames.push({
+      title: '调度 P' + (step + 1) + '（耗时 ' + durations[step] + ' s）',
+      summary: '已完成 ' + (step + 1) + ' 个任务，累计时钟 ' + (clock - gap).toFixed(1) + ' s，切换开销 ' + gap.toFixed(1) + ' s',
+      timeline: [{ label: 'CPU 调度', segments: bars.slice() }],
+    });
+  }
+  return { data: { value: clock }, frames };
+}""",
+    },
+    "table": {
+        "prompt": "演示递推数列的逐轮迭代表格",
+        "title": "递推数列迭代表",
+        "summary": "显示每轮系数、上一步与当前值，末帧给出收敛/发散结论。",
+        "controls": [
+            {"key": "ratio", "label": "增长系数 r", "value": 1.4, "min": 0.6, "max": 2.2, "step": 0.1},
+            {"key": "start", "label": "初始值", "value": 10, "min": 1, "max": 20, "step": 1},
+        ],
+        "presets": [
+            {"label": "衰减数列", "params": {"ratio": 0.8, "start": 18}},
+            {"label": "增长数列", "params": {"ratio": 1.5, "start": 6}},
+        ],
+        "preferredView": "table",
+        "verificationNote": "第 k 轮的值等于上一轮乘以系数 r。",
+        "code": """function run({ params }) {
+  const ratio = Number(params.ratio ?? 1.4);
+  const start = Number(params.start ?? 10);
+  let value = start;
+  const rows = [];
+  const frames = [];
+  for (let k = 1; k <= 8; k += 1) {
+    const previous = value;
+    value = Number((value * ratio).toFixed(3));
+    rows.push([String(k), ratio.toFixed(2), previous.toFixed(3), value.toFixed(3)]);
+    frames.push({
+      title: '第 ' + k + ' 轮迭代' + (k === 8 ? ' · 结论' : ''),
+      summary: 'r=' + ratio.toFixed(2) + '，第 ' + k + ' 轮值 ' + value.toFixed(3),
+      columns: ['轮次', '系数 r', '上一步', '当前值'],
+      rows: rows.slice(),
+    });
+  }
+  return { data: { value: value }, frames };
+}""",
+    },
+}
+
+FEW_SHOT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "shapes": ("力", "运动", "几何", "弹簧", "振子", "碰撞", "电路", "矢量", "轨迹", "摆", "抛体", "受力", "示意"),
+    "grid": ("热", "扩散", "卷积", "迷宫", "动态规划", "生命游戏", "网格", "矩阵填充"),
+    "chart": ("曲线", "函数", "响应", "分布", "概率", "密度", "滴定", "学习率", "损失", "敏感", "拟合", "增长", "容量"),
+    "graph": ("图", "树", "节点", "路径", "最短路", "生成树", "遍历", "拓扑"),
+    "timeline": ("调度", "甘特", "时间轴", "磁盘", "进程", "排队", "流水", "工期"),
+    "table": ("真值表", "迭代表", "步骤表", "递推", "查找表"),
+}
+
+
+def pick_view_few_shot(prompt: str, preferred_view: str | None = None) -> tuple[str, dict[str, Any]]:
+    """按 preferredView 或需求关键词挑选 1 份标杆 Few-shot。"""
+    if preferred_view in VIEW_FEW_SHOTS:
+        view = str(preferred_view)
+    else:
+        lowered = prompt or ""
+        scores = {view: sum(1 for word in words if word in lowered) for view, words in FEW_SHOT_KEYWORDS.items()}
+        best = max(scores.values())
+        view = next(view for view, score in scores.items() if score == best) if best > 0 else "chart"
+    return view, VIEW_FEW_SHOTS[view]
 
 
 FUSE_SYSTEM_PROMPT = """你是定象坊的 AI 积木语义融合引擎。用户框选了画布上的多个积木（含连线与外部接口），请按用户融合意图将它们重铸为一块紧凑、可交互、同屏联动展示的单个 AI 规则方块 JSON。
@@ -267,11 +580,24 @@ COMPOSITE_SUMMARY_PROMPT = """你是定象坊的模块命名助手。根据给�
 只输出一个 JSON 对象：{"title": "2~14字中文模块名", "summary": "15~80字一句话说明该模块接收什么输入、计算或展示什么内容"}。不输出 Markdown 或额外文字。"""
 
 
+COMPOSE_MODEL_PROMPT = """你负责识别用户要求的实验模型，并查找实际可用的实现。只输出 JSON 对象：
+{"models":[{"name":"用户要的模型","requirement":"必须实现的机制、参数或边界条件","catalog_type":null,"existing_id":null}],"support_types":["辅助积木的精确 type"]}
+逐一列出请求中的核心模型或计算机制。catalog_type 只能填目录中确实实现该机制的精确 type，existing_id 只能填现有画布中确实实现该机制的积木 id。两者最多选一个；优先使用用户明确指定的已有积木，否则优先使用匹配的内置、再使用个人积木。只知道学科相近、标题相似、端口兼容，或缺少机制依据时，两个字段都填 null。用户要求现造时也填 null。不可把未知机制映射为常见实验。
+辅助类型只选请求确实需要的输入、观测或变换工具，不把不匹配的核心加进来。图表、动画和读数属于模型的输出要求，应写进该模型的 requirement，不能单独列为缺失核心。耦合方程和同一模型的多条曲线也只列为一个核心。"""
+
+
+COMPOSE_SUPPORT_TYPES = {
+    "slider", "ticker", "universalStageView", "functionSource", "functionPlot", "matrixSource",
+    "trailView", "energyMeter", "fieldView", "squareView", "textNote", "latexNote",
+}
+
+
 COMPOSE_SYSTEM_PROMPT = """你是定象坊的积木实验编排师。根据用户需求和提供的可用积木目录（catalog）以及画布现有积木（existing_nodes），规划要添加的积木与精确连线，使整套实验能够直接运行。
 只输出一个 JSON 对象，不输出 Markdown 或额外解释：
 {
   "title": "实验方案标题(<=24字)",
   "summary": "一句话说明数据如何从源积木流向变换和视图(<=120字)",
+  "model_refs": ["按 required_models 的顺序为每个核心模型填写使用的节点 ref 或现有 id"],
   "add_nodes": [
     {"ref": "n1", "type": "目录中的精确type", "label": "可选中文别名", "params": {"可选有限数值参数": 1}, "text": "可选表达式或说明文本"}
   ],
@@ -283,11 +609,14 @@ COMPOSE_SYSTEM_PROMPT = """你是定象坊的积木实验编排师。根据用�
 1. 优先复用匹配的内置真内核积木，其次复用 source="custom" 的积木；若用户明确指定个人积木，使用对应精确 custom:... 类型。除允许现造的 aiRuleBlock 外，type 必须来自 catalog。
 2. wires 中每条连线的 from/to 必须指向 existing_nodes 的 id 或 add_nodes 的 ref，且 from != to；fromPort 必须来自源节点的 outputs，toPort 必须来自目标节点的 inputs，且端口类型 kind 必须兼容（若输入口无 kind 约束则可接任意类型）。
 3. 严禁构成纯同步依赖环（除非环路经过 delayRegister 延迟寄存器）。
-4. mode="compose" 时：用 2~8 块最贴合的真内核内置积木搭出完整可运行的「源 → 变换 → 视图」链路（优先用目录里的内置学科积木，例如目录有 springOsc 时直接用它输出 body 接轨迹仪和 energyMeter，抛体/单摆同理；函数源接导数/积分/函数图像；滑杆接旋转器与向量场），并全部连好线。
-5. mode="wire_existing" 时：优先把 existing_nodes 里尚未连线的积木按端口类型合理连接成完整实验；仅在确实缺少关键源或视图时才补充 1~2 块 add_nodes。
-6. forge_limit 大于 0 且目录缺少所需核心模型时，最多新增 forge_limit 块 aiRuleBlock。每块必须有 rule_spec: {prompt, title, summary, preferredView, inputs, outputs, controls_hint}。prompt 描述核心计算与视图，preferredView 为 auto/shapes/grid/chart/graph/timeline/table。inputs/outputs 各最多 4 个 {id,label,kind}，id 为英文标识符，输出只允许 scalar/series/customFrames。连线精确使用声明的端口。整套实验中，现造块的标量输入应接独立 slider，不要只靠内部控件；输出要接类型兼容的观测块，比如支持 scalar/series/customFrames 的 universalStageView。生成完整的源 → 现造块 → 视图链路。可覆盖化学滴定、种群模型等目录以外的场景。
-7. wire_existing 中，先尝试直接兼容连线。若两块逻辑上应相连但类型不匹配，可用最多一个 aiRuleBlock 桥接，例如 matrix2/function 转 scalar/series；已有节点作为桥接两端。
-8. 若添加 functionSource，请在 text 中提供合法表达式（如 "sin(x)+0.5*x"）；若添加 slider，可按需设置 params.v / min / max。"""
+4. mode="compose" 时：required_models 列出每个必需核心与匹配结果。指定 existing_id 时用该现有积木，指定 catalog_type 时使用该精确类型，两者皆空时必须现造实现 requirement 的 aiRuleBlock。model_refs 必须逐项指向这些核心积木。通用源和视图只能辅助核心，禁止替换用户指定的机制。
+5. mode="wire_existing" 时：优先把 existing_nodes 里尚未连线的积木按端口类型合理连接成完整实验；仅在确实缺少关键源或视图时才补充积木。
+6. forge_limit 大于 0 且目录缺少所需核心模型时，为每个缺失核心新增一块 aiRuleBlock，让它同时计算模型并输出所需的图表或动画帧。多条曲线需要同屏时，统一放进一个 customFrames 输出接通用舞台；通用舞台只有一个输入。每块必须有 rule_spec: {prompt, title, summary, preferredView, inputs, outputs, controls_hint}。preferredView 为 auto/shapes/grid/chart/graph/timeline/table。inputs/outputs 各最多 4 个 {id,label,kind}，id 为英文标识符，输出只允许 scalar/series/customFrames。连线精确使用声明的端口；现造块的标量输入应接独立 slider，输出要接类型兼容的观测块，例如 universalStageView。需由其他积木分别消费的曲线也可以作为独立输出。
+7. wire_existing 中，先尝试直接兼容连线。若逻辑上应相连但类型不匹配，对每条需要桥接的连线可用 aiRuleBlock 转换，例如 matrix2/function 转 scalar/series；已有节点作为桥接两端。
+8. 若添加 functionSource，请在 text 中提供合法表达式（如 "sin(x)+0.5*x"）；若添加 slider，必须显式设置 params: { v, min, max, step }，v 落在量程内。
+9. 滑杆量程规范：step 必须让用户能精细调节；遇到跨越多个数量级的物理/化学量（弱酸电离常数 Ka≈10^-5、信噪比、电容/电感），优先采用对数尺度参数（pKa、dB、μF/mH）并在 aiRuleBlock 计算时换算，禁止用 0~1 线性滑杆硬调极小区间。
+10. 所有下游指标展示/读数节点必须设置清晰的中文 title，包含指标名与单位（如「LTV 客户生命周期价值 ($)」「平衡常数 K」），禁止裸数字展示；每个视图/图表/指标块必须至少接入 1 条数据线。
+11. 拓扑自检：每个滑杆或输入源必须至少接出 1 条线，并接到真正支持该类型的命名输入口；若目标内置块没有对应输入口，改用声明了该命名输入口的 aiRuleBlock，或移除多余悬空滑杆。整套实验至少包含 1 个可调滑杆或带 controls 的交互积木。"""
 
 
 def _invoke_rule_llm(
@@ -370,17 +699,33 @@ def generate_ai_rule(
     last_error: str | None = None,
     upstream_hints: list[str] | None = None,
     port_contract: dict[str, Any] | None = None,
+    retry_attempt: int = 0,
 ) -> dict[str, Any]:
+    if prompt == person_boat.FORGE_PROMPT or (
+        current_payload is None and not port_contract and person_boat.is_standard_request(prompt)
+    ):
+        return normalize_rule_payload(person_boat.rule_payload())
+    clean_contract = _clean_port_contract(port_contract) if port_contract else None
+    view, few_shot = pick_view_few_shot(prompt, (clean_contract or {}).get("preferredView"))
     context = {
         "prompt": prompt[:2000],
         "current_payload": current_payload if isinstance(current_payload, dict) else None,
         "last_error": (last_error or "")[:1200],
         "upstream_hints": [str(item)[:600] for item in (upstream_hints or [])][:8],
+        "few_shot_view": view,
+        "few_shot": few_shot,
     }
-    if port_contract:
-        context["port_contract"] = _clean_port_contract(port_contract)
+    if clean_contract:
+        context["port_contract"] = clean_contract
+    # 升级重试：第 2 次定向修复，第 3 次降级到稳定视图与显式算术。
+    attempt = max(0, min(2, int(retry_attempt) if isinstance(retry_attempt, int) else 0))
+    system_prompt = SYSTEM_PROMPT
+    if attempt >= 1 and context["last_error"]:
+        system_prompt = f"{SYSTEM_PROMPT}\n{RETRY_REPAIR_PROMPT}"
+    if attempt >= 2:
+        system_prompt = f"{system_prompt}\n{RETRY_DEGRADE_PROMPT}"
     return _invoke_rule_llm(
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt,
         context=context,
         fallback_prompt=prompt,
         error_prefix="AI 规则生成失败",
@@ -529,9 +874,112 @@ def _normalize_compose_rule_spec(raw: Any) -> dict[str, Any] | None:
     }
 
 
-MAX_FORGE_NODES = 2
 MAX_COMPOSE_ADD_NODES = 10
 MAX_COMPOSE_WIRES = 24
+
+VIEW_NODE_TYPES = {
+    "universalStageView", "functionPlot", "trailView", "energyMeter", "fieldView", "squareView",
+}
+INTERACTIVE_TYPES = {
+    "slider", "ticker", "functionSource", "matrixSource", "graphSource", "arraySource",
+    "memAddrSource", "pageRefSource", "vectorFieldSource", "bizTableSource",
+    "springOsc", "projectile", "pendulum", "rotor",
+}
+
+
+def _catalog_port_map(catalog: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """从完整目录提炼类型级端口/徽章信息，供拓扑自检使用。"""
+    mapping: dict[str, dict[str, Any]] = {}
+    for item in catalog:
+        if not isinstance(item, dict):
+            continue
+        node_type = _text(item.get("type"), 80)
+        if not node_type:
+            continue
+        entry: dict[str, Any] = {"badge": _text(item.get("badge"), 20)}
+        for direction in ("inputs", "outputs"):
+            ports: list[dict[str, str]] = []
+            for port in item.get(direction) or []:
+                if not isinstance(port, dict):
+                    continue
+                pid = _text(port.get("id"), 40)
+                if pid:
+                    ports.append({"id": pid, "kind": _text(port.get("kind"), 60)})
+            entry[direction] = ports
+        mapping[node_type] = entry
+    return mapping
+
+
+def _accepts_kind(declared: str, kind: str) -> bool:
+    return not declared or kind in declared.split("|")
+
+
+def _check_compose_topology(
+    plan: dict[str, Any],
+    port_map: dict[str, dict[str, Any]],
+    existing_nodes: list[dict[str, Any]],
+    mode: str,
+) -> None:
+    """计划产出后的三条拓扑自检：无悬空滑杆、无空视图、至少一个可调入口。"""
+    existing_by_id = {
+        node_id: item for item in existing_nodes
+        if isinstance(item, dict) and (node_id := _text(item.get("id"), 48))
+    }
+    specs = {node["ref"]: node["rule_spec"] for node in plan["add_nodes"] if "rule_spec" in node}
+    added_types = {node["ref"]: node["type"] for node in plan["add_nodes"]}
+
+    def input_ports_of(ref: str) -> list[dict[str, Any]] | None:
+        if ref in specs:
+            return specs[ref].get("inputs") or []
+        node_type = added_types.get(ref)
+        if node_type and node_type in port_map:
+            return port_map[node_type].get("inputs") or []
+        if ref in port_map:
+            return port_map[ref].get("inputs") or []
+        existing = existing_by_id.get(ref)
+        if existing is not None:
+            raw_ports = existing.get("inputs")
+            return [port for port in raw_ports if isinstance(port, dict)] if isinstance(raw_ports, list) else None
+        return None
+
+    for node in plan["add_nodes"]:
+        ref, node_type = node["ref"], node["type"]
+        label = node.get("label") or specs.get(ref, {}).get("title") or node_type
+        outgoing = [wire for wire in plan["wires"] if wire["from"] == ref]
+        incoming = [wire for wire in plan["wires"] if wire["to"] == ref]
+        if node_type == "slider":
+            if not outgoing:
+                raise ValueError(f"滑杆「{label}」没有任何出线，请把它连到支持标量输入的积木，或移除这个悬空滑杆")
+            accepted = False
+            for wire in outgoing:
+                target_ports = input_ports_of(wire["to"])
+                if target_ports is None:
+                    accepted = True
+                    break
+                exact = next((port for port in target_ports if port.get("id") == wire["toPort"]), None)
+                candidates = [exact] if exact else target_ports
+                if any(_accepts_kind(port.get("kind", ""), "scalar") for port in candidates):
+                    accepted = True
+                    break
+            if not accepted:
+                raise ValueError(
+                    f"滑杆「{label}」的输出是标量，但目标积木没有可接标量的输入口；"
+                    "请改用声明对应命名输入口的 aiRuleBlock，或移除这个悬空滑杆"
+                )
+        badge = port_map.get(node_type, {}).get("badge", "")
+        if (badge == "视图" or node_type in VIEW_NODE_TYPES) and not incoming:
+            raise ValueError(f"视图积木「{label}」没有接入任何数据，请连接数据源或移除这个空视图")
+
+    if mode != "compose":
+        return
+    has_entry = any(
+        node["type"] == "slider" or "rule_spec" in node or node["type"] in INTERACTIVE_TYPES
+        for node in plan["add_nodes"]
+    ) or any(
+        item.get("type") in INTERACTIVE_TYPES for item in existing_nodes if isinstance(item, dict)
+    )
+    if not has_entry:
+        raise ValueError("实验缺少可调交互入口：请至少添加一个滑杆，或使用带 controls 的 AI 规则积木")
 
 
 def normalize_compose_plan(
@@ -540,7 +988,6 @@ def normalize_compose_plan(
     allowed_types: set[str],
     existing_ids: set[str],
     allow_forge: bool = True,
-    mode: str = "compose",
 ) -> dict[str, Any]:
     """清洗并校验 AI 画布编排与自动连线计划；非法时抛 ValueError。"""
 
@@ -550,7 +997,6 @@ def normalize_compose_plan(
     add_nodes: list[dict[str, Any]] = []
     added_refs: set[str] = set()
     specs: dict[str, dict[str, Any]] = {}
-    forge_limit = (1 if mode == "wire_existing" else MAX_FORGE_NODES) if allow_forge else 0
     raw_nodes = raw.get("add_nodes")
     for idx, item in enumerate(raw_nodes[:MAX_COMPOSE_ADD_NODES] if isinstance(raw_nodes, list) else []):
         if not isinstance(item, dict):
@@ -558,7 +1004,7 @@ def normalize_compose_plan(
         node_type = _text(item.get("type"), 80)
         rule_spec = None
         if node_type == "aiRuleBlock":
-            if len(specs) >= forge_limit or not (rule_spec := _normalize_compose_rule_spec(item.get("rule_spec"))):
+            if not allow_forge or not (rule_spec := _normalize_compose_rule_spec(item.get("rule_spec"))):
                 continue
         elif node_type not in allowed_types:
             continue
@@ -627,6 +1073,34 @@ def normalize_compose_plan(
     }
 
 
+def _model_selection_catalog_entry(item: dict[str, Any]) -> dict[str, Any]:
+    """第一阶段模型识别精简目录项：补充 purpose 与紧凑端口 kind，降低机制误配与端口错接。"""
+    is_custom = item.get("source") == "custom" or _text(item.get("type"), 80).startswith("custom:")
+    entry: dict[str, Any] = {
+        key: item[key] for key in ("type", "title", "badge") if key in item
+    }
+    purpose = item.get("purpose") or item.get("summary")
+    if purpose:
+        entry["purpose"] = _text(purpose, 300 if is_custom else 90)
+    if is_custom:
+        entry["source"] = "custom"
+    for port_dir in ("inputs", "outputs"):
+        raw_ports = item.get(port_dir)
+        if not isinstance(raw_ports, list):
+            continue
+        ports = []
+        for port in raw_ports[:MAX_CUSTOM_PORTS]:
+            if not isinstance(port, dict) or not _text(port.get("id"), 40):
+                continue
+            if is_custom:
+                ports.append({k: port[k] for k in ("id", "label", "kind") if k in port})
+            else:
+                ports.append({k: port[k] for k in ("id", "kind") if k in port})
+        if ports:
+            entry[port_dir] = ports
+    return entry
+
+
 def compose_workshop_canvas(
     prompt: str,
     *,
@@ -638,33 +1112,133 @@ def compose_workshop_canvas(
 ) -> dict[str, Any]:
     """根据用户需求与画布现状，调用主力文本模型编排积木并生成端口兼容连线计划。"""
 
+    allowed_types = {
+        kind
+        for item in catalog
+        if isinstance(item, dict) and (kind := _text(item.get("type"), 80))
+    }
+    port_map = _catalog_port_map(catalog)
+    existing_ids = {
+        node_id
+        for item in existing_nodes
+        if isinstance(item, dict) and (node_id := _text(item.get("id"), 48))
+    }
+    if (
+        mode == "compose" and allow_forge and "universalStageView" in allowed_types
+        and person_boat.is_standard_request(prompt)
+    ):
+        model_ref, stage_ref = "personBoat", "personBoatView"
+        while model_ref in existing_ids or stage_ref in existing_ids:
+            model_ref, stage_ref = model_ref + "_", stage_ref + "_"
+        spec = person_boat.rule_spec()
+        return normalize_compose_plan({
+            "title": spec["title"], "summary": spec["summary"],
+            "add_nodes": [
+                {"ref": model_ref, "type": "aiRuleBlock", "rule_spec": spec},
+                {"ref": stage_ref, "type": "universalStageView"},
+            ],
+            "wires": [{"from": model_ref, "fromPort": "out", "to": stage_ref, "toPort": "in"}],
+        }, allowed_types=allowed_types, existing_ids=existing_ids)
+
     settings = get_settings()
     if not settings.llm_api_key.strip() or not settings.llm_model.strip() or settings.llm_provider.strip().lower() == "none":
         raise AiRuleUnavailable("未配置主力模型 LLM_API_KEY，无法使用 AI 自动搭实验与连线")
     transport = HttpxTransport()
-    started = time.monotonic()
-    allowed_types = {
-        str(item.get("type") or "").strip()
-        for item in catalog
-        if isinstance(item, dict) and str(item.get("type") or "").strip()
-    }
-    existing_ids = {
-        str(item.get("id") or "").strip()
-        for item in existing_nodes
-        if isinstance(item, dict) and str(item.get("id") or "").strip()
-    }
+    stage_started = time.monotonic()
     normalized: dict[str, Any] | None = None
+    models: list[dict[str, str]] = []
+    selected_types = set(allowed_types)
+    selected_existing = {node_id: _text(item.get("type"), 80) for item in existing_nodes
+                         if isinstance(item, dict) and (node_id := _text(item.get("id"), 48))}
 
     def send(url: str, *, headers: dict[str, str], json_body: dict[str, Any]):
-        remaining = float(settings.llm_timeout_s) - (time.monotonic() - started)
+        remaining = float(settings.llm_timeout_s) - (time.monotonic() - stage_started)
         if remaining <= 0:
             raise TimeoutError("AI 编排超时，请缩短描述后重试")
         return transport.post(url, headers=headers, json_body=json_body, timeout=min(float(settings.llm_timeout_s), remaining))
 
-    def validate(data: dict[str, Any]) -> None:
+    def select_models(data: dict[str, Any]) -> None:
+        raw_models = data.get("models")
+        if not isinstance(raw_models, list) or not raw_models:
+            raise ValueError("请逐项列出用户要求的核心模型")
+        matches: list[dict[str, str]] = []
+        for raw in raw_models:
+            if not isinstance(raw, dict):
+                raise ValueError("每个核心模型必须是 JSON 对象")
+            name = _text(raw.get("name"), 48)
+            requirement = _text(raw.get("requirement"), 400)
+            if not name or not requirement:
+                raise ValueError("每个核心模型必须说明名称及必须实现的机制")
+            kind = _text(raw.get("catalog_type"), 80)
+            node_id = _text(raw.get("existing_id"), 48)
+            if (kind and kind not in allowed_types) or (node_id and node_id not in existing_ids) or (kind and node_id):
+                raise ValueError(f"「{name}」的匹配必须是实际目录类型或现有积木 id；没有匹配时填 null")
+            matches.append({"name": name, "requirement": requirement, "catalog_type": kind, "existing_id": node_id})
+        support = data.get("support_types")
+        selected_types.clear()
+        selected_types.update(COMPOSE_SUPPORT_TYPES & allowed_types)
+        if isinstance(support, list):
+            selected_types.update(kind for entry in support if (kind := _text(entry, 80)) in allowed_types)
+        selected_types.update(match["catalog_type"] for match in matches if match["catalog_type"])
+        models[:] = matches
+
+    def validate_plan(data: dict[str, Any]) -> None:
         nonlocal normalized
-        normalized = normalize_compose_plan(data, allowed_types=allowed_types, existing_ids=existing_ids,
-                                            allow_forge=allow_forge, mode=mode)
+        plan = normalize_compose_plan(data, allowed_types=selected_types, existing_ids=existing_ids,
+                                     allow_forge=allow_forge)
+        if models:
+            refs = data.get("model_refs")
+            if not isinstance(refs, list) or len(refs) != len(models) or not all(isinstance(ref, str) for ref in refs):
+                raise ValueError("model_refs 必须逐项指向 required_models 中的核心积木")
+            additions = {node["ref"]: node for node in plan["add_nodes"]}
+            forged_refs = {ref for ref, node in additions.items() if "rule_spec" in node}
+            if len(forged_refs) > context["forge_limit"]:
+                raise ValueError("每个缺失核心现造一块即可。由核心规则输出图表帧，连接通用舞台展示")
+            eligible_ids = additions.keys() | selected_existing.keys()
+            if any(wire["from"] not in eligible_ids or wire["to"] not in eligible_ids for wire in plan["wires"]):
+                raise ValueError("连线只能使用方案新增的积木或与本实验匹配的现有积木")
+            bound_refs: set[str] = set()
+            for model, ref in zip(models, refs, strict=True):
+                if ref not in eligible_ids and ref == model["catalog_type"]:
+                    matching = [node_ref for node_ref, node in additions.items() if node["type"] == ref]
+                    if len(matching) == 1:
+                        ref = matching[0]
+                if ref in bound_refs:
+                    raise ValueError("model_refs 中每个独立核心必须指向不同的积木")
+                bound_refs.add(ref)
+                node = additions.get(ref)
+                kind = node["type"] if node else selected_existing.get(ref)
+                name = model["name"]
+                if model["existing_id"]:
+                    if ref != model["existing_id"]:
+                        raise ValueError(f"「{name}」必须使用指定的现有积木")
+                elif model["catalog_type"]:
+                    if kind != model["catalog_type"]:
+                        raise ValueError(f"「{name}」必须使用匹配的积木类型 {model['catalog_type']}")
+                elif not node or not (spec := node.get("rule_spec")):
+                    raise ValueError(f"目录缺少「{name}」；必须现造 aiRuleBlock，不能使用其他实验替代")
+                else:
+                    outgoing = [wire for wire in plan["wires"] if wire["from"] == ref]
+                    if "universalStageView" in selected_types and not outgoing:
+                        raise ValueError(f"请将现造的「{name}」输出连到可用的观测积木")
+                    description = spec["prompt"]
+                    series = [port for port in spec["outputs"] if port["kind"] == "series"]
+                    if len(series) > 1 and len(outgoing) == 1 and all(
+                        port["kind"] in {"series", "customFrames"} for port in spec["outputs"]
+                    ):
+                        stage_ref = outgoing[0]["to"]
+                        stage_kind = additions.get(stage_ref, {}).get("type") or selected_existing.get(stage_ref)
+                        if stage_kind == "universalStageView":
+                            # A stage has a single input. Carry all requested lines in the same visual frame.
+                            labels = "、".join(port["label"] for port in series)
+                            spec["outputs"] = [{"id": "out", "kind": "customFrames", "label": "多曲线实验帧"}]
+                            outgoing[0]["fromPort"] = "out"
+                            description += f"\n将{labels}画在同一帧的 frames[i].series 中，data.outputs.out 仅写 true。"
+                    spec["prompt"] = f"{description}\n必须实现「{name}」：{model['requirement']}。\n用户原始要求：{prompt[:600]}"
+            if not forged_refs.issubset(bound_refs):
+                raise ValueError("每个现造积木必须对应 required_models 中缺失的核心模型")
+        _check_compose_topology(plan, port_map, existing_nodes, mode)
+        normalized = plan
 
     context = {
         "mode": "wire_existing" if mode == "wire_existing" else "compose",
@@ -672,26 +1246,47 @@ def compose_workshop_canvas(
         "existing_nodes": existing_nodes[:40],
         "existing_wires": existing_wires[:60],
         "catalog": catalog[:130],
-        "forge_limit": (1 if mode == "wire_existing" else MAX_FORGE_NODES) if allow_forge else 0,
+        "forge_limit": MAX_COMPOSE_ADD_NODES if allow_forge else 0,
     }
-    try:
+
+    def complete(system_prompt: str, payload: dict[str, Any], validator, *, max_tokens: int) -> None:
+        nonlocal stage_started
+        stage_started = time.monotonic()
         complete_json(
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key,
-            send=send,
-            response_model=JsonObject,
-            validator=validate,
-            max_retries=1,
-            model=settings.llm_model,
-            temperature=0.2,
-            max_tokens=2500,
+            base_url=settings.llm_base_url, api_key=settings.llm_api_key, send=send,
+            response_model=JsonObject, validator=validator, max_retries=1,
+            model=settings.llm_model, temperature=0.2, max_tokens=max_tokens,
             **({"extra_body": {"thinking": {"type": "disabled"}}}
                if settings.llm_provider.strip().lower() == "maas" else {}),
-            messages=[
-                {"role": "system", "content": COMPOSE_SYSTEM_PROMPT},
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-            ],
+            messages=[{"role": "system", "content": system_prompt},
+                      {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
         )
+
+    try:
+        if mode == "compose":
+            complete(COMPOSE_MODEL_PROMPT, {
+                "prompt": context["prompt"], "existing_nodes": context["existing_nodes"],
+                "catalog": [_model_selection_catalog_entry(item)
+                            for item in context["catalog"] if isinstance(item, dict)],
+            }, select_models, max_tokens=1400)
+            missing = [model["name"] for model in models if not (model["catalog_type"] or model["existing_id"])]
+            if missing and not allow_forge:
+                raise AiRuleUnavailable(f"目录缺少「{'、'.join(missing)}」，请允许现造积木后重试")
+            exact_ids = {model["existing_id"] for model in models if model["existing_id"]}
+            selected_existing = {key: kind for key, kind in selected_existing.items()
+                                 if key in exact_ids or kind in selected_types}
+            context["required_models"] = models
+            context["forge_limit"] = len(missing)
+            context["catalog"] = [item for item in context["catalog"]
+                                  if isinstance(item, dict) and _text(item.get("type"), 80) in selected_types]
+            context["existing_nodes"] = [item for item in context["existing_nodes"]
+                                         if isinstance(item, dict) and _text(item.get("id"), 48) in selected_existing]
+            context["existing_wires"] = [wire for wire in context["existing_wires"]
+                                         if isinstance(wire, dict) and _text(wire.get("from"), 48) in selected_existing
+                                         and _text(wire.get("to"), 48) in selected_existing]
+        complete(COMPOSE_SYSTEM_PROMPT, context, validate_plan, max_tokens=2500)
+    except AiRuleUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001
         kind = type(exc).__name__
         if isinstance(exc, TimeoutError) or "Timeout" in kind:

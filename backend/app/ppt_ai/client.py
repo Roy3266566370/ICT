@@ -530,7 +530,7 @@ class PPTAIClient:
         if target is None:
             raise PPTAIError("disabled", "未配置模型服务；已保留本地确定性结果")
         _, active_model, active_base_url, active_api_key, active_timeout_s = target
-        if budget.used_calls >= budget.max_calls:
+        if budget.remaining <= 0:
             raise PPTAIError("budget", "本次任务的模型调用预算已用尽")
         if budget.request_bytes_limit <= 0:
             raise PPTAIError("request_too_large", "请求大小预算不合法")

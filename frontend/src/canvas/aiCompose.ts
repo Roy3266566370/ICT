@@ -9,7 +9,7 @@
  */
 import { nextId } from './math.ts';
 import type { NodeDef } from './nodes.tsx';
-import type { CanvasDoc, CanvasNode, NodeType, PortSpec, Wire } from './types.ts';
+import type { CanvasDoc, CanvasNode, NodeType, PortSpec, ValueKind, Wire } from './types.ts';
 import { aiRulePorts, defaultAiRuleParams, parseAiRulePayload, serializeAiRulePayload,
   type AiRuleBlockPayload, type AiRuleInputPort, type AiRuleOutputPort, type AiRulePreferredView } from './aiRuleBlock.ts';
 import { instantiateCustomBlock, type CustomBlockRecord } from './customBlocks.ts';
@@ -23,6 +23,10 @@ export interface ComposeCatalogItem {
   badge: string;
   source?: 'builtin' | 'custom';
   summary?: string;
+  /** 一句话用途，帮助编排器按机制而非标题相似度选择积木 */
+  purpose?: string;
+  /** 典型上下游连法提示，降低端口类型错配 */
+  typical_wires?: string[];
   inputs: Array<{ id: string; label: string; kind?: string }>;
   outputs: Array<{ id: string; label: string; kind?: string }>;
 }
@@ -31,6 +35,7 @@ export interface ComposeExistingNode {
   id: string;
   type: NodeType;
   title: string;
+  summary?: string;
   inputs: Array<{ id: string; kind?: string }>;
   outputs: Array<{ id: string; kind?: string }>;
 }
@@ -80,11 +85,16 @@ export function buildCustomCatalogItems(blocks: readonly CustomBlockRecord[]): C
     const ports = (dir: 'in' | 'out') => block.kind === 'aiRule' ? aiRulePorts(payload, dir)
       : block.sub.ports.filter((port) => port.dir === dir)
         .map(({ id, label, kind }) => ({ id, label, kind }));
+    const inputs = [...ports('in')];
+    const outputs = [...ports('out')];
+    const summary = (block.summary || payload?.summary || '').slice(0, 240);
     items.push({
       type: `custom:${block.id}`, title: block.title, source: 'custom',
       badge: block.kind === 'aiRule' ? '自建规则' : '自建封装',
-      summary: (block.summary || payload?.summary || '').slice(0, 80),
-      inputs: [...ports('in')], outputs: [...ports('out')],
+      summary,
+      purpose: summary || `个人积木「${block.title}」`,
+      typical_wires: typicalWires(inputs, outputs),
+      inputs, outputs,
     });
     if (items.length === 20) break;
   }
@@ -96,6 +106,54 @@ const coreCatalogTypes: NodeType[] = [
   'slider', 'ticker', 'universalStageView', 'functionSource', 'functionPlot', 'derivative', 'integral',
   'springOsc', 'projectile', 'pendulum', 'trailView', 'energyMeter', 'rotor', 'fieldView', 'squareView',
 ];
+
+const CATALOG_PURPOSE: Partial<Record<NodeType, string>> = {
+  slider: '手动标量输入：拖动滑杆实时驱动实验参数',
+  ticker: '仿真时钟：按节拍推进时间或迭代状态',
+  universalStageView: '通用舞台：接收序列或实验帧并逐帧展示图形、曲线与读数',
+  functionSource: '函数源：输出可被采样与求导的 f(x)',
+  functionPlot: '函数图像：绘制 f(x) 曲线与关键特征点',
+  derivative: '导数：对函数求导并输出导函数曲线',
+  integral: '积分：对函数求定积分与累积面积',
+  springOsc: '弹簧振子：输出质点位置与速度，可接轨迹仪和能量表',
+  projectile: '抛体运动：输出抛物线轨迹与速度分量',
+  pendulum: '单摆：输出摆角与角速度',
+  trailView: '轨迹仪：绘制运动物体的轨迹',
+  energyMeter: '能量表：展示动能、势能与总能量读数',
+  rotor: '旋转矩阵器：把标量角度转换为 2×2 旋转矩阵',
+  fieldView: '向量场：把矩阵作用可视化为向量场',
+  squareView: '单位正方形：展示矩阵变换后的网格形变',
+  textNote: '文字便签：在画布上标注实验说明',
+  latexNote: '公式卡：用 LaTeX 标注公式与推导',
+};
+
+const KIND_WIRING: Record<string, { upstream: string; downstream: string }> = {
+  scalar: { upstream: '滑杆或指标读数', downstream: '旋转器、向量场、标量指标或 AI 规则' },
+  series: { upstream: 'AI 规则输出或函数采样', downstream: '通用舞台或折线视图' },
+  matrix2: { upstream: '旋转器等 2×2 矩阵源', downstream: '向量场或单位正方形' },
+  body: { upstream: '弹簧振子、抛体或单摆', downstream: '轨迹仪或能量表' },
+  function: { upstream: '函数源', downstream: '函数图像、导数、积分或 AI 规则' },
+  customFrames: { upstream: 'AI 规则或实验帧源', downstream: '通用舞台' },
+  field2d: { upstream: '二维场源', downstream: '向量场或 AI 规则' },
+};
+
+function typicalWires(
+  inputs: ComposeCatalogItem['inputs'],
+  outputs: ComposeCatalogItem['outputs'],
+): string[] {
+  const hints: string[] = [];
+  for (const port of outputs.slice(0, 2)) {
+    const wiring = KIND_WIRING[port.kind ?? ''];
+    hints.push(`输出「${port.label}」(${port.kind ?? '任意'}) → ${wiring?.downstream ?? '类型兼容的变换或视图'}`);
+  }
+  if (!hints.length) {
+    for (const port of inputs.slice(0, 2)) {
+      const wiring = KIND_WIRING[port.kind ?? ''];
+      hints.push(`输入「${port.label}」(${port.kind ?? '任意'}) ← ${wiring?.upstream ?? '类型兼容的数据源'}`);
+    }
+  }
+  return hints;
+}
 
 export function buildComposeCatalog(
   defs: Partial<Record<NodeType, NodeDef>>, customBlocks: readonly CustomBlockRecord[] = [],
@@ -116,7 +174,12 @@ export function buildComposeCatalog(
     }));
     // 跳过既无输入也无输出的纯静态注释节点（除非需要便签）
     if (!inputs.length && !outputs.length && type !== 'textNote' && type !== 'latexNote') continue;
-    items.push({ type, title: def.title, badge: def.badge, source: 'builtin', inputs, outputs });
+    items.push({
+      type, title: def.title, badge: def.badge, source: 'builtin',
+      purpose: CATALOG_PURPOSE[type] ?? `${def.title}：${def.badge === '视图' ? '可视化视图' : def.badge === '源' ? '数据源' : '计算/变换积木'}`,
+      typical_wires: typicalWires(inputs, outputs),
+      inputs, outputs,
+    });
   }
   return [...items.slice(0, 110), ...buildCustomCatalogItems(customBlocks)];
 }
@@ -130,13 +193,18 @@ export function summarizeCanvasForCompose(
   const existing_nodes = doc.nodes
     .filter((n) => n.type !== 'portIn' && n.type !== 'portOut')
     .slice(0, 40)
-    .map((n) => ({
-      id: n.id,
-      type: n.type,
-      title: (n.text && !n.text.includes('\n') ? n.text.trim().slice(0, 28) : '') || defs[n.type]?.title || n.type,
-      inputs: resolvePorts(n, 'in').map((p) => ({ id: p.id, kind: p.kind ?? p.accepts?.join('|') })),
-      outputs: resolvePorts(n, 'out').map((p) => ({ id: p.id, ...(p.kind ? { kind: p.kind } : {}) })),
-    }));
+    .map((n) => {
+      const rule = n.type === 'aiRuleBlock' ? parseAiRulePayload(n.payload) : null;
+      const title = (n.text && !n.text.includes('\n') ? n.text.trim().slice(0, 28) : '') || defs[n.type]?.title || n.type;
+      return {
+        id: n.id,
+        type: n.type,
+        title: rule?.title || title,
+        ...(rule?.summary ? { summary: rule.summary.slice(0, 120) } : {}),
+        inputs: resolvePorts(n, 'in').map((p) => ({ id: p.id, kind: p.kind ?? p.accepts?.join('|') })),
+        outputs: resolvePorts(n, 'out').map((p) => ({ id: p.id, ...(p.kind ? { kind: p.kind } : {}) })),
+      };
+    });
   const existing_wires = doc.wires.slice(0, 60).map((w) => ({
     from: w.from,
     fromPort: w.fromPort ?? 'out',
@@ -171,11 +239,21 @@ function wouldCreateSyncCycle(
   return false;
 }
 
+export interface SkippedComposeWire {
+  from: string;
+  fromPort: string;
+  to: string;
+  toPort: string;
+  reason: string;
+}
+
 export interface ApplyComposeResult {
   doc: CanvasDoc;
   addedNodeIds: string[];
   addedWireCount: number;
   skippedWireCount: number;
+  /** 每条被过滤连线的结构化原因，供弹窗展开明细与 AI 修正 */
+  skippedWires: SkippedComposeWire[];
 }
 
 /**
@@ -239,12 +317,22 @@ export function applyComposePlan(
   const nextWires = [...doc.wires];
   let addedWireCount = 0;
   let skippedWireCount = 0;
+  const skippedWires: SkippedComposeWire[] = [];
+  const skip = (rawWire: ComposePlanWire, reason: string): void => {
+    skippedWireCount += 1;
+    skippedWires.push({ ...rawWire, reason });
+  };
+  const kindLabel = (port: PortSpec): string => port.kind ?? port.accepts?.join('|') ?? '任意';
 
   for (const rawWire of plan.wires) {
     const fromId = refToId.get(rawWire.from) ?? (!plannedRefs.has(rawWire.from) && nodesById.has(rawWire.from) ? rawWire.from : undefined);
     const toId = refToId.get(rawWire.to) ?? (!plannedRefs.has(rawWire.to) && nodesById.has(rawWire.to) ? rawWire.to : undefined);
-    if (!fromId || !toId || fromId === toId) {
-      skippedWireCount += 1;
+    if (!fromId || !toId) {
+      skip(rawWire, '来源或目标积木不存在（可能因类型校验被过滤）');
+      continue;
+    }
+    if (fromId === toId) {
+      skip(rawWire, '不能连接到自身');
       continue;
     }
     const fromNode = nodesById.get(fromId)!;
@@ -255,7 +343,7 @@ export function applyComposePlan(
     const exactTo = toNode.type === 'aiRuleBlock' || toNode.type === 'composite';
     const outPort = outPorts.find((p) => p.id === rawWire.fromPort) ?? (exactFrom ? undefined : outPorts[0]);
     if (!outPort) {
-      skippedWireCount += 1;
+      skip(rawWire, `来源积木缺少输出端口「${rawWire.fromPort}」`);
       continue;
     }
     const exactIn = inPorts.find((p) => p.id === rawWire.toPort);
@@ -263,7 +351,9 @@ export function applyComposePlan(
       ? exactIn
       : exactTo ? undefined : inPorts.find((p) => compatiblePorts(fromNode, outPort.id, outPort.kind, toNode, p));
     if (!inPort) {
-      skippedWireCount += 1;
+      skip(rawWire, exactIn
+        ? `端口类型不兼容：${fromNode.type}.${outPort.id}(${kindLabel(outPort)}) → ${toNode.type}.${exactIn.id}(${kindLabel(exactIn)})`
+        : `目标积木缺少输入端口「${rawWire.toPort}」或没有类型兼容的输入口`);
       continue;
     }
     // 跳过已存在的相同连线
@@ -272,7 +362,7 @@ export function applyComposePlan(
     }
     // 拒绝同步死循环
     if (wouldCreateSyncCycle(fromId, toId, nodesById, nextWires)) {
-      skippedWireCount += 1;
+      skip(rawWire, '会构成同步死循环（如需反馈请经过延迟寄存器）');
       continue;
     }
     // 一个输入口最多接一条线：替换旧线或新增
@@ -303,16 +393,29 @@ export function applyComposePlan(
       list.push(n);
       columns.set(col, list);
     }
+    // 紧凑三列：输入参数列 → 计算/仿真核心列 → 图表/指标视图列
+    const heightOf = (node: CanvasNode): number => node.h
+      ?? (node.type === 'aiRuleBlock' ? 520 : node.type === 'universalStageView' ? 360 : node.type === 'slider' ? 120 : 240);
+    const widthOf = (node: CanvasNode): number => node.w ?? defs[node.type]?.width ?? (node.type === 'aiRuleBlock' ? 360 : 240);
+    const gapX = 56;
+    const gapY = 24;
+    const ordered = [...columns].sort(([a], [b]) => a - b);
+    const colMetrics = ordered.map(([, list]) => ({
+      width: Math.max(...list.map(widthOf)),
+      height: list.reduce((sum, node) => sum + heightOf(node), 0) + Math.max(0, list.length - 1) * gapY,
+    }));
+    const tallest = Math.max(1, ...colMetrics.map((metric) => metric.height));
     let x = baseX;
-    for (const [, list] of [...columns].sort(([a], [b]) => a - b)) {
-      let y = baseY;
+    ordered.forEach(([, list], index) => {
+      const metric = colMetrics[index]!;
+      let y = baseY + Math.round((tallest - metric.height) / 2);
       for (const node of list) {
         node.x = x;
         node.y = y;
-        y += Math.max(280, (node.h ?? (node.type === 'aiRuleBlock' ? 560 : 240)) + 40);
+        y += heightOf(node) + gapY;
       }
-      x += Math.max(300, ...list.map((node) => node.w ?? defs[node.type]?.width ?? 220)) + 80;
-    }
+      x += metric.width + gapX;
+    });
   }
 
   const nextTitle = (!doc.nodes.length && (doc.title === '空白画布' || !doc.title.trim()) && plan.title)
@@ -324,6 +427,7 @@ export function applyComposePlan(
     addedNodeIds: addedNodes.map((n) => n.id),
     addedWireCount,
     skippedWireCount,
+    skippedWires,
   };
 }
 

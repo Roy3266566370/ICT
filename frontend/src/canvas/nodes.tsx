@@ -168,19 +168,23 @@ function MatrixSourceBody({ node, onParams, inCard }: NodeBodyProps): JSX.Elemen
 function SliderBody({ node, onParams }: NodeBodyProps): JSX.Element {
   const v = node.params.v ?? 0.3;
   const min = node.params.min ?? 0, max = node.params.max ?? 1;
+  const step = node.params.step ?? 0.005;
+  // Saved sliders can contain the old fixed default even for very narrow ranges.
+  const rangeStep = Number(((max - min) / 100).toPrecision(2));
+  const sliderStep = step === 0.005 && rangeStep > 0 ? Math.min(step, rangeStep) : step;
   return (
     <div>
       <input
         type="range"
         className={styles.slider}
-        min={min} max={max} step={node.params.step ?? 0.005}
+        min={min} max={max} step={sliderStep}
         value={v}
         aria-label="滑杆值"
         onChange={(e) => onParams?.({ v: parseFloat(e.target.value) })}
       />
       <div className={styles.miniRead}>
-        v = <b className={styles.live}>{fmt(v, 3)}</b>
-        <span className={styles.dim}> · {fmt(min)} ~ {fmt(max)}</span>
+        v = <b className={styles.live}>{v}</b>
+        <span className={styles.dim}> · {min} ~ {max}</span>
       </div>
     </div>
   );

@@ -52,6 +52,7 @@ class AiRuleRequest(BaseModel):
     last_error: str | None = Field(default=None, max_length=1200)
     upstream_hints: list[str] = Field(default_factory=list, max_length=8)
     port_contract: dict[str, Any] | None = None
+    retry_attempt: int = Field(default=0, ge=0, le=2)
 
 
 class AiRuleFuseRequest(BaseModel):
@@ -402,13 +403,14 @@ def ai_rule_block(payload: AiRuleRequest, request: Request, ctx: WriteDep) -> JS
         if size > 60000:
             raise missing_field("当前规则载荷过大，请先精简代码或参数")
     try:
-        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, user_id=ctx.user_id, scope="workshop_ai")
         result = generate_ai_rule(
             payload.prompt,
             current_payload=payload.current_payload,
             last_error=payload.last_error,
             upstream_hints=payload.upstream_hints,
             port_contract=payload.port_contract,
+            retry_attempt=payload.retry_attempt,
         )
     except AiRuleUnavailable as exc:
         raise model_unavailable(str(exc)) from exc
@@ -426,7 +428,7 @@ def ai_rule_fuse(payload: AiRuleFuseRequest, request: Request, ctx: WriteDep) ->
     if size > 120_000:
         raise missing_field("选中积木上下文过大，请减少选中数量后重试")
     try:
-        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, user_id=ctx.user_id, scope="workshop_ai")
         result = fuse_ai_rule(
             payload.nodes_summary,
             payload.wires_summary,
@@ -445,7 +447,7 @@ def summarize_composite_endpoint(payload: CompositeSummaryRequest, request: Requ
     from ..workshop.ai_rule import AiRuleUnavailable, summarize_composite
 
     try:
-        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, user_id=ctx.user_id, scope="workshop_ai")
         result = summarize_composite(
             payload.nodes_summary,
             payload.wires_summary,
@@ -471,7 +473,7 @@ def ai_compose_endpoint(payload: AiComposeRequest, request: Request, ctx: WriteD
     if size > 120_000:
         raise missing_field("画布编排上下文过大，请减少节点后重试")
     try:
-        enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="workshop_ai")
+        enforce_ai_rate_limit(request, session_id=ctx.session_id, user_id=ctx.user_id, scope="workshop_ai")
         result = compose_workshop_canvas(
             payload.prompt.strip() or "将当前画布上的积木按端口类型合理连接成可运行的完整实验",
             mode=payload.mode,

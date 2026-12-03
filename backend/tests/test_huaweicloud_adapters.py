@@ -146,7 +146,7 @@ def test_extract_client_ip(headers, expected):
 def test_ai_rate_limit_without_redis(monkeypatch):
     from app.cloud import ai_rate_limit
 
-    settings = Settings(redis_host="", redis_url="", ai_rate_limit_session_max=2)
+    settings = Settings(ai_rate_limit_enabled=True, redis_host="", redis_url="", ai_rate_limit_session_max=2)
     monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
     monkeypatch.setattr(ai_rate_limit, "get_redis_client", lambda: DcsRedisClient(settings))
     for _ in range(5):
@@ -156,7 +156,8 @@ def test_ai_rate_limit_without_redis(monkeypatch):
 def test_ai_rate_limit_session_and_shared_daily_budget(monkeypatch):
     from app.cloud import ai_rate_limit
 
-    settings = Settings(redis_host="redis", ai_rate_limit_session_max=2, ai_rate_limit_daily_ip_max=3)
+    settings = Settings(ai_rate_limit_enabled=True, redis_host="redis",
+                        ai_rate_limit_session_max=2, ai_rate_limit_daily_ip_max=3)
     monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
     client = DcsRedisClient(settings)
     calls: dict[str, int] = {}
@@ -177,10 +178,94 @@ def test_ai_rate_limit_session_and_shared_daily_budget(monkeypatch):
     assert rejected.value.status_code == 429
     assert rejected.value.code == ErrorCode.RATE_LIMITED
     assert rejected.value.details["retry_after_seconds"] >= 1
-    ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="another", scope="workshop_ai")
+    ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="another", scope="document_ai")
     with pytest.raises(ApiError):
         ai_rate_limit.enforce_ai_rate_limit(_request(), scope="page_lab")
     assert client.health_check()["rate_limited_count"] == 2
+
+
+def test_all_ai_request_scopes_skip_quota_storage_by_default(monkeypatch):
+    from app.cloud import ai_rate_limit
+
+    settings = Settings()
+    monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
+
+    def unexpected_redis():
+        pytest.fail("Disabled AI request limits must bypass quota storage")
+
+    monkeypatch.setattr(ai_rate_limit, "get_redis_client", unexpected_redis)
+    for scope in ("document_ai", "ppt_ai_task", "page_lab", "learning_qa", "learning_task", "workshop_ai"):
+        ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="session", user_id="teacher", scope=scope)
+
+
+def test_workshop_can_bypass_an_explicitly_enabled_global_limit(monkeypatch):
+    from app.cloud import ai_rate_limit
+
+    settings = Settings(ai_rate_limit_enabled=True, workshop_ai_rate_limit_enabled=False)
+    monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
+    calls = []
+
+    def check(scope, identifier, *, window_s, limit):
+        calls.append(scope)
+        return False, 1
+
+    monkeypatch.setattr(ai_rate_limit, "get_redis_client", lambda: SimpleNamespace(
+        enabled=True, check_sliding_rate_limit=check,
+    ))
+    ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="guest", scope="workshop_ai")
+    ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="teacher", user_id="user", scope="workshop_ai")
+    assert calls == []
+    with pytest.raises(ApiError):
+        ai_rate_limit.enforce_ai_rate_limit(_request(), session_id="teacher", scope="document_ai")
+    assert calls == ["document_ai:sid"]
+
+
+def test_workshop_ai_uses_account_or_guest_ip_with_separate_windows(monkeypatch):
+    from app.cloud import ai_rate_limit
+
+    settings = Settings(ai_rate_limit_enabled=True, workshop_ai_rate_limit_enabled=True,
+                        workshop_ai_rate_limit_account_max=2, workshop_ai_rate_limit_account_daily_max=3,
+                        workshop_ai_rate_limit_guest_ip_max=2, workshop_ai_rate_limit_guest_ip_daily_max=4)
+    monkeypatch.setattr(ai_rate_limit, "get_settings", lambda: settings)
+    counts: dict[tuple[str, str, int], int] = {}
+
+    def check(scope, identifier, *, window_s, limit):
+        key = scope, identifier, window_s
+        if counts.get(key, 0) >= limit:
+            return False, window_s
+        counts[key] = counts.get(key, 0) + 1
+        return True, 0
+
+    monkeypatch.setattr(ai_rate_limit, "get_redis_client", lambda: SimpleNamespace(
+        enabled=True, check_sliding_rate_limit=check,
+    ))
+    campus = _request(x_real_ip="192.0.2.10")
+    elsewhere = _request(x_real_ip="192.0.2.20")
+
+    def workshop(request, session_id, user_id=None):
+        ai_rate_limit.enforce_ai_rate_limit(request, session_id=session_id, user_id=user_id, scope="workshop_ai")
+
+    workshop(campus, "first-session", "teacher")
+    workshop(elsewhere, "second-session", "teacher")
+    with pytest.raises(ApiError) as rejected:
+        workshop(campus, "third-session", "teacher")
+    assert rejected.value.details["retry_after_seconds"] == 600
+    workshop(campus, "student-session", "student")
+
+    workshop(campus, "guest-1")
+    workshop(campus, "guest-2")
+    with pytest.raises(ApiError):
+        workshop(campus, "guest-3")
+    workshop(elsewhere, "guest-4")
+    workshop(campus, "student-session", "student")
+
+    del counts[("workshop_ai:account", "teacher", 600)]
+    workshop(campus, "third-session", "teacher")
+    with pytest.raises(ApiError) as rejected:
+        workshop(campus, "third-session", "teacher")
+    assert rejected.value.details["retry_after_seconds"] == 86400
+    assert counts[("workshop_ai_daily:guest_ip", "192.0.2.10", 86400)] == 2
+    assert all(scope != "ai_daily:ip" for scope, _, _ in counts)
 
 
 @pytest.mark.parametrize("modern_cache", [False, True])
@@ -213,11 +298,12 @@ def test_compose_passes_ai_budget_settings():
         "PPT_AI_LEARNING_BROWSER_TIMEOUT_S": 60.0,
         "PPT_AI_VIEW_TIMEOUT_MS": 200,
         "PPT_AI_INLINE_DISPATCH": "true",
-        "AI_RATE_LIMIT_ENABLED": "true",
+        "AI_RATE_LIMIT_ENABLED": "false",
         "AI_RATE_LIMIT_WINDOW_S": 600,
         "AI_RATE_LIMIT_SESSION_MAX": 20,
         "AI_RATE_LIMIT_IP_MAX": 40,
         "AI_RATE_LIMIT_DAILY_IP_MAX": 150,
+        "WORKSHOP_AI_RATE_LIMIT_ENABLED": "false",
     }
     for name, default in defaults.items():
         assert environment[name] == f"${{{name}:-{default}}}"

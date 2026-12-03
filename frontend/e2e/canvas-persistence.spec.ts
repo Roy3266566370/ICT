@@ -25,6 +25,37 @@ async function hideDocument(page: Page) {
   });
 }
 
+test('a saved Ka slider reaches and adjusts near its lower bound in both controls', async ({ page }) => {
+  await mockWorkspace(page);
+  await page.addInitScript((doc: CanvasDoc) => {
+    localStorage.setItem('wanxiang.canvas.v1:guest', JSON.stringify(doc));
+  }, {
+    ...serverDoc,
+    nodes: [{ id: 'ka', type: 'slider', text: '酸解离常数 Ka', x: 60, y: 60,
+      params: { v: 0.005, min: 0, max: 0.01, step: 0.005 } }],
+  });
+  await page.goto('/canvas');
+  const card = page.locator('[data-node="ka"]');
+  await card.getByRole('button', { name: '检查模块' }).click();
+  const slider = card.getByRole('slider');
+  const inspector = page.getByRole('region', { name: '模块数据与参数' }).getByRole('slider');
+  const box = await slider.boundingBox();
+  if (!box) throw new Error('Ka slider is not visible');
+  const midY = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, midY);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 1, midY, { steps: 10 });
+  await page.mouse.up();
+  await expect(slider).toHaveValue('0');
+  await expect(inspector).toHaveValue('0');
+  await inspector.press('ArrowRight');
+  await expect(inspector).toHaveValue('0.0001', { timeout: 3000 });
+  await expect(card.getByText('0.0001', { exact: true })).toBeVisible();
+  await expect(slider).toHaveValue('0.0001');
+  await inspector.press('Home');
+  await expect(slider).toHaveValue('0');
+});
+
 test('account recovery opens only that scope’s canvas draft', async ({ page }) => {
   await mockWorkspace(page);
   const user = { user_id: 'reader', username: 'reader', email: 'reader@example.test', display_name: 'Reader',

@@ -357,6 +357,9 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
   const [blockCreatorOpen, setBlockCreatorOpen] = useState(() => navigationState?.openBlockCreator === true);
   const [fitRequest, setFitRequest] = useState(0);
   const [aiComposeOpen, setAiComposeOpen] = useState(false);
+  const [highlightIds, setHighlightIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [composeGuide, setComposeGuide] = useState<string | null>(null);
+  const highlightTimer = useRef<number | null>(null);
   const [pendingAiWire, setPendingAiWire] = useState<RuleWireRequest | null>(null);
   const [pendingAiFuse, setPendingAiFuse] = useState<RuleFuseRequest | null>(null);
   const inkResolve = useRef<((ok: boolean) => void) | null>(null);
@@ -741,14 +744,30 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
   }, [syncBlockToCloud]);
 
   const applyExperiment = useCallback((next: CanvasDoc, message: string, savedRules: AiRuleBlockPayload[] = []) => {
+    const previousIds = new Set(docRef.current.nodes.map((node) => node.id));
+    const addedIds = next.nodes.filter((node) => !previousIds.has(node.id)).map((node) => node.id);
     hist.current.lastPush = -Infinity;
     setDoc(next);
     hist.current.lastPush = -Infinity;
     setMode('compose');
     setFitRequest((count) => count + 1);
     setCustomBlockNotice(message);
+    if (addedIds.length) {
+      setHighlightIds(new Set(addedIds));
+      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+      highlightTimer.current = window.setTimeout(() => {
+        highlightTimer.current = null;
+        setHighlightIds(new Set());
+      }, 2200);
+    }
+    const firstSlider = next.nodes.find((node) => node.type === 'slider');
+    setComposeGuide(firstSlider ? (firstSlider.text?.trim() || '滑杆') : null);
     for (const payload of savedRules) saveRuleBlueprint(payload);
   }, [setDoc, saveRuleBlueprint]);
+
+  useEffect(() => () => {
+    if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+  }, []);
 
   const fitExperimentZoom = useCallback((zoom: number) => {
     const current = docRef.current;
@@ -1229,6 +1248,14 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
         <button type="button" onClick={() => setCustomBlockNotice('')} aria-label="关闭提示">×</button>
       </div>}
 
+      {composeGuide && <div className={`${styles.sharebar} ${styles.composeGuide}`} role="status" aria-label="实验引导">
+        <span>实验已搭好 · 拖动「{composeGuide}」观察实时变化</span>
+        <button type="button" className={styles.tbtn} onClick={() => { setMode('instrument'); setComposeGuide(null); }}>
+          切换至交互仪器态 →
+        </button>
+        <button type="button" className={styles.tbtn} onClick={() => setComposeGuide(null)} aria-label="关闭实验引导">×</button>
+      </div>}
+
       <BlockCreatorModal
         open={blockCreatorOpen}
         onInsertAndCompose={insertCreatedBlockAndCompose}
@@ -1340,7 +1367,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
         </Suspense>
       ) : null}
       <CanvasBoard workId={workId} doc={doc} setDoc={setDoc} tool={tool} inkColor={inkColor}
-        fitRequest={fitRequest} onFitRequestZoom={fitExperimentZoom}
+        fitRequest={fitRequest} onFitRequestZoom={fitExperimentZoom} highlightNodeIds={highlightIds}
         encapsulating={encapsulating} onEndEncapsulate={() => setEncapsulating(false)}
         onAddNode={addNode} onOpenRuleCreator={setPendingAiWire} onOpenFuseCreator={setPendingAiFuse}
         onSaveCustomBlock={(record) => {

@@ -88,6 +88,16 @@ test('layout: delayRegister 反馈环按前向数据流分层展开，不挤在�
   assert.ok(byId.get('op')!.x < byId.get('view')!.x);
 });
 
+test('computeOptimalViewport: 底部额外 76px 安全距使内容中心上移，避免工具条压住读数', () => {
+  const bounds = { left: 0, top: 0, right: 400, bottom: 300 };
+  const insets = { top: 0, right: 0, bottom: 100, left: 0 };
+  const plain = computeOptimalViewport(bounds, 1200, 900, insets);
+  const safe = computeOptimalViewport(bounds, 1200, 900, insets, { bottomSafetyPx: 76 });
+  assert.ok(safe.pan.y < plain.pan.y);
+  const centerY = safe.pan.y + 150 * safe.zoom;
+  assert.ok(Math.abs(centerY - (900 - 100 - 76) / 2) <= 2);
+});
+
 test('computeOptimalViewport: 扣除右侧检查器抽屉与底部工具坞后精确居中可见安全区', () => {
   const bounds = computeContentBounds(
     [{ left: 100, top: 100, right: 900, bottom: 500 }],

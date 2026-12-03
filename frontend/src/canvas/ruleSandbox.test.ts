@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { RuleSandboxError, runRuleInSandbox, sanitizePipelineResult, RULE_WORKER_SOURCE } from './ruleSandbox.ts';
+import { findNonFinitePath, RuleSandboxError, runRuleInSandbox, sanitizePipelineResult, RULE_WORKER_SOURCE } from './ruleSandbox.ts';
 
 function resultOf(frames: number, rows = 1, nodes = 1): unknown {
   return {
@@ -55,6 +55,16 @@ test('拓扑图保留数字节点编号、边端点和权重', () => {
   });
 });
 
+test('generated chart frames render all series when nested under chart', () => {
+  const rabbit = { label: '兔', values: [10, 8] };
+  const fox = { label: '狐', values: [5, 6] };
+  const result = sanitizePipelineResult({ frames: [
+    { chart: { series: [rabbit, fox] } },
+    { series: [fox], chart: { series: [rabbit] } },
+  ] });
+  assert.deepEqual(result.frames.map((frame) => frame.series), [[rabbit, fox], [fox]]);
+});
+
 test('沙箱拒绝浏览器、网络与异步能力，并给出明确错误', async () => {
   await assert.rejects(runRuleInSandbox('function run(){ return fetch("/") }', { text: '', params: {}, upstream: [] }), (error) => {
     return error instanceof RuleSandboxError && error.code === 'runtime' && /禁用/.test(error.message);
@@ -77,6 +87,34 @@ test('Worker 超时会终止并返回 计算超时', async () => {
     }),
   }), (error) => error instanceof RuleSandboxError && error.code === 'timeout' && /计算超时/.test(error.message));
   assert.equal(terminated, true);
+});
+
+test('严格有限数模式定位 NaN 路径并拒绝输出', async () => {
+  assert.equal(findNonFinitePath({ frames: [{ values: [1, Number.POSITIVE_INFINITY] }] }), 'frames[0].values[1]');
+  assert.equal(findNonFinitePath({ data: { outputs: { price: Number.NaN } } }), 'data.outputs.price');
+  assert.equal(findNonFinitePath({ ok: [1, 'two', null] }), null);
+  await assert.rejects(runRuleInSandbox('function run(){}', { text: '', params: {}, upstream: [] }, {
+    timeoutMs: 100,
+    strictFinite: true,
+    workerFactory: () => {
+      const worker = {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as ((event: ErrorEvent) => void) | null,
+        postMessage(message: unknown) {
+          const token = (message as { nonce: string }).nonce;
+          queueMicrotask(() => worker.onmessage?.({
+            data: {
+              type: 'result', nonce: token, elapsedMs: 1,
+              output: { data: {}, frames: [{ title: 'x', series: [{ label: 'y', values: [1, Number.NaN] }] }] },
+            },
+          } as MessageEvent));
+        },
+        terminate() {},
+      };
+      return worker;
+    },
+  }), (error) => error instanceof RuleSandboxError && error.code === 'output'
+    && /非有限数值/.test(error.message) && /frames\[0\]\.series\[0\]\.values\[1\]/.test(error.message));
 });
 
 test('Worker 成功结果经过校验后返回，运行时错误拒绝', async () => {

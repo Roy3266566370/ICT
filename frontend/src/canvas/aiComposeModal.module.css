@@ -280,5 +280,9 @@
 .nodePill[data-source='forge'] { background: #fbece6; color: #9a3823; }
 .forgeCard { flex-basis: 100%; padding: 8px 10px; border: 1px solid #dfd5cc; border-radius: 8px; }
 .forgeCard summary { cursor: pointer; }
+.skipped { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid rgba(192, 57, 43, 0.28); border-radius: 8px; background: #fdf6f4; }
+.skipped summary { cursor: pointer; font-size: 12.5px; color: #9f4b30; font-weight: 600; }
+.skipped .wireList li[data-error='true'] { color: #9f4b30; }
+.skipped .secondaryBtn { justify-self: start; }
 .verified { color: #246746; }
 .saveOption { font-size: 13px; margin-inline-end: auto; }

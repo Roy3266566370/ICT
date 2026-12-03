@@ -745,14 +745,16 @@ class LinkDecision(StrictModel):
 
 # 供 ``CallBudget`` 使用的轻量对象；LLM 客户端与规划器共享。
 class CallBudget(StrictModel):
-    max_calls: int = Field(default=0, ge=0, le=100)
-    used_calls: int = Field(default=0, ge=0, le=100)
+    max_calls: int = Field(default=0, ge=-1, le=100)
+    used_calls: int = Field(default=0, ge=0)
     deadline_s: float = Field(default=300.0, gt=0, le=3600)
     request_bytes_limit: int = Field(default=5 * 1024 * 1024, gt=0)
     output_tokens_limit: int = Field(default=4096, gt=0, le=32768)
 
     @property
-    def remaining(self) -> int:
+    def remaining(self) -> int | float:
+        if self.max_calls == -1:
+            return float("inf")
         return max(0, self.max_calls - self.used_calls)
 
 

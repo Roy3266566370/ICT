@@ -40,6 +40,40 @@ interface SandboxWorkerLike {
 export interface RuleSandboxOptions {
   timeoutMs?: number;
   workerFactory?: (source: string) => SandboxWorkerLike;
+  /** 生成/校验流程启用：输出中任一数值为 NaN/Infinity 时直接报错（运行态仍做清洗兜底）。 */
+  strictFinite?: boolean;
+}
+
+const MAX_FINITE_SCAN_NODES = 24000;
+
+/** 深度优先扫描任意输出结构中的非有限数值，返回首个路径（如 frames[2].series[0].values[5]）。 */
+export function findNonFinitePath(value: unknown): string | null {
+  let visited = 0;
+  const stack: Array<{ value: unknown; path: string; depth: number }> = [{ value, path: '', depth: 0 }];
+  while (stack.length) {
+    const item = stack.pop()!;
+    if (item.depth > 12) continue;
+    const current = item.value;
+    if (typeof current === 'number') {
+      if (!Number.isFinite(current)) return item.path || 'root';
+      continue;
+    }
+    if (current === null || typeof current !== 'object') continue;
+    visited += 1;
+    if (visited > MAX_FINITE_SCAN_NODES) return null;
+    if (Array.isArray(current)) {
+      for (let index = Math.min(current.length, 2000) - 1; index >= 0; index -= 1) {
+        stack.push({ value: current[index], path: `${item.path}[${index}]`, depth: item.depth + 1 });
+      }
+      continue;
+    }
+    const entries = Object.entries(current as Record<string, unknown>).slice(0, 200);
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const [key, child] = entries[index]!;
+      stack.push({ value: child, path: item.path ? `${item.path}.${key}` : key, depth: item.depth + 1 });
+    }
+  }
+  return null;
 }
 
 const SHADOWED_API = [
@@ -246,8 +280,9 @@ function sanitizeFrame(raw: unknown, index: number): PipelineFrame {
   const rows = Array.isArray(frame.rows)
     ? frame.rows.slice(0, MAX_RULE_ROWS).map((row) => Array.isArray(row) ? row.slice(0, 40).map(sanitizeCell) : [sanitizeCell(row)])
     : undefined;
-  const series = Array.isArray(frame.series)
-    ? frame.series.slice(0, 20).map((line) => {
+  const rawSeries = Array.isArray(frame.series) ? frame.series : record(frame.chart).series;
+  const series = Array.isArray(rawSeries)
+    ? rawSeries.slice(0, 20).map((line) => {
       const item = line && typeof line === 'object' ? line as Record<string, unknown> : {};
       return {
         label: clipText(item.label, 80, '序列'),
@@ -407,6 +442,13 @@ export async function runRuleInSandbox(
       if (data.type === 'error') {
         reject(new RuleSandboxError('runtime', clipText(data.message, 600, '规则执行失败')));
         return;
+      }
+      if (options.strictFinite) {
+        const badPath = findNonFinitePath(data.output);
+        if (badPath) {
+          reject(new RuleSandboxError('output', `输出包含非有限数值（NaN/Infinity）：${badPath}，请检查除零、对数/开方定义域或未定义变量`));
+          return;
+        }
       }
       try {
         resolve({ result: sanitizePipelineResult(data.output), elapsedMs: Math.max(0, finite(data.elapsedMs)) });

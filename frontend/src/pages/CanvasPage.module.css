@@ -208,6 +208,16 @@
   word-break: break-all;
 }
 
+.composeGuide {
+  background: #EEF3FB;
+  border-color: #C9D8EE;
+}
+
+.composeGuide > span {
+  font-weight: 600;
+  color: #2B5B84;
+}
+
 
 .inkReview {
   position: fixed;

@@ -148,6 +148,8 @@ interface BoardProps {
   /** 仪器面板模式：仅渲染列出的节点；连线/墨迹/端口隐藏，
    *  但被隐藏节点仍参与求值与动画（内部接线照常工作）。 */
   visibleNodeIds?: ReadonlySet<string>;
+  /** AI 搭实验落盘后短暂高亮的新增积木 */
+  highlightNodeIds?: ReadonlySet<string>;
   /** 把手写圈选交给页面做本地 OCR；返回 true 表示已消费，可清除选择。 */
   onInkExtract?: (strokes: InkStroke[]) => Promise<boolean>;
   /** 把手写圈选曲线交给页面做表达式拟合；返回 true 表示已消费，可清除选择。 */
@@ -196,7 +198,7 @@ function strokePath(pts: [number, number][]): string {
   return d;
 }
 
-export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate, inkColor, onAddNode, onAddCustomBlock, onSaveCustomBlock, onOpenRuleCreator, onOpenFuseCreator, embedded, mode: requestedMode, onCompose, templateKind, renderTools, workId, focusContent, readOnly, interactivePanel, interactiveSliders, slideInstrument, workshopEmbed, onPreviewPreset, presentationKey, visibleNodeIds, onInkExtract, onInkFit, fitRequest = 0, onFitRequestZoom }: BoardProps): JSX.Element {
+export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate, inkColor, onAddNode, onAddCustomBlock, onSaveCustomBlock, onOpenRuleCreator, onOpenFuseCreator, embedded, mode: requestedMode, onCompose, templateKind, renderTools, workId, focusContent, readOnly, interactivePanel, interactiveSliders, slideInstrument, workshopEmbed, onPreviewPreset, presentationKey, visibleNodeIds, highlightNodeIds, onInkExtract, onInkFit, fitRequest = 0, onFitRequestZoom }: BoardProps): JSX.Element {
   const mode = embedded || visibleNodeIds ? undefined : requestedMode;
   const innerRef = useRef<HTMLDivElement>(null);
   const vpRef = useRef<HTMLDivElement>(null);
@@ -1567,6 +1569,8 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
       viewport.clientWidth,
       viewport.clientHeight,
       insets,
+      // 额外预留 76px，避免底部黑色悬浮工具条压住节点底部读数
+      { bottomSafetyPx: 76 },
     );
     if (writeZoom) writeZoom(fitted);
     else setDoc((prev) => prev.zoom === fitted ? prev : { ...prev, zoom: fitted });
@@ -1787,7 +1791,7 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
           return (
             <div
               key={n.id}
-              className={styles.node}
+              className={`${styles.node}${highlightNodeIds?.has(n.id) ? ` ${styles.nodeFresh}` : ''}`}
               style={{ left: n.x, top: n.y, width: nodeWidth(n), height: n.h }}
               data-node={n.id}
               data-node-type={n.type}

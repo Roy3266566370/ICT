@@ -28,7 +28,6 @@ CHART_EXTRACT_VERSION = "v1"
 MIN_CONFIDENCE = 0.7
 MAX_CATEGORIES = 40
 MAX_SERIES = 8
-MAX_CHART_CALLS_PER_DECK = 6
 
 _ALLOWED_CHART_TYPES = frozenset({
     "COLUMN_CLUSTERED",
@@ -293,7 +292,6 @@ def extract_chart_from_image(
 
 
 __all__ = [
-    "MAX_CHART_CALLS_PER_DECK",
     "extract_chart_from_image",
     "looks_like_chart_candidate",
     "validate_extracted_chart",

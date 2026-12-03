@@ -30,11 +30,11 @@
 ``ISEPC_LLM_API_KEY``   （空）                      LLM 密钥；**只能由部署环境注入**，禁止硬编码
 ``ISEPC_LLM_MODEL``     （空）                      LLM 模型名
 ``ISEPC_LLM_TIMEOUT_S`` ``20``                      单次 LLM 调用超时（秒）
-``ISEPC_LLM_MAX_CALLS`` ``8``                       单份材料允许的 LLM 调用上限
+``LLM_MAX_CALLS``       ``-1``                      每份材料图片兜底页数，-1 表示不限
 ``LAB_AI_ENABLED``      ``false``                   题目实验室是否允许调用 LLM；默认关闭
 ``PPT_AI_ENABLED``      ``true``                    PPT AI 交互增强总开关；关闭后原有阅读/编辑/分享仍可用
 ``PPT_AI_GENERATED_VIEWS_ENABLED`` ``false``       专用视图程序试验开关；默认关闭
-``PPT_AI_TASK_MAX_CALLS`` ``3``                     单次 PPT AI 任务模型调用上限
+``PPT_AI_TASK_MAX_CALLS`` ``-1``                    单次 PPT AI 任务累计模型调用次数，-1 表示不限
 ``PPT_AI_TASK_TIMEOUT_S`` ``300``                    单次 PPT AI 任务时限（秒）
 ``PPT_AI_VIEW_TIMEOUT_MS`` ``200``                   专用视图单次渲染超时（毫秒）
 ``PPT_AI_MAX_ARTIFACT_BYTES`` ``8388608``            新增视图资源总上限（字节）
@@ -193,10 +193,10 @@ class Settings(BaseSettings):
     llm_timeout_s: int = Field(default=60, ge=5, le=300)
     llm_json_schema: bool = Field(default=True, description='声明式建模使用JSON Schema；不支持的兼容端点可关闭')
     llm_max_calls: int = Field(
-        default=3,
-        ge=0,
+        default=-1,
+        ge=-1,
         le=50,
-        description="一次识别最多调用模型的页数；0 表示关闭图片兜底",
+        description="一次识别最多调用模型的页数；-1 表示不限，0 表示关闭图片兜底",
     )
     # --- 活页图示视觉模型（与文本 LLM 解耦的 Provider Profile；默认统一使用华为云 ModelArts MaaS）---
     living_figure_vision_provider: str = Field(
@@ -217,10 +217,10 @@ class Settings(BaseSettings):
     )
     living_figure_vision_timeout_s: int = Field(default=90, ge=5, le=300)
     living_figure_max_calls: int = Field(
-        default=12,
-        ge=0,
+        default=-1,
+        ge=-1,
         le=100,
-        description="单份活页允许的图示转译调用次数；0 表示关闭",
+        description="活页视觉模型的兼容状态字段；-1 表示不限",
     )
     max_slide_pages: int = Field(default=100, ge=1)
 
@@ -272,10 +272,10 @@ class Settings(BaseSettings):
         description="学习入口受信浏览器验证超时（秒）；超时记录未覆盖",
     )
     ppt_ai_task_max_calls: int = Field(
-        default=3,
-        ge=0,
+        default=-1,
+        ge=-1,
         le=20,
-        description="用户主动创建的单次 PPT AI 任务最多模型调用次数（含结构修正）",
+        description="用户主动创建的单次 PPT AI 任务最多模型调用次数；-1 表示不限",
     )
     ppt_ai_task_timeout_s: float = Field(default=300.0, gt=0, le=1800)
     ppt_ai_view_timeout_ms: int = Field(
@@ -466,11 +466,16 @@ class Settings(BaseSettings):
     redis_key_prefix: str = Field(default="wanxiang")
     redis_llm_cache_ttl_s: int = Field(default=86400, ge=0, le=604800)
     redis_share_cache_ttl_s: int = Field(default=600, ge=0, le=86400)
-    ai_rate_limit_enabled: bool = Field(default=True, description="启用 DCS Redis AI 分布式滑动窗口限流")
+    ai_rate_limit_enabled: bool = Field(default=False, description="启用 DCS Redis AI 分布式滑动窗口限流")
     ai_rate_limit_window_s: int = Field(default=600, ge=10, le=86400)
     ai_rate_limit_session_max: int = Field(default=20, ge=1, le=1000)
     ai_rate_limit_ip_max: int = Field(default=40, ge=1, le=5000)
     ai_rate_limit_daily_ip_max: int = Field(default=150, ge=1, le=50000)
+    workshop_ai_rate_limit_enabled: bool = Field(default=False, description="独立启用工坊 AI 账号及访客 IP 限流")
+    workshop_ai_rate_limit_account_max: int = Field(default=100, ge=1, le=1000)
+    workshop_ai_rate_limit_account_daily_max: int = Field(default=2400, ge=1, le=50000)
+    workshop_ai_rate_limit_guest_ip_max: int = Field(default=100, ge=1, le=5000)
+    workshop_ai_rate_limit_guest_ip_daily_max: int = Field(default=1800, ge=1, le=50000)
 
     # --- 广场合规与轻量运营处置（可选；默认无管理员、阈值 3）---
     plaza_blocked_words_file: str = Field(

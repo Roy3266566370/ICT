@@ -167,6 +167,34 @@ def _register_and_login(client: TestClient, *, email: str = "a@example.com") -> 
     return str(response.json()["data"]["csrf_token"])
 
 
+def test_workshop_routes_pass_verified_account_identity(client: TestClient, monkeypatch) -> None:
+    from app.api import routes_workshop
+    from app.workshop import ai_rule
+
+    calls: list[tuple[str | None, str]] = []
+
+    def record(_request, *, session_id, user_id=None, scope):
+        assert session_id and scope == "workshop_ai"
+        calls.append((user_id, scope))
+
+    monkeypatch.setattr(routes_workshop, "enforce_ai_rate_limit", record)
+    monkeypatch.setattr(ai_rule, "compose_workshop_canvas", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(ai_rule, "generate_ai_rule", lambda *_args, **_kwargs: {})
+
+    def generate(path, csrf_token):
+        return client.post(f"/api/v1/workshop/{path}", headers={"X-CSRF-Token": csrf_token},
+                           json={"prompt": "人船模型", "user_id": "untrusted"})
+
+    guest = client.post("/api/v1/sessions").json()["data"]
+    assert generate("ai-compose", guest["csrf_token"]).status_code == 200
+    _register_and_login(client)
+    user_id = _me(client).json()["data"]["user"]["user_id"]
+    workspace = client.get("/api/v1/sessions/current").json()["data"]
+    assert generate("ai-compose", workspace["csrf_token"]).status_code == 200
+    assert generate("ai-rule-block", workspace["csrf_token"]).status_code == 200
+    assert calls == [(None, "workshop_ai"), (user_id, "workshop_ai"), (user_id, "workshop_ai")]
+
+
 # ---------------------------------------------------------------------------
 # POST /auth/register
 # ---------------------------------------------------------------------------

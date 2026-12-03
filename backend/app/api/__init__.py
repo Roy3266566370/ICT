@@ -53,6 +53,7 @@ class SessionContext:
     csrf_token: str
     expires_at: str
     retention_hours: int
+    user_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +115,7 @@ def _to_context(row: SessionRecord) -> SessionContext:
         csrf_token=row.csrf_token,
         expires_at=row.expires_at,
         retention_hours=row.retention_hours,
+        user_id=row.user_id,
     )
 
 

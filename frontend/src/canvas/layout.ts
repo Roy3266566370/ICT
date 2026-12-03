@@ -450,12 +450,13 @@ export function computeOptimalViewport(
   viewportW: number,
   viewportH: number,
   insets: ViewportSafeInsets,
-  options?: { minZoom?: number; maxZoom?: number },
+  options?: { minZoom?: number; maxZoom?: number; bottomSafetyPx?: number },
 ): { zoom: number; pan: { x: number; y: number } } {
   const minZoom = options?.minZoom ?? 0.12;
   const maxZoom = options?.maxZoom ?? 1.05;
+  const bottomSafetyPx = Math.max(0, options?.bottomSafetyPx ?? 0);
   const safeW = Math.max(120, viewportW - insets.left - insets.right);
-  const safeH = Math.max(120, viewportH - insets.top - insets.bottom);
+  const safeH = Math.max(120, viewportH - insets.top - insets.bottom - bottomSafetyPx);
   const contentW = Math.max(1, bounds.right - bounds.left);
   const contentH = Math.max(1, bounds.bottom - bounds.top);
 

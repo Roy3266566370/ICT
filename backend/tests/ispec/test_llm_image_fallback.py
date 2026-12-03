@@ -284,16 +284,19 @@ def test_page_fallback_skips_pages_that_already_have_objects(tmp_path: Path, mon
     assert provider.calls == 0
 
 
-def test_page_fallback_respects_budget(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(("budget", "expected_calls"), [(-1, 4), (0, 1), (1, 1)])
+def test_page_fallback_respects_budget(tmp_path: Path, monkeypatch, budget, expected_calls) -> None:
     page_dir = tmp_path / "mat_budget" / "pages"
     page_dir.mkdir(parents=True)
-    for page_no in (1, 2, 3):
+    for page_no in (1, 2, 3, 4):
         (page_dir / f"s{page_no:02d}.png").write_bytes(b"\x89PNG-fake")
     monkeypatch.setattr("app.settings.RENDERS_DIR", tmp_path)
-    monkeypatch.setattr(builder_module, "_llm_budget", lambda: 1)
+    monkeypatch.setattr(builder_module, "_llm_budget", lambda: budget)
 
     provider = _MockProvider("[]")
-    parsed = {"material_id": "mat_budget", "slides": [_picture_page(1), _picture_page(2), _picture_page(3)]}
+    parsed = {"material_id": "mat_budget", "slides": [_picture_page(page_no) for page_no in (1, 2, 3, 4)]}
     build_ispecs_detailed(parsed, material_id="mat_budget", llm=provider)
 
-    assert provider.calls == 1
+    assert provider.calls == expected_calls
+    if budget == 0:
+        assert not provider.requests[0].images

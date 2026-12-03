@@ -19,6 +19,7 @@ export interface AiRuleRequest {
   last_error?: string;
   upstream_hints?: string[];
   port_contract?: Partial<Omit<ComposeRuleSpec, 'prompt' | 'title' | 'summary'>>;
+  retry_attempt?: number;
 }
 
 export interface AiRuleFuseRequest {

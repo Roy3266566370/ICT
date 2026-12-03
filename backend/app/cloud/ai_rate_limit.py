@@ -18,22 +18,38 @@ def extract_client_ip(request: Request) -> str:
 
 
 def enforce_ai_rate_limit(
-    request: Request, *, session_id: str | None = None, scope: str = "ai_call"
+    request: Request, *, session_id: str | None = None, user_id: str | None = None, scope: str = "ai_call"
 ) -> None:
     settings = get_settings()
     if not settings.ai_rate_limit_enabled:
+        return
+    if scope == "workshop_ai" and not settings.workshop_ai_rate_limit_enabled:
         return
     redis = get_redis_client()
     if not redis.enabled:
         return
 
-    client_ip = extract_client_ip(request)
     # 最后登记日配额，避免被短窗拒绝的请求消耗全天额度。
-    windows = (
-        (f"{scope}:sid", session_id, settings.ai_rate_limit_window_s, settings.ai_rate_limit_session_max),
-        (f"{scope}:ip", client_ip, settings.ai_rate_limit_window_s, settings.ai_rate_limit_ip_max),
-        ("ai_daily:ip", client_ip, 86400, settings.ai_rate_limit_daily_ip_max),
-    )
+    if scope == "workshop_ai":
+        if user_id:
+            identity, identifier = "account", user_id
+            short_limit = settings.workshop_ai_rate_limit_account_max
+            daily_limit = settings.workshop_ai_rate_limit_account_daily_max
+        else:
+            identity, identifier = "guest_ip", extract_client_ip(request)
+            short_limit = settings.workshop_ai_rate_limit_guest_ip_max
+            daily_limit = settings.workshop_ai_rate_limit_guest_ip_daily_max
+        windows = (
+            (f"workshop_ai:{identity}", identifier, settings.ai_rate_limit_window_s, short_limit),
+            (f"workshop_ai_daily:{identity}", identifier, 86400, daily_limit),
+        )
+    else:
+        client_ip = extract_client_ip(request)
+        windows = (
+            (f"{scope}:sid", session_id, settings.ai_rate_limit_window_s, settings.ai_rate_limit_session_max),
+            (f"{scope}:ip", client_ip, settings.ai_rate_limit_window_s, settings.ai_rate_limit_ip_max),
+            ("ai_daily:ip", client_ip, 86400, settings.ai_rate_limit_daily_ip_max),
+        )
     for key, identifier, window_s, limit in windows:
         if not identifier:
             continue

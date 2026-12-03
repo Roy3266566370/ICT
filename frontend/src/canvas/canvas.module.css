@@ -78,6 +78,16 @@
   box-shadow: var(--shadow-md, 0 2px 4px rgba(38,30,16,.04), 0 12px 28px rgba(38,30,16,.09));
 }
 
+.nodeFresh {
+  animation: nodeFreshPulse 2s ease-out;
+}
+
+@keyframes nodeFreshPulse {
+  0% { outline: 2px solid rgba(43, 91, 132, 0.65); outline-offset: 2px; }
+  60% { outline: 2px solid rgba(43, 91, 132, 0.28); outline-offset: 2px; }
+  100% { outline: 2px solid rgba(43, 91, 132, 0); outline-offset: 2px; }
+}
+
 .nhead {
   display: flex;
   align-items: center;
@@ -304,6 +314,7 @@
 .miniRead {
   font-size: 11.5px;
   color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
 }
 
 .presets button[aria-pressed='true'] {

@@ -109,8 +109,7 @@ def enrich_recognition(parsed: dict, material_id: str, metadata: dict):
     if source.exists():
         deck = Presentation(source)
         count = 0
-        vision_chart_calls = 0
-        from .chart_extract import MAX_CHART_CALLS_PER_DECK, extract_chart_from_image
+        from .chart_extract import extract_chart_from_image
         for number, slide in enumerate(deck.slides, 1):
             page = next((p for p in enriched.get('pages', []) if p['page_no']==number), None)
             if page is None:
@@ -177,8 +176,6 @@ def enrich_recognition(parsed: dict, material_id: str, metadata: dict):
                 # 把统计图表截图还原成标准 chart_data，直通下游 _chart_ispec 生成交互图表。
                 page_title = str(page.get('title') or '')
                 for pic in page_pictures:
-                    if vision_chart_calls >= MAX_CHART_CALLS_PER_DECK:
-                        break
                     eid = pic['element_id']
                     if eid in figure_scenes:
                         continue
@@ -187,7 +184,7 @@ def enrich_recognition(parsed: dict, material_id: str, metadata: dict):
                         continue
                     rec = evidence.get(eid) or {}
                     try:
-                        chart_data, used_call = extract_chart_from_image(
+                        chart_data, _ = extract_chart_from_image(
                             pic['blob'],
                             ocr_text=str(rec.get('text') or ''),
                             ocr_rows=rec.get('rows') or (),
@@ -196,8 +193,6 @@ def enrich_recognition(parsed: dict, material_id: str, metadata: dict):
                         )
                     except Exception:  # noqa: BLE001 - 视觉图表提取异常不得阻断其他识别
                         continue
-                    if used_call:
-                        vision_chart_calls += 1
                     if chart_data:
                         element['chart_data'] = chart_data
                         element['recognition_method'] = 'vision_chart'

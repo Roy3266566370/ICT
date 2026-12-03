@@ -86,11 +86,37 @@ test('aiCompose: 自动搭整套实验、过滤不兼容连线并按拓扑层级
   assert.equal(applied.addedNodeIds.length, 3);
   assert.equal(applied.addedWireCount, 2);
   assert.equal(applied.skippedWireCount, 1);
+  assert.equal(applied.skippedWires.length, 1);
+  assert.match(applied.skippedWires[0]?.reason ?? '', /端口类型不兼容/);
+  assert.match(applied.skippedWires[0]?.reason ?? '', /matrix2/);
   assert.equal(applied.doc.title, '弹簧与旋转演示');
 
-  // 拓扑层级排布：slider(x) < rotor(x) < fieldView(x)
+  // 紧凑三列：slider(x) < rotor(x) < fieldView(x)，列距不外扩
   const [nSlider, nRotor, nView] = applied.doc.nodes;
   assert.ok(nSlider!.x < nRotor!.x && nRotor!.x < nView!.x);
+  assert.ok(nRotor!.x - nSlider!.x <= 360);
+});
+
+test('aiCompose: 不兼容连线逐条给出结构化过滤原因', () => {
+  const plan: AiComposePlan = {
+    title: '过滤原因',
+    summary: '滑杆的标量不能接入能量表的质点输入',
+    add_nodes: [
+      { ref: 's1', type: 'slider', label: '速率', params: { v: 0.3 } },
+      { ref: 'm1', type: 'energyMeter' },
+    ],
+    wires: [
+      { from: 's1', fromPort: 'out', to: 'm1', toPort: 'in' },
+      { from: 's1', fromPort: 'out', to: 'm1', toPort: 'bogus' },
+    ],
+  };
+  const applied = applyComposePlan({ version: 1, title: '空白画布', zoom: 1, nodes: [], wires: [], strokes: [] },
+    plan, MOCK_DEFS, resolvePorts, createNode);
+  assert.equal(applied.addedWireCount, 0);
+  assert.equal(applied.skippedWireCount, 2);
+  const reasons = applied.skippedWires.map((wire) => wire.reason).join(' | ');
+  assert.match(reasons, /端口类型不兼容/);
+  assert.match(reasons, /缺少输入端口/);
 });
 
 test('aiCompose: 帮已有散落积木自动连线，并允许经过 delayRegister 的反馈环', () => {
