@@ -97,6 +97,18 @@ function LegacyWorkShareRedirect(): ReactElement {
   return <Navigate to={`/work-shares/${encodeURIComponent(shareId)}`} replace />;
 }
 
+/** 兼容验收方案中的旧课件分享路径 `/s/<share_id>`。 */
+function LegacyDeckShareRedirect(): ReactElement {
+  const {shareId = ''} = useParams();
+  return <Navigate to={`/p/${encodeURIComponent(shareId)}`} replace />;
+}
+
+/** 兼容验收方案中的创作者路径 `/creators/<user_id>`。 */
+function LegacyCreatorRedirect(): ReactElement {
+  const {userId = ''} = useParams();
+  return <Navigate to={`/u/${encodeURIComponent(userId)}`} replace />;
+}
+
 export const routes: RouteObject[] = [
   {
     path: '/',
@@ -124,6 +136,8 @@ export const routes: RouteObject[] = [
       { path: 'materials/:materialId/work', element: <MaterialDeckPage /> },
       { path: 'materials/:materialId/edit', element: <LegacyEditRedirect /> },
       { path: 'p/:shareId', element: <SharePage /> },
+      { path: 's/:shareId', element: <LegacyDeckShareRedirect /> },
+      { path: 'creators/:userId', element: <LegacyCreatorRedirect /> },
       { path: '*', element: <NotFoundPage /> },
     ],
   },

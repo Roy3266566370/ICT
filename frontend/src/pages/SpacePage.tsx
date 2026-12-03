@@ -38,7 +38,16 @@ import {
 } from '@/state/spacePreferences';
 import { SpacePublicWorks } from './space/SpacePublicWorks';
 import { SpaceCreatorCard } from './space/SpaceCreatorCard';
-import { findEarliestExpiry } from './space/spaceItems';
+import { SpaceCover } from './space/SpaceCard';
+import {
+  buildSpaceItems,
+  filterSpaceItems,
+  findEarliestExpiry,
+  relativeAssetTime,
+  SPACE_KIND_LABEL,
+  spaceItemHref,
+  type SpaceFilter,
+} from './space/spaceItems';
 import { CreatorPosterModal } from './space/SpaceModals';
 import {
   normalizePhone,
@@ -89,6 +98,76 @@ function remainingShort(expiry: string, now: number): string {
   if (hours >= 24) return `${Math.floor(hours / 24)} 天后清理`;
   if (hours >= 1) return `${hours} 小时后清理`;
   return `${Math.max(1, Math.ceil(ms / 60_000))} 分钟后清理`;
+}
+
+const LIBRARY_FILTERS: ReadonlyArray<{ id: SpaceFilter; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'material', label: '课件' },
+  { id: 'work', label: '作品' },
+  { id: 'block', label: '积木' },
+];
+
+function SpaceLibrary({
+  materials,
+  works,
+  blocks,
+  now,
+}: {
+  materials: readonly MaterialsListResponse['items'][number][];
+  works: readonly WorkSummary[];
+  blocks: readonly CustomBlockRecord[];
+  now: number;
+}): JSX.Element {
+  const [filter, setFilter] = useState<SpaceFilter>('all');
+  const items = useMemo(() => buildSpaceItems(materials, works, blocks), [materials, works, blocks]);
+  const visible = useMemo(() => filterSpaceItems(items, filter, ''), [items, filter]);
+
+  return (
+    <section className={`${styles.card} ${styles.bentoLibrary}`} aria-label="我的内容">
+      <div className={styles.cardPad}>
+        <div className={styles.libraryHead}>
+          <div>
+            <p className={`${styles.kicker} ${styles.kickerMuted}`}>MY LIBRARY · 我的内容</p>
+            <h3 className={styles.cardTitle}>课件、沙盘与积木，都在这里</h3>
+          </div>
+          <div className={styles.libraryFilters} role="group" aria-label="内容类型筛选">
+            {LIBRARY_FILTERS.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                aria-pressed={filter === entry.id}
+                className={filter === entry.id ? styles.libraryFilterActive : undefined}
+                onClick={() => setFilter(entry.id)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {visible.length === 0 ? (
+          <p className={styles.libraryEmpty}>
+            还没有{filter === 'all' ? '内容' : SPACE_KIND_LABEL[filter]}，上传课件或去定象坊搭一份作品吧。
+          </p>
+        ) : (
+          <div className={styles.libraryGrid}>
+            {visible.map((item) => (
+              <Link key={`${item.kind}:${item.id}`} className={styles.libraryCard} to={spaceItemHref(item)}>
+                <SpaceCover item={item} />
+                <div className={styles.libraryBody}>
+                  <strong title={item.title}>{item.title}</strong>
+                  <span>
+                    {SPACE_KIND_LABEL[item.kind]}
+                    {item.kind === 'material' ? ` · ${item.record.page_count} 页` : ''}
+                    {item.time ? ` · ${relativeAssetTime(item.time, now)}` : ''}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
 }
 
 function SpaceStudio({
@@ -568,6 +647,8 @@ function SpaceStudio({
           />
 
           {prefsSummaryCard}
+
+          <SpaceLibrary materials={materials} works={works} blocks={blocks} now={now} />
 
           <section className={`${styles.card} ${styles.bentoAssets}`} aria-label="个人资产与备份管家">
             <div className={styles.cardPad}>

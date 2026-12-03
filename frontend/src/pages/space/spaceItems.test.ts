@@ -18,6 +18,15 @@ test('全部内容按真实时间倒序混排，损坏日期排在末尾', () =>
   assert.equal(materialCoverUrl(sheet.material_id), '/api/v1/materials/one%2Fslide/renders/s01.png');
 });
 
+test('个人空间内容库同时保留课件与作品标题', () => {
+  const items = buildSpaceItems([sheet], [work], []);
+  assert.deepEqual(items.map(({ kind, title }) => [kind, title]), [
+    ['work', '向量作品'],
+    ['material', '线性代数'],
+  ]);
+  assert.deepEqual(filterSpaceItems(items, 'all', '线性').map(({ id }) => id), ['one/slide']);
+});
+
 test('继续上次按活页创建时间和作品更新时间选择', () => {
   assert.equal(pickContinueItem([], []), null);
   assert.equal(pickContinueItem([sheet], [])?.kind, 'material');

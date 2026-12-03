@@ -463,6 +463,10 @@
     right: 6px;
     bottom: 6px;
     padding: 0 3px;
+    max-width: calc(100% - 12px);
+  }
+  .helpGroup {
+    display: none;
   }
   .zoomGroup:hover .sliderReveal,
   .zoomGroup:focus-within .sliderReveal {
