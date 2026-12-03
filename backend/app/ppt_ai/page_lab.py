@@ -1308,6 +1308,8 @@ def generate_page_lab(
                     "program 必须同时响应 input.t 连续演化与 params 滑块调节（优先附带画布 drag-handle 拖动手柄）；"
                     "若 page.visual_figure_brief 存在或附带了原页截图，请忠实还原原页图示结构与联动机理；"
                     "严格按 output_contract 输出 JSON，保护除零和定义域，保留未舍入指标，并让主图充满舞台。"
+                    "注意：polyline/point/line/text/drag-handle 均采用画布像素坐标（0..720, 0..420），严禁直接填入 axes 数据域数值；"
+                    "在散点图上画拟合线请优先使用 scatter.fitLine 或先换算到 axes.box 像素坐标。"
                     "若有 previous_error，请按错误中的输入、位置和修复指令修改程序。"
                     "阶段名称和专业术语优先沿用课件原文；翻译时结合上下文，不确定含义时保留原词。"
                 ),

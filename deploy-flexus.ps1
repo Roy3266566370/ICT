@@ -177,6 +177,8 @@ with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         info = tarfile.TarInfo(name=rel)
         info.size = len(data)
         info.mode = 0o644
+        # 保留真实 mtime，避免相同字节数的 index.html 因 mtime=0 被 BuildKit 增量缓存误判为未修改
+        info.mtime = int(p.stat().st_mtime)
         tf.addfile(info, io.BytesIO(data))
 
 payload = buf.getvalue()

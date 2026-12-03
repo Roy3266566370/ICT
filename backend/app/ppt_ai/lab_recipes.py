@@ -886,22 +886,32 @@ def _airline_squeeze_params(_slots):
 def _build_airline_squeeze(_slots):
     return """function render(input) {
   var fuel=input.fuel, fare=input.fare, labor=input.labor, t=input.t;
-  var fuelCost=fuel*2.1, margin=fare-fuelCost-labor, sx=1.25;
+  var fuelCost=fuel*2.1, margin=fare-fuelCost-labor, sx=0.88;
+  var baseX=118;
   var bars=[
-    {id:'bar_fare',y:90,w:fare*sx,fill:'#2563eb'},
-    {id:'bar_fuel',y:170,w:fuelCost*sx,fill:'#b45309'},
-    {id:'bar_labor',y:250,w:labor*sx,fill:'#475569'},
-    {id:'bar_margin',y:330,w:Math.max(6,Math.abs(margin)*sx),fill:margin>=0?'#0f766e':'#dc2626'}
+    {id:'bar_fare',label:'平均票价',val:'$'+fare.toFixed(0),y:82,w:fare*sx,fill:'#2563eb',valColor:'#1d4ed8'},
+    {id:'bar_fuel',label:'燃油成本',val:'$'+fuelCost.toFixed(1),y:156,w:fuelCost*sx,fill:'#c4622d',valColor:'#9a3412'},
+    {id:'bar_labor',label:'人工成本',val:'$'+labor.toFixed(0),y:230,w:labor*sx,fill:'#475569',valColor:'#334155'},
+    {id:'bar_margin',label:'净利润',val:(margin>=0?'+$':'-$')+Math.abs(margin).toFixed(1),y:304,w:Math.max(8,Math.abs(margin)*sx),fill:margin>=0?'#0f766e':'#dc2626',valColor:margin>=0?'#0f766e':'#dc2626'}
   ];
-  var nodes=[];
+  var nodes=[
+    {id:'title_bar',type:'text',x:baseX,y:44,text:'单客收入与成本结构拆解（美元）',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},
+    {id:'baseline',type:'line',x1:baseX,y1:68,x2:baseX,y2:352,style:{stroke:'#94a3b8',strokeWidth:1.5}}
+  ];
   for (var i=0;i<bars.length;i++){
-    nodes.push({id:bars[i].id,type:'rect',x:110,y:bars[i].y,w:bars[i].w,h:34,style:{fill:bars[i].fill}});
+    var b=bars[i];
+    var bw=Math.min(405,Math.max(8,b.w));
+    nodes.push({id:b.id+'_lbl',type:'text',x:baseX-10,y:b.y+22,text:b.label,style:{fill:'#1e293b',fontSize:13,fontWeight:600,textAnchor:'end'}});
+    nodes.push({id:b.id,type:'rect',x:baseX+2,y:b.y,w:bw,h:34,style:{fill:b.fill}});
+    nodes.push({id:b.id+'_val',type:'text',x:baseX+bw+10,y:b.y+22,text:b.val,style:{fill:b.valColor,fontSize:13,fontWeight:700}});
   }
-  var col=Math.floor(t*7);
-  var bandX=560+col*14;
-  nodes.push({id:'year_band',type:'rect',x:bandX,y:66,w:14,h:330,style:{fill:'#dbeafe',opacity:0.7}});
-  nodes.push({id:'year_marker',type:'line',x1:bandX+7,y1:60,x2:bandX+7,y2:396,style:{stroke:'#0f172a',strokeWidth:2,dash:[6,4]}});
-  nodes.push({id:'readout',type:'text',x:110,y:400,text:'票价 '+fare+' - 燃油 '+fuelCost.toFixed(1)+' - 人工 '+labor+' = 利润 '+margin.toFixed(1)});
+  var col=Math.min(7,Math.floor(t*7.99));
+  var yr=2017+col;
+  var bandX=590+col*12;
+  nodes.push({id:'year_band',type:'rect',x:bandX,y:76,w:12,h:276,style:{fill:'#dbeafe',opacity:0.75}});
+  nodes.push({id:'year_marker',type:'line',x1:bandX+6,y1:68,x2:bandX+6,y2:354,style:{stroke:'#0f172a',strokeWidth:2,dash:[6,4]}});
+  nodes.push({id:'year_lbl',type:'text',x:Math.min(672,bandX+6),y:58,text:yr+'年',style:{fill:'#1e293b',fontSize:12,fontWeight:700,textAnchor:'middle'}});
+  nodes.push({id:'readout',type:'text',x:baseX,y:390,text:'票价 $'+fare.toFixed(0)+' − 燃油 $'+fuelCost.toFixed(1)+' − 人工 $'+labor.toFixed(0)+' = 利润 '+(margin>=0?'+$':'-$')+Math.abs(margin).toFixed(1),style:{fill:'#0f172a',fontSize:14,fontWeight:600}});
   return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{margin:margin},nodes:nodes};
 }"""
 

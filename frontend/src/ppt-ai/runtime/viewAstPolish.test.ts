@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeAutoFitTransform,
+  estimateTextWidth,
   isEchoedSourceText,
+  normalizeAxesDataSpace,
   normalizeTextOpacity,
   normalizeThemeColor,
   resolveTextCollisions,
@@ -69,6 +71,60 @@ describe('viewAstPolish 渲染层兜底', () => {
     assert.equal(rightUp.textAnchor, 'start');
     const leftDown = vectorLabelPlacement(100, 200, 30, 260);
     assert.equal(leftDown.textAnchor, 'end');
+  });
+
+  it('自动将混用 axes 数据域坐标的回归线、预测点与拖动手柄映射回像素坐标并防止中文右缘裁切', () => {
+    const rawNodes = [
+      { id: 'axes', type: 'axes', box: { x: 70, y: 55, w: 580, h: 310 }, x_min: 0, x_max: 2500, y_min: 0, y_max: 400 },
+      { id: 'fitline', type: 'polyline', points: [[0, 50], [2500, 350]] },
+      { id: 'predpoint', type: 'point', x: 2400, y: 338 },
+      { id: 'predlabel', type: 'text', x: 2410, y: 328, text: '预测: $338k', style: { fontSize: 14 } },
+      { id: 'readout', type: 'text', x: 70, y: 30, text: '面积: 2400 ft² 预测价格: $338k', style: { fontSize: 16 } },
+    ];
+    const rawHandles: DragHandleSpec[] = [{
+      type: 'drag-handle',
+      id: 'h1',
+      x: 2400,
+      y: 338,
+      xParam: 'size',
+      bounds: { xMin: 0, xMax: 2500, yMin: 0, yMax: 400 },
+      valueRange: { x: [300, 2400] },
+    }];
+    const { nodes, handles, mapped } = normalizeAxesDataSpace(rawNodes, rawHandles, 720, 420);
+    assert.equal(mapped, true);
+
+    const fitLine = nodes.find((n) => n.id === 'fitline') as { points: [number, number][] };
+    // 正斜率回归线在 SVG 像素坐标系中终点 y 必须小于起点 y（向上倾斜）
+    assert.ok(fitLine.points[1]![1] < fitLine.points[0]![1]);
+    assert.ok(fitLine.points[0]![0] === 70 && fitLine.points[1]![0] === 650);
+
+    const pt = nodes.find((n) => n.id === 'predpoint') as { x: number; y: number };
+    assert.ok(pt.x > 600 && pt.x < 650 && pt.y > 80 && pt.y < 140);
+
+    const readout = nodes.find((n) => n.id === 'readout') as { x: number; y: number };
+    assert.equal(readout.x, 70);
+    assert.equal(readout.y, 30);
+
+    // 映射后的标签与 CJK 宽度估算均应完全落在画布安全区内
+    const lbl = nodes.find((n) => n.id === 'predlabel') as { x: number; y: number; text: string };
+    const placed = resolveTextCollisions(
+      [{ id: 'predlabel', x: lbl.x, y: lbl.y, text: lbl.text, fontSize: 14, anchor: 'start' }],
+      720,
+      420,
+    ).get('predlabel')!;
+    assert.ok(placed.x + estimateTextWidth(lbl.text, 14) <= 720 - 12);
+
+    assert.equal(handles[0]!.bounds.xMin, 70);
+    assert.equal(handles[0]!.bounds.xMax, 650);
+  });
+
+  it('正常像素坐标系的 axes 图元不会被误映射', () => {
+    const rawNodes = [
+      { id: 'axes', type: 'axes', box: { x: 46, y: 62, w: 286, h: 284 }, x_min: -3, x_max: 3, y_min: -0.5, y_max: 2.5 },
+      { id: 'line', type: 'line', x1: 376, y1: 150, x2: 672, y2: 150 },
+    ];
+    const { mapped } = normalizeAxesDataSpace(rawNodes, [], 720, 420);
+    assert.equal(mapped, false);
   });
 });
 

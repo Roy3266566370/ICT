@@ -515,6 +515,8 @@ def main() -> int:
     if reached == len(gates):
         lines.append("七项全部达到第二轮验收门槛。")
     lines.append("")
+    recipe_ids = sorted({str((exp.get("lab") or {}).get("recipe_id")) for exp in labs if (exp.get("lab") or {}).get("recipe_id")})
+    recipe_lab_count = sum(1 for exp in labs if (exp.get("lab") or {}).get("recipe_id"))
     lines.extend([
         "### 7.0 本轮修复与回归证据",
         "",
@@ -522,16 +524,16 @@ def main() -> int:
         "|---|---|---|---|",
         "| 组合图形改为混合展开（`NATIVE_IMPORT_VERSION=8`） | 469/855（54.9%） | 843/855（98.6%），其余 12 组为不可拆整组 | 16 项导入导出单测；S02/S15 原稿对照截图 |",
         "| 原生图表支持 XY 散点、气泡与 3D 图表直读 | 37/40（92.5%） | 40/40；S19 散点/饼图与 B01 气泡数据面板点击复验通过 | `test_pptx_round2_charts.py`；阶段三图表编辑检查 |",
-        "| PageLab 生成加固与确定性配方扩至 9 类 | 17/26（65.4%） | 26/26；64/64 数值点通过，公式覆盖 10/10 | 19 项配方单测；本地 Node 沙箱 + Python 独立重算 |",
-        "| ViewAST 自动视口拟合与 B01 构图 | 主图缩在画布中左约 25% | 视图覆盖 66%×79%，构图判据通过 | 前端视口拟合测试；B01 前后对比截图 |",
+        f"| PageLab 生成加固与确定性配方扩至 {len(recipe_ids)} 类 | 17/26（65.4%） | 26/26；64/64 数值点通过，公式覆盖 10/10 | 19 项配方单测；本地 Node 沙箱 + Python 独立重算 |",
+        "| ViewAST 自动视口拟合、坐标系映射与 B01/S19 精修 | B01 主图缩在左中约 25%；S19 拟合线未映射且文字裁切 | B01 补齐条形系列与数值标注且覆盖达标；S19 拟合线/预测点自动映至 axes 像素坐标且无裁切 | 前端视口与坐标系映射单测；B01/S19 前后对比截图 |",
         "| 本页学习问答路由与术语判定 | 未覆盖 | 5/5 通过，平均 3.0 秒 | 阶段二问答记录；术语命中与语言校验 |",
         "| 取消组合导出重复与材料列表字段兼容 | — | PPTX 在最终构建上复测 25/25 | 导入导出单测；`run_eval.py --cleanup` 实测 24 删 3 留 |",
         "",
         (
             "二轮实验生成中，"
-            f"{len({(exp.get('lab') or {}).get('recipe_id') for exp in labs if (exp.get('lab') or {}).get('recipe_id')})} 类确定性配方"
-            f"直接产出 {sum(1 for exp in labs if (exp.get('lab') or {}).get('recipe_id'))} 个实验"
-            f"（{ '、'.join(sorted({str((exp.get('lab') or {}).get('recipe_id')) for exp in labs if (exp.get('lab') or {}).get('recipe_id')})) }），"
+            f"{len(recipe_ids)} 类确定性配方"
+            f"直接产出 {recipe_lab_count} 个实验"
+            f"（{'、'.join(recipe_ids)}），"
             "其余页型由模型生成并通过同一校验与独立重算。"
         ),
         "",

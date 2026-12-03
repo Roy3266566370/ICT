@@ -176,6 +176,199 @@ function numVal(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+/** 估算混合中英文标签宽度，避免中文字符按 ASCII 系数低估导致画布右缘裁切。 */
+export function estimateTextWidth(text: string, fontSize: number): number {
+  let width = 0;
+  for (const ch of text) {
+    width += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? fontSize * 1.05 : fontSize * 0.62;
+  }
+  return Math.max(18, width);
+}
+
+interface AxesDomain {
+  box: { x: number; y: number; w: number; h: number };
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
+function extractSingleAxesDomain(nodes: readonly Record<string, unknown>[]): AxesDomain | null {
+  const axesNodes = nodes.filter((n) => n.type === 'axes');
+  if (axesNodes.length !== 1) return null;
+  const ax = axesNodes[0]!;
+  const boxRaw = ax.box && typeof ax.box === 'object' && !Array.isArray(ax.box)
+    ? (ax.box as Record<string, unknown>)
+    : null;
+  if (!boxRaw) return null;
+  const bx = numVal(boxRaw.x, NaN);
+  const by = numVal(boxRaw.y, NaN);
+  const bw = numVal(boxRaw.w, NaN);
+  const bh = numVal(boxRaw.h, NaN);
+  const xMin = numVal(ax.x_min, NaN);
+  const xMax = numVal(ax.x_max, NaN);
+  const yMin = numVal(ax.y_min, NaN);
+  const yMax = numVal(ax.y_max, NaN);
+  if (![bx, by, bw, bh, xMin, xMax, yMin, yMax].every(Number.isFinite)) return null;
+  if (bw <= 20 || bh <= 20 || xMax <= xMin || yMax <= yMin) return null;
+  return { box: { x: bx, y: by, w: bw, h: bh }, xMin, xMax, yMin, yMax };
+}
+
+/**
+ * 兜底修正模型混用坐标系的问题：
+ * 当画布存在单个 axes 图元，且叠放的 polyline/point/line/text/drag-handle 误填入数据域坐标
+ * （例如 x=2400 超出 720px 画布但落入 axes.x_min..x_max 内）时，自动按 axes.box 映射回 SVG 像素坐标并翻转 y 轴。
+ */
+export function normalizeAxesDataSpace<H extends {
+  x: number;
+  y: number;
+  bounds: { xMin: number; xMax: number; yMin: number; yMax: number };
+}>(
+  nodes: readonly Record<string, unknown>[],
+  handles: readonly H[],
+  width: number,
+  height: number,
+): { nodes: Record<string, unknown>[]; handles: H[]; mapped: boolean } {
+  const domain = extractSingleAxesDomain(nodes);
+  if (!domain) return { nodes: [...nodes], handles: [...handles], mapped: false };
+
+  const { box, xMin, xMax, yMin, yMax } = domain;
+  const xSpan = xMax - xMin;
+  const ySpan = yMax - yMin;
+  const xTol = Math.max(1e-6, xSpan * 0.05);
+  const yTol = Math.max(1e-6, ySpan * 0.05);
+
+  const inDomain = (x: number, y: number) =>
+    x >= xMin - xTol && x <= xMax + xTol && y >= yMin - yTol && y <= yMax + yTol;
+  const outsideStage = (x: number, y: number) =>
+    x < -10 || x > width + 10 || y < -10 || y > height + 10;
+
+  let triggered = false;
+  for (const n of nodes) {
+    if (n.box) continue;
+    const t = typeof n.type === 'string' ? n.type : '';
+    if (t === 'point') {
+      const x = numVal(n.x, NaN);
+      const y = numVal(n.y, NaN);
+      if (Number.isFinite(x) && Number.isFinite(y) && outsideStage(x, y) && inDomain(x, y)) {
+        triggered = true;
+        break;
+      }
+    } else if (t === 'polyline' || t === 'polygon') {
+      const pts = Array.isArray(n.points) ? n.points : [];
+      for (const pt of pts) {
+        if (Array.isArray(pt) && typeof pt[0] === 'number' && typeof pt[1] === 'number') {
+          if (outsideStage(pt[0], pt[1]) && inDomain(pt[0], pt[1])) {
+            triggered = true;
+            break;
+          }
+        }
+      }
+      if (triggered) break;
+    } else if (t === 'line') {
+      const x1 = numVal(n.x1, NaN), y1 = numVal(n.y1, NaN), x2 = numVal(n.x2, NaN), y2 = numVal(n.y2, NaN);
+      if ([x1, y1, x2, y2].every(Number.isFinite) &&
+        ((outsideStage(x1, y1) && inDomain(x1, y1)) || (outsideStage(x2, y2) && inDomain(x2, y2)))) {
+        triggered = true;
+        break;
+      }
+    }
+  }
+  if (!triggered && (xMax > width + 10 || yMax > height + 10)) {
+    for (const h of handles) {
+      if (
+        (outsideStage(h.x, h.y) && inDomain(h.x, h.y)) ||
+        (Math.abs(h.bounds.xMax - xMax) < xTol && Math.abs(h.bounds.xMin - xMin) < xTol)
+      ) {
+        triggered = true;
+        break;
+      }
+    }
+  }
+  if (!triggered) return { nodes: [...nodes], handles: [...handles], mapped: false };
+
+  const mapX = (dx: number) => box.x + ((dx - xMin) / xSpan) * box.w;
+  const mapY = (dy: number) => box.y + ((yMax - dy) / ySpan) * box.h;
+
+  // 记录被映射的数据点，用于同步修正紧贴该数据点的文字偏移标注（如 predlabel: x=px+10, y=py-10）
+  const mappedPoints: Array<{ rawX: number; rawY: number; px: number; py: number }> = [];
+  for (const n of nodes) {
+    if (n.type === 'point' && !n.box) {
+      const x = numVal(n.x, NaN);
+      const y = numVal(n.y, NaN);
+      if (Number.isFinite(x) && Number.isFinite(y) && inDomain(x, y)) {
+        mappedPoints.push({ rawX: x, rawY: y, px: mapX(x), py: mapY(y) });
+      }
+    }
+  }
+
+  const nextNodes = nodes.map((n) => {
+    if (n.box) return n;
+    const t = typeof n.type === 'string' ? n.type : '';
+    if (t === 'point') {
+      const x = numVal(n.x, NaN);
+      const y = numVal(n.y, NaN);
+      if (Number.isFinite(x) && Number.isFinite(y) && inDomain(x, y)) {
+        return { ...n, x: mapX(x), y: mapY(y) };
+      }
+      return n;
+    }
+    if (t === 'polyline' || t === 'polygon') {
+      const pts = Array.isArray(n.points) ? n.points : [];
+      const validPts = pts.filter(
+        (pt): pt is [number, number] => Array.isArray(pt) && typeof pt[0] === 'number' && typeof pt[1] === 'number',
+      );
+      if (validPts.length > 0 && validPts.every(([x, y]) => inDomain(x, y))) {
+        return { ...n, points: validPts.map(([x, y]) => [mapX(x), mapY(y)]) };
+      }
+      return n;
+    }
+    if (t === 'line') {
+      const x1 = numVal(n.x1, NaN), y1 = numVal(n.y1, NaN), x2 = numVal(n.x2, NaN), y2 = numVal(n.y2, NaN);
+      if ([x1, y1, x2, y2].every(Number.isFinite) && inDomain(x1, y1) && inDomain(x2, y2)) {
+        return { ...n, x1: mapX(x1), y1: mapY(y1), x2: mapX(x2), y2: mapY(y2) };
+      }
+      return n;
+    }
+    if (t === 'text') {
+      const x = numVal(n.x, NaN);
+      const y = numVal(n.y, NaN);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return n;
+      for (const pt of mappedPoints) {
+        if (Math.abs(x - pt.rawX) <= Math.max(40, xSpan * 0.04) && Math.abs(y - pt.rawY) <= Math.max(40, ySpan * 0.08)) {
+          return { ...n, x: pt.px + (x - pt.rawX), y: pt.py + (y - pt.rawY) };
+        }
+      }
+      if (outsideStage(x, y) && inDomain(x, y)) {
+        return { ...n, x: mapX(x), y: mapY(y) };
+      }
+    }
+    return n;
+  });
+
+  const nextHandles = handles.map((h) => {
+    const matchBounds =
+      Math.abs(h.bounds.xMax - xMax) < xTol &&
+      Math.abs(h.bounds.xMin - xMin) < xTol;
+    if (matchBounds || (outsideStage(h.x, h.y) && inDomain(h.x, h.y))) {
+      return {
+        ...h,
+        x: mapX(h.x),
+        y: mapY(h.y),
+        bounds: {
+          xMin: box.x,
+          xMax: box.x + box.w,
+          yMin: box.y,
+          yMax: box.y + box.h,
+        },
+      };
+    }
+    return h;
+  });
+
+  return { nodes: nextNodes, handles: nextHandles, mapped: true };
+}
+
 function walkNodeBounds(
   node: Record<string, unknown>,
   box: BoundingBox,
@@ -258,7 +451,7 @@ function walkNodeBounds(
     const text = typeof node.text === 'string' ? node.text : '';
     const style = (node.style && typeof node.style === 'object' ? node.style : {}) as Record<string, unknown>;
     const fontSize = numVal(style.fontSize, 13);
-    const estWidth = Math.min(280, Math.max(16, text.length * fontSize * 0.65));
+    const estWidth = Math.min(340, estimateTextWidth(text, fontSize));
     const anchor = typeof style.textAnchor === 'string' ? style.textAnchor : 'start';
     const left = anchor === 'middle' ? x - estWidth / 2 : anchor === 'end' ? x - estWidth : x;
     expandBox(box, left, y - fontSize);
@@ -379,7 +572,7 @@ export function resolveTextCollisions(
     a.x < b.x + b.w + 4 && a.x + a.w + 4 > b.x && a.y < b.y + b.h + 2 && a.y + a.h + 2 > b.y;
 
   for (const item of items) {
-    const estW = Math.max(18, item.text.length * item.fontSize * 0.62);
+    const estW = estimateTextWidth(item.text, item.fontSize);
     const estH = item.fontSize * 1.25;
     let curX = item.x;
     let curY = item.y;
@@ -393,8 +586,8 @@ export function resolveTextCollisions(
     if (rect.x < 10) {
       curX += 10 - rect.x;
       rect = toRect(curX, curY, estW, estH, item.anchor);
-    } else if (rect.x + rect.w > width - 10) {
-      curX -= rect.x + rect.w - (width - 10);
+    } else if (rect.x + rect.w > width - 14) {
+      curX -= rect.x + rect.w - (width - 14);
       rect = toRect(curX, curY, estW, estH, item.anchor);
     }
 

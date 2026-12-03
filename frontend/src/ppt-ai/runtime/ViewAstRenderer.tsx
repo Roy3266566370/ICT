@@ -6,6 +6,7 @@ import {
   computeAutoFitTransform,
   isEchoedSourceText,
   LAB_THEME,
+  normalizeAxesDataSpace,
   normalizeTextOpacity,
   normalizeThemeColor,
   resolveTextCollisions,
@@ -401,7 +402,7 @@ export function ViewAstRenderer({
   const [dragReadout, setDragReadout] = useState<{ handleId: string; text: string; clamped: boolean } | null>(null);
 
   const errors = useMemo(() => validateViewAst(ast, bindings), [ast, bindings]);
-  const dragHandles = useMemo(() => extractDragHandles(ast), [ast]);
+  const rawDragHandles = useMemo(() => extractDragHandles(ast), [ast]);
 
   const width = num(ast.width, 720);
   const height = num(ast.height, 420);
@@ -414,16 +415,18 @@ export function ViewAstRenderer({
     [ast.nodes],
   );
 
-  // 渲染层兜底 1：过滤复刻的原稿标题/大段正文文字
-  const nodes = useMemo(() => {
-    if (!sourceTexts.length) return rawNodes;
-    return rawNodes.filter((node) => {
-      if (node.type === 'text' && typeof node.text === 'string') {
-        return !isEchoedSourceText(node.text, sourceTexts);
-      }
-      return true;
-    });
-  }, [rawNodes, sourceTexts]);
+  // 渲染层兜底 1：过滤复刻的原稿标题/大段正文文字 + 修正混用 axes 数据域坐标的叠放图元
+  const { nodes, handles: dragHandles } = useMemo(() => {
+    const filtered = !sourceTexts.length
+      ? rawNodes
+      : rawNodes.filter((node) => {
+          if (node.type === 'text' && typeof node.text === 'string') {
+            return !isEchoedSourceText(node.text, sourceTexts);
+          }
+          return true;
+        });
+    return normalizeAxesDataSpace(filtered, rawDragHandles, width, height);
+  }, [rawNodes, rawDragHandles, sourceTexts, width, height]);
 
   // 渲染层兜底 2：安全区自动等比缩放与居中
   const fit = useMemo(() => computeAutoFitTransform(nodes, width, height, 20), [nodes, width, height]);
