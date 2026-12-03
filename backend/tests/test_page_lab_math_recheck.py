@@ -131,6 +131,19 @@ def test_lagrange_recipe_rechecks_polynomial_at_fixed_nodes():
     assert result["verification"]["deterministic_recheck"]["status"] == "passed"
 
 
+@pytest.mark.parametrize("page_text, recipe_id", [
+    ("反证：若不唯一，另一个 n 阶多项式 Ln(x) 也满足 Ln(xi)=yi。Qn 有 n+1 个不同的零点。",
+     "interpolation_uniqueness"),
+    ("Find F(ω) for the causal signal f(t) = e^(-at)u(t). When a > 0, F(ω) = 1/(a+jω).",
+     "causal_exponential_fourier"),
+])
+def test_deterministic_recipes_for_proof_and_fourier(page_text, recipe_id):
+    result = lab.generate_page_lab({"page_no": 3, "page_text": page_text},
+                                   client=SimpleNamespace(available=lambda: False))
+    assert result["recipe_id"] == recipe_id
+    assert result["verification"]["deterministic_recheck"]["status"] == "passed"
+
+
 def test_generation_without_math_checks_uses_contract_only():
     class Client:
         settings = SimpleNamespace(llm_model="test")

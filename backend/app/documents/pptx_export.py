@@ -642,22 +642,19 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
 
     # Automatic vectorisation may replace a group with editable children.
     nodes_by_source={node.get('source_shape_id'):node for node in page['nodes'] if node.get('source_shape_id')}
-    expanded_groups={}
-    for node in page['nodes']:
-        if node.get('group_id') and node.get('figure_provenance')=='native':
-            expanded_groups.setdefault(node['group_id'],[]).append(node)
     untouched_group_members={}
     for shape in by_id.values():
         if shape.shape_type!=MSO_SHAPE_TYPE.GROUP or shape.shape_id in nodes_by_source:
             continue
         try:
-            children=expanded_groups.get(f'grp_{shape.shape_id}') or [
-                nodes_by_source.get(number) for number in native_children(shape)]
+            children=[node for number in native_children(shape)
+                      if (node:=nodes_by_source.get(number)) and node.get('figure_provenance')=='native']
         except ValueError:
             continue
-        if not children or not all(n and n.get('figure_provenance')=='native' for n in children):
+        if not children:
             continue
-        if any(_changed(node) for node in children):
+        group_id=f'grp_{shape.shape_id}'
+        if any(_changed(node) or node.get('group_id',group_id)!=group_id for node in children):
             shape._element.getparent().remove(shape._element)
         else:
             untouched_group_members.update({node['id']:shape._element for node in children})

@@ -162,6 +162,12 @@ def test_mixed_group_expands_with_slide_render(tmp_path, monkeypatch):
     from io import BytesIO
     assert len(Presentation(BytesIO(exported)).slides[0].shapes) == 3
 
+    label['x'] = label['base_x']
+    for node in page['nodes']:
+        node['group_id'] = None
+    ungrouped = Presentation(BytesIO(pptx_export.export_pptx('mixed', source, document)))
+    assert [shape.shape_type.name for shape in ungrouped.slides[0].shapes] == ['TEXT_BOX', 'PICTURE', 'PICTURE']
+
 
 def test_linear_algebra_slide_two_matrix_group_is_editable():
     from app.documents.pptx_export import _update_slide

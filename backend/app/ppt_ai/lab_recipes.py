@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 import re
+import unicodedata
 import threading
 from typing import Any, Callable, Mapping
 
@@ -664,7 +665,96 @@ def _build_lagrange_program(_slots):
 }"""
 
 
+def _interpolation_uniqueness_params(_slots):
+    return [{"id": "n", "label": "多项式的次数上界 n", "min": 1, "max": 6, "step": 1, "default": 3}]
+
+
+def _build_interpolation_uniqueness(_slots):
+    return """function render(input) {
+  var n = input.n, nodes = [
+    {id:'axis',type:'line',x1:88,y1:120,x2:632,y2:120,style:{stroke:'#94a3b8'}},
+    {id:'bound',type:'rect',x:120,y:210,w:n*66,h:36,style:{fill:'#475569'}},
+    {id:'required',type:'rect',x:120,y:310,w:(n+1)*66*input.t,h:36,style:{fill:'#0f766e'}},
+    {id:'bound_label',type:'text',x:120,y:196,text:'非零多项式最多 '+n+' 个不同零点'},
+    {id:'required_label',type:'text',x:120,y:296,text:'在插值节点处相合，差多项式需要 '+(n+1)+' 个零点'}
+  ];
+  for (var i=0; i<=n; i++) {
+    nodes.push({id:'zero'+i,type:'circle',cx:90+i*540/n,cy:120,r:7,
+      style:{fill:i/n<=input.t?'#0f766e':'#cbd5e1'}});
+  }
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],nodes:nodes,
+    metrics:{required_zeros:n+1,degree_bound:n}};
+}"""
+
+
+def _causal_fourier_params(_slots):
+    return [
+        {"id": "a", "label": "衰减系数 a", "min": 0.5, "max": 4, "step": 0.1, "default": 2},
+        {"id": "omega", "label": "扫描频率上限 ω", "min": 1, "max": 6, "step": 0.1, "default": 4},
+    ]
+
+
+def _build_causal_fourier(_slots):
+    return """function render(input) {
+  var a=input.a, w=input.omega*input.t, mag=1/Math.sqrt(a*a+w*w);
+  var timeBox={x:46,y:62,w:286,h:284}, spectrumBox={x:376,y:62,w:296,h:284};
+  var time={box:timeBox,x_min:0,x_max:6,y_min:0,y_max:1.1};
+  var frequency={box:spectrumBox,x_min:-6,x_max:6,y_min:0,y_max:2.1};
+  var signal=[], spectrum=[];
+  for(var i=0;i<=60;i++){
+    var x=i/10, omega=-6+i/5;
+    signal.push([x,Math.exp(-a*x)]);
+    spectrum.push([omega,1/Math.sqrt(a*a+omega*omega)]);
+  }
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],
+    metrics:{magnitude:mag,phase:-Math.atan(w/a)},nodes:[
+      Object.assign({},time,{id:'time_axis',type:'axes',x_label:'t',y_label:'f(t)'}),
+      Object.assign({},time,{id:'decay',type:'function-plot',points:signal,color:'#0f766e'}),
+      Object.assign({},frequency,{id:'frequency_axis',type:'axes',x_label:'ω',y_label:'|F(ω)|'}),
+      Object.assign({},frequency,{id:'magnitude',type:'function-plot',points:spectrum,color:'#2563eb'}),
+      Object.assign({},frequency,{id:'scan',type:'scatter',points:[[w,mag]],color:'#b45309'}),
+      {id:'readout',type:'text',x:375,y:380,text:'ω = '+w.toFixed(2)+'，|F(ω)| = '+mag.toFixed(3)}
+    ]};
+}"""
+
+
 RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
+    RecipeSpec(
+        id="interpolation_uniqueness",
+        discipline="numerical_analysis",
+        default_title="插值多项式的唯一性",
+        default_summary="对比差多项式的次数上界与插值节点强制产生的零点数。",
+        keywords=("若不唯一", "个不同的零点"),
+        formula_hints=("qn", "ln(xi)"),
+        params_factory=_interpolation_uniqueness_params,
+        presets=(),
+        timeline={"duration_s": 5, "stops": [{"t": 0, "label": "确定次数上界"}, {"t": 1, "label": "数完插值节点"}]},
+        explain=("两个插值多项式在所有节点相等，所以差多项式在这些节点为零。", "所需零点数超过次数上界，因此差多项式恒为零。"),
+        math_checks=(
+            {"key": "required_zeros", "formula": "n+1", "source": "差多项式在 n+1 个互异插值节点处为零"},
+            {"key": "degree_bound", "formula": "n", "source": "两插值多项式的次数均不超过 n"},
+        ),
+        program_builder=_build_interpolation_uniqueness,
+        priority=15,
+    ),
+    RecipeSpec(
+        id="causal_exponential_fourier",
+        discipline="signal_processing",
+        default_title="因果指数信号的傅里叶变换",
+        default_summary="改变时间域衰减速度，沿频率轴扫描复频谱的幅值与相位。",
+        keywords=("causal", "因果指数信号"),
+        formula_hints=("u(t)", "𝑢(𝑡)", "a+jω"),
+        params_factory=_causal_fourier_params,
+        presets=(),
+        timeline={"duration_s": 6, "stops": [{"t": 0, "label": "从零频率开始"}, {"t": 1, "label": "扫描至指定频率"}]},
+        explain=("a 必须大于零，时域信号才随时间衰减。", "幅值关于频率为偶函数，相位为奇函数。"),
+        math_checks=(
+            {"key": "magnitude", "formula": "1/sqrt(a^2+(omega*t)^2)", "source": "|F(ω)|=1/√(a²+ω²)"},
+            {"key": "phase", "formula": "-atan(omega*t/a)", "source": "∠F(ω)=-arctan(ω/a)"},
+        ),
+        program_builder=_build_causal_fourier,
+        priority=14,
+    ),
     RecipeSpec(
         id="lagrange_interpolation",
         discipline="numerical_analysis",
@@ -1007,6 +1097,12 @@ def route_page_recipe(
     hint_discipline = str((deck_hint or {}).get("discipline") or "")
 
     for spec in RECIPE_CATALOG:
+        if spec.id == "causal_exponential_fourier":
+            signal = re.sub(r"\s+", "", unicodedata.normalize("NFKC", body_low))
+            if not re.search(r"e\^?\(?[-−][\da-z.]*t\)?u\(t\)", signal) and "因果指数信号" not in signal:
+                continue
+        if spec.id == "interpolation_uniqueness" and not all(cue in body_low for cue in spec.keywords):
+            continue
         score = 0.0
         signals: list[str] = []
         for kw in spec.keywords:
