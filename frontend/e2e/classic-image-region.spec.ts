@@ -73,10 +73,23 @@ test('canvas select, unlock, erase and extract honor transparency and undo',asyn
   const click=async (x:number,y:number,button:'left'|'right'='left')=>{
     const at=await coords(x,y);await page.mouse.click(at.x,at.y,{button});
   };
-  const draw=async ()=>{
-    const start=await coords(314,224),end=await coords(426,306);
+  const draw=async (reverse=false)=>{
+    const topLeft=await coords(314,224),bottomRight=await coords(426,306);
+    const [start,end]=reverse?[bottomRight,topLeft]:[topLeft,bottomRight];
+    const outline=canvas.locator('[class*="drawBox"]');
+    const checkBounds=async ()=>{
+      await expect(outline).toBeVisible();
+      const bounds=(await outline.boundingBox())!;
+      expect(Math.abs(bounds.x-topLeft.x)).toBeLessThan(2);
+      expect(Math.abs(bounds.y-topLeft.y)).toBeLessThan(2);
+      expect(Math.abs(bounds.x+bounds.width-bottomRight.x)).toBeLessThan(2);
+      expect(Math.abs(bounds.y+bounds.height-bottomRight.y)).toBeLessThan(2);
+    };
     await page.mouse.move(start.x,start.y);await page.mouse.down();
-    await page.mouse.move(end.x,end.y,{steps:7});await page.mouse.up();
+    await page.mouse.move(end.x,end.y,{steps:7});
+    await checkBounds();
+    await page.mouse.up();
+    await checkBounds();
   };
 
   await click(170,150);
@@ -98,7 +111,7 @@ test('canvas select, unlock, erase and extract honor transparency and undo',asyn
   await page.keyboard.press('Control+z');
   await expect(background).toHaveAttribute('data-locked','true');
 
-  await region.click();await draw();
+  await region.click();await draw(true);
   await page.getByRole('button',{name:'抹除该区域',exact:true}).click();
   await expect(repair).toBeVisible();
   expect(await centerPixel(repair)).toEqual([18,52,86,255]);

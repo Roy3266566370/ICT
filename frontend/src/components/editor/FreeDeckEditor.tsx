@@ -989,7 +989,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   };
   const sourceFor=(candidate:typeof page)=>candidate.source_page_no===null?undefined:
     material.slides.find(slide=>slide.page_no===(candidate.source_page_no??candidate.page_no));
-  const regionDisplay=regionMode?(drawBox??regionBox):null;
+  const drawOutline=drawBox??(regionMode?regionBox:null);
 
   return <div ref={editorRoot} className={styles.editor} data-free-editor>
     <div className={styles.toolbar} role="toolbar" aria-label="编辑与插入">
@@ -1165,11 +1165,11 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                       workshopActive={!!primary&&activeWorkshopId===primary.id}
                       onWorkshopToggle={primary?.type==='workshop_plugin'?()=>setActiveWorkshopId(current=>current===primary.id?null:primary.id):undefined}
                       onWorkshopFill={primary?.type==='workshop_plugin'?fillWorkshopPlugin:undefined}/>}
-                  {drawBox&&!regionMode&&<div className={styles.drawBox} style={{...drawBox,borderWidth:1/scale}}/>}
-                  {regionDisplay&&<div className={styles.drawBox} style={{...regionDisplay,borderWidth:1/scale}}>
-                    <span className={styles.regionSize} style={{transform:`scale(${1/scale})`}}>
-                      {Math.round(regionDisplay.width)} × {Math.round(regionDisplay.height)}
-                    </span>
+                  {drawOutline&&<div className={styles.drawBox} style={{left:drawOutline.x,top:drawOutline.y,
+                    width:drawOutline.width,height:drawOutline.height,borderWidth:1/scale}}>
+                    {regionMode&&<span className={styles.regionSize} style={{transform:`scale(${1/scale})`}}>
+                      {Math.round(drawOutline.width)} × {Math.round(drawOutline.height)}
+                    </span>}
                   </div>}
                   {regionBox&&<div className={styles.regionActions} data-region-actions data-editor-control role="group" aria-label="选框操作" aria-busy={regionBusy}
                     style={{left:Math.max(0,Math.min(regionBox.x,page.width-252/scale)),
