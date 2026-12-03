@@ -718,7 +718,333 @@ def _build_causal_fourier(_slots):
 }"""
 
 
+def _newton_params(_slots):
+    return [
+        {"id": "mass", "label": "物体质量 m", "min": 0.5, "max": 5, "step": 0.5, "default": 2, "unit": "kg"},
+        {"id": "force", "label": "水平拉力 F", "min": 1, "max": 20, "step": 1, "default": 6, "unit": "N"},
+    ]
+
+
+def _build_newton_second_law(_slots):
+    return """function render(input) {
+  var m=input.mass, F=input.force, t=input.t;
+  var a=F/m, v=a*t, s=0.5*a*t*t;
+  var plot={box:{x:76,y:60,w:560,h:230},x_min:0,x_max:1,y_min:0,y_max:45};
+  var pts=[];
+  for (var i=0;i<=20;i++){var tt=i/20; pts.push([tt,a*tt]);}
+  var frac=Math.min(1, s/20);
+  var bx=100+frac*470;
+  var forceLen=20+120*(F/20);
+  var vLen=10+110*(v/45);
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{accel:a,velocity:v},nodes:[
+    Object.assign({},plot,{id:'v_axes',type:'axes',x_label:'归一化时间',y_label:'速度 v (m/s)'}),
+    Object.assign({},plot,{id:'v_line',type:'function-plot',points:pts,color:'#2563eb'}),
+    Object.assign({},plot,{id:'v_probe',type:'scatter',points:[[t,v]],color:'#b45309'}),
+    {id:'track',type:'line',x1:96,y1:340,x2:640,y2:340,style:{stroke:'#94a3b8',strokeWidth:4}},
+    {id:'block',type:'rect',x:bx,y:300,w:44,h:40,style:{fill:'#475569'}},
+    {id:'force',type:'arrow',x1:bx+44,y1:318,x2:bx+44+forceLen,y2:318,label:'F',style:{stroke:'#dc2626',strokeWidth:3}},
+    {id:'velocity',type:'arrow',x1:bx+22,y1:270,x2:bx+22+vLen,y2:270,label:'v',style:{stroke:'#2563eb',strokeWidth:3}},
+    {id:'readout',type:'text',x:96,y:392,text:'a = F/m = '+a.toFixed(2)+' m/s²，v = '+v.toFixed(2)+' m/s'}
+  ]};
+}"""
+
+
+def _mod8_counter_params(_slots):
+    return [
+        {"id": "dir", "label": "方向 X（0 加法 / 1 减法）", "min": 0, "max": 1, "step": 1, "default": 0},
+        {"id": "q0", "label": "初始状态 Q", "min": 0, "max": 7, "step": 1, "default": 0},
+    ]
+
+
+def _build_mod8_counter(_slots):
+    return """function render(input) {
+  var dir=input.dir, t=input.t;
+  var steps=Math.min(8, Math.round(t*8));
+  var raw=input.q0+steps*(1-2*dir), state=((raw%8)+8)%8;
+  var nodes=[];
+  for (var i=0;i<3;i++){
+    var bit=(state>>(2-i))&1;
+    nodes.push({id:'ff'+i,type:'rect',x:150+i*160,y:96,w:120,h:86,style:{fill:bit?'#0f766e':'#e2e8f0',stroke:'#475569'}});
+    nodes.push({id:'ff_label'+i,type:'text',x:210+i*160,y:84,text:'Q'+(2-i),style:{textAnchor:'middle'}});
+  }
+  for (var j=0;j<8;j++){
+    nodes.push({id:'pulse'+j,type:'circle',cx:120+j*68,cy:290,r:13,style:{fill:j<steps?'#2563eb':'#e2e8f0',stroke:'#64748b'}});
+  }
+  nodes.push({id:'pulse_bar',type:'rect',x:104,y:250,w:Math.max(8,steps*68),h:12,style:{fill:'#93c5fd'}});
+  nodes.push({id:'z_lamp',type:'circle',cx:600,cy:150,r:26,style:{fill:((state===0&&dir===0)||(state===7&&dir===1))?'#dc2626':'#e2e8f0',stroke:'#475569'}});
+  nodes.push({id:'readout',type:'text',x:104,y:352,text:'状态 = '+state+'，方向 = '+(dir===0?'加法':'减法')+'，脉冲 = '+steps});
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{state:state,pulses:steps},nodes:nodes};
+}"""
+
+
+def _sequence_lock_params(_slots):
+    return [{"id": "err", "label": "错误输入插入步（0 表示无错误）", "min": 0, "max": 3, "step": 1, "default": 0}]
+
+
+def _build_sequence_lock(_slots):
+    return """function render(input) {
+  var err=input.err, t=input.t;
+  var steps=Math.min(3, Math.floor(t*3.999));
+  var idx = steps<=1 ? 0 : (steps===2 ? 1 : 2);
+  if (err>0 && steps>=err) idx=3;
+  var unlock = (idx===2 && err===0) ? 1 : 0;
+  var names=['R','B','C','E'];
+  var colors=['#e2e8f0','#e2e8f0','#e2e8f0','#e2e8f0'];
+  colors[idx]=idx===3?'#dc2626':'#0f766e';
+  var nodes=[];
+  for (var i=0;i<4;i++){
+    nodes.push({id:'state'+i,type:'circle',cx:130+i*150,cy:150,r:40,style:{fill:colors[i],stroke:'#475569'}});
+    nodes.push({id:'state_label'+i,type:'text',x:130+i*150,y:158,text:names[i],style:{fill:'#0f172a',fontSize:20,fontWeight:700,textAnchor:'middle'}});
+  }
+  for (var j=0;j<3;j++){
+    nodes.push({id:'edge'+j,type:'arrow',x1:174+j*150,y1:150,x2:236+j*150,y2:150,style:{stroke:'#64748b',strokeWidth:2}});
+  }
+  nodes.push({id:'input_marks',type:'rect',x:96+Math.min(steps,3)*150,y:210,w:68,h:10,style:{fill:'#2563eb'}});
+  nodes.push({id:'err_lamp',type:'circle',cx:560,cy:250,r:20,style:{fill:err>0?'#dc2626':'#e2e8f0',stroke:'#475569'}});
+  nodes.push({id:'z_lamp',type:'circle',cx:600,cy:320,r:24,style:{fill:unlock?'#0f766e':'#cbd5e1',stroke:'#475569'}});
+  nodes.push({id:'readout',type:'text',x:96,y:300,text:'当前状态 '+names[idx]+'，Z = '+unlock});
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{state_index:idx,unlock:unlock},nodes:nodes};
+}"""
+
+
+def _cluster_params(_slots):
+    return [
+        {"id": "clusters", "label": "聚类个数 k", "min": 2, "max": 3, "step": 1, "default": 2},
+        {"id": "spread", "label": "样本离散度", "min": 0.2, "max": 1, "step": 0.1, "default": 0.5},
+    ]
+
+
+def _build_cluster_segmentation(_slots):
+    return """function render(input) {
+  var k=input.clusters, spread=input.spread, t=input.t;
+  var base=[[-2.4,-0.4],[-1.7,0.6],[-2.9,0.8],[-2.0,-1.2],[2.1,0.9],[2.7,0.2],[1.6,1.8],[2.3,-0.4],[0.2,-2.3],[-0.5,-1.9],[1.0,-1.6],[0.1,-2.7]];
+  var centers2=[[-2.2,0.0],[0.7,-0.9]], centers3=[[-2.2,0.0],[2.2,0.6],[-0.1,-2.1]];
+  var groups2=[0,0,0,0,1,1,1,1,1,1,1,1], groups3=[0,0,0,0,1,1,1,1,2,2,2,2];
+  var centers = k===3 ? centers3 : centers2;
+  var groups = k===3 ? groups3 : groups2;
+  var palette=['#2563eb','#0f766e','#b45309'];
+  function px(v){return 90+(v+3.6)/7.2*540;}
+  function py(v){return 330-(v+3.4)/6.8*250;}
+  var nodes=[];
+  for (var i=0;i<base.length;i++){
+    var jx=Math.sin(i*2.3)*0.35*spread, jy=Math.cos(i*1.7)*0.35*spread;
+    var bx=px(base[i][0]+jx), by=py(base[i][1]+jy);
+    nodes.push({id:'pt'+i,type:'circle',cx:bx,cy:by,r:6,style:{fill:palette[groups[i]]}});
+    var c=centers[groups[i]];
+    nodes.push({id:'link'+i,type:'line',x1:bx,y1:by,x2:px(c[0]*t),y2:py(c[1]*t),style:{stroke:'#94a3b8',strokeWidth:1,opacity:0.6}});
+  }
+  for (var g=0; g<k; g++){
+    var c2=centers[g];
+    nodes.push({id:'centroid'+g,type:'rect',x:px(c2[0]*t)-8,y:py(c2[1]*t)-8,w:16,h:16,style:{fill:'#0f172a'}});
+  }
+  nodes.push({id:'readout',type:'text',x:96,y:388,text:'k = '+k+'，离散度 = '+spread.toFixed(1)});
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{clusters:k},nodes:nodes};
+}"""
+
+
+def _porter_params(_slots):
+    return [
+        {"id": "rivalry", "label": "现有竞争强度", "min": 1, "max": 5, "step": 1, "default": 3},
+        {"id": "buyers", "label": "买方议价能力", "min": 1, "max": 5, "step": 1, "default": 3},
+        {"id": "suppliers", "label": "供方议价能力", "min": 1, "max": 5, "step": 1, "default": 3},
+    ]
+
+
+def _build_porter_five_forces(_slots):
+    return """function render(input) {
+  var r=input.rivalry, b=input.buyers, s=input.suppliers, t=input.t;
+  var c={x:360,y:236};
+  var axes=[[360,66],[604,243],[511,392],[209,392],[116,243]];
+  var values=[r,b,3,3,s];
+  var scale=0.25+0.75*t;
+  var poly=[];
+  for (var i=0;i<5;i++){
+    poly.push([c.x+(axes[i][0]-c.x)*values[i]/5*scale, c.y+(axes[i][1]-c.y)*values[i]/5*scale]);
+  }
+  var seg=t*4, si=Math.min(3,Math.floor(seg)), frac=seg-si;
+  var p0=axes[si], p1=axes[si+1];
+  var scanX=p0[0]+(p1[0]-p0[0])*frac, scanY=p0[1]+(p1[1]-p0[1])*frac;
+  var nodes=[];
+  for (var j=0;j<5;j++){
+    nodes.push({id:'spoke'+j,type:'line',x1:c.x,y1:c.y,x2:axes[j][0],y2:axes[j][1],style:{stroke:'#cbd5e1',strokeWidth:1}});
+  }
+  nodes.push({id:'threat',type:'polygon',points:poly,style:{fill:'#dbeafe',stroke:'#2563eb',strokeWidth:2}});
+  nodes.push({id:'scan',type:'circle',cx:scanX,cy:scanY,r:7,style:{fill:'#b45309'}});
+  nodes.push({id:'readout',type:'text',x:96,y:36,text:'平均威胁等级 = '+((r+b+s+3+3)/5).toFixed(2)+' / 5'});
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{avg_threat:(r+b+s+3+3)/5},nodes:nodes};
+}"""
+
+
+def _airline_squeeze_params(_slots):
+    return [
+        {"id": "fuel", "label": "布伦特油价", "min": 40, "max": 120, "step": 5, "default": 70, "unit": "$/桶"},
+        {"id": "fare", "label": "平均票价", "min": 280, "max": 460, "step": 10, "default": 380, "unit": "$"},
+        {"id": "labor", "label": "机组人工成本", "min": 170, "max": 250, "step": 5, "default": 210, "unit": "$"},
+    ]
+
+
+def _build_airline_squeeze(_slots):
+    return """function render(input) {
+  var fuel=input.fuel, fare=input.fare, labor=input.labor, t=input.t;
+  var fuelCost=fuel*2.1, margin=fare-fuelCost-labor, sx=1.25;
+  var bars=[
+    {id:'bar_fare',y:90,w:fare*sx,fill:'#2563eb'},
+    {id:'bar_fuel',y:170,w:fuelCost*sx,fill:'#b45309'},
+    {id:'bar_labor',y:250,w:labor*sx,fill:'#475569'},
+    {id:'bar_margin',y:330,w:Math.max(6,Math.abs(margin)*sx),fill:margin>=0?'#0f766e':'#dc2626'}
+  ];
+  var nodes=[];
+  for (var i=0;i<bars.length;i++){
+    nodes.push({id:bars[i].id,type:'rect',x:110,y:bars[i].y,w:bars[i].w,h:34,style:{fill:bars[i].fill}});
+  }
+  var col=Math.floor(t*7);
+  var bandX=560+col*14;
+  nodes.push({id:'year_band',type:'rect',x:bandX,y:66,w:14,h:330,style:{fill:'#dbeafe',opacity:0.7}});
+  nodes.push({id:'year_marker',type:'line',x1:bandX+7,y1:60,x2:bandX+7,y2:396,style:{stroke:'#0f172a',strokeWidth:2,dash:[6,4]}});
+  nodes.push({id:'readout',type:'text',x:110,y:400,text:'票价 '+fare+' - 燃油 '+fuelCost.toFixed(1)+' - 人工 '+labor+' = 利润 '+margin.toFixed(1)});
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],metrics:{margin:margin},nodes:nodes};
+}"""
+
+
+def _fourier_impulse_params(_slots):
+    return [{"id": "amp", "label": "冲激强度 A", "min": 0.5, "max": 2, "step": 0.1, "default": 1}]
+
+
+def _build_fourier_impulse(_slots):
+    return """function render(input) {
+  var amp=input.amp, t=input.t, omega=-3+6*t;
+  function yPix(v){return 62+(2.5-v)/3*284;}
+  var timeBox={x:46,y:62,w:286,h:284}, freqBox={x:376,y:62,w:296,h:284};
+  var time={box:timeBox,x_min:-3,x_max:3,y_min:-0.5,y_max:2.5};
+  var freq={box:freqBox,x_min:-3,x_max:3,y_min:-0.5,y_max:2.5};
+  return {version:'ppt-ai.view.1',width:720,height:420,interactions:[],
+    metrics:{F_omega:amp,probe_omega:omega},nodes:[
+      Object.assign({},time,{id:'time_axis',type:'axes',x_label:'t',y_label:'δ(t)'}),
+      {id:'impulse',type:'arrow',x1:189,y1:346,x2:189,y2:yPix(amp),label:'A='+amp.toFixed(1),style:{stroke:'#dc2626',strokeWidth:3}},
+      Object.assign({},freq,{id:'freq_axis',type:'axes',x_label:'ω',y_label:'F(ω)'}),
+      {id:'flat',type:'line',x1:376,y1:yPix(amp),x2:672,y2:yPix(amp),style:{stroke:'#2563eb',strokeWidth:3}},
+      Object.assign({},freq,{id:'probe',type:'scatter',points:[[omega,amp]],color:'#b45309'}),
+      {id:'readout',type:'text',x:376,y:384,text:'ω = '+omega.toFixed(2)+'，F(ω) = '+amp.toFixed(1)}
+    ]};
+}"""
+
+
 RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
+    RecipeSpec(
+        id="newton_second_law",
+        discipline="physics",
+        default_title="牛顿第二定律：F = ma",
+        default_summary="改变质量与拉力，观察加速度、速度曲线与物体位移如何联动。",
+        keywords=("f = ma", "newton"),
+        formula_hints=("f = ma",),
+        params_factory=_newton_params,
+        presets=(),
+        timeline={"duration_s": 6, "stops": [{"t": 0, "label": "静止：刚施加拉力"}, {"t": 0.5, "label": "速度随时间线性增长"}, {"t": 1, "label": "位移按平方增长"}]},
+        explain=("加速度由合外力与质量共同决定：a = F/m。", "速度曲线斜率即加速度，位移随时间的平方增长。"),
+        math_checks=(
+            {"key": "accel", "formula": "force/mass", "source": "F = ma"},
+            {"key": "velocity", "formula": "force/mass*t", "source": "v = at"},
+        ),
+        program_builder=_build_newton_second_law,
+        priority=17,
+    ),
+    RecipeSpec(
+        id="mod8_reversible_counter",
+        discipline="digital_logic",
+        default_title="同步模 8 可逆计数器",
+        default_summary="切换加减方向与初始状态，观察三个触发器状态随脉冲翻转。",
+        keywords=("模8", "可逆计数器"),
+        formula_hints=(),
+        params_factory=_mod8_counter_params,
+        presets=(),
+        timeline={"duration_s": 8, "stops": [{"t": 0, "label": "初始状态"}, {"t": 0.5, "label": "翻转四个脉冲"}, {"t": 1, "label": "完成八个脉冲"}]},
+        explain=("加法时状态逐脉冲加一，减法时逐脉冲减一。", "状态在 000 与 111 之间循环，进位或借位点亮 Z。"),
+        math_checks=(),
+        program_builder=_build_mod8_counter,
+        priority=18,
+    ),
+    RecipeSpec(
+        id="sequence_lock_fsm",
+        discipline="digital_logic",
+        default_title="时序锁状态转移",
+        default_summary="按 00→01→11 输入推进状态，插入错误输入会进入 E 并复位。",
+        keywords=("时序锁", "jk触发器", "状态图"),
+        formula_hints=(),
+        params_factory=_sequence_lock_params,
+        presets=(),
+        timeline={"duration_s": 6, "stops": [{"t": 0, "label": "输入 00，回到状态 R"}, {"t": 0.5, "label": "输入 01，进入状态 B"}, {"t": 1, "label": "输入 11，到达 C 并开锁"}]},
+        explain=("正确序列为 00、01、11，到达 C 时 Z=1 开锁。", "任何偏离正确序列的输入都会进入错误状态 E。"),
+        math_checks=(),
+        program_builder=_build_sequence_lock,
+        priority=18,
+    ),
+    RecipeSpec(
+        id="cluster_segmentation",
+        discipline="machine_learning",
+        default_title="聚类与市场细分",
+        default_summary="切换聚类个数与样本离散度，观察质心收敛与样本归组。",
+        keywords=("market segmentation", "computing clusters"),
+        formula_hints=(),
+        params_factory=_cluster_params,
+        presets=(),
+        timeline={"duration_s": 6, "stops": [{"t": 0, "label": "质心从原点出发"}, {"t": 0.5, "label": "样本按最近质心归组"}, {"t": 1, "label": "质心收敛到各簇中心"}]},
+        explain=("样本按到质心的距离归入最近的簇。", "k 越大簇越细，离散度越大边界越模糊。"),
+        math_checks=(),
+        program_builder=_build_cluster_segmentation,
+        priority=14,
+    ),
+    RecipeSpec(
+        id="porter_five_forces",
+        discipline="business",
+        default_title="波特五力威胁评估",
+        default_summary="调节三种议价力量，观察五力雷达图与平均威胁等级变化。",
+        keywords=("porter", "five forces"),
+        formula_hints=(),
+        params_factory=_porter_params,
+        presets=(),
+        timeline={"duration_s": 5, "stops": [{"t": 0, "label": "五力轮廓展开"}, {"t": 0.5, "label": "扫描到下半区"}, {"t": 1, "label": "完整威胁雷达"}]},
+        explain=("五力越强，行业整体盈利空间越受限。", "平均威胁等级汇总五项力量的强弱。"),
+        math_checks=(
+            {"key": "avg_threat", "formula": "(rivalry+buyers+suppliers+3+3)/5", "source": "五力威胁等级 1~5 的平均"},
+        ),
+        program_builder=_build_porter_five_forces,
+        priority=16,
+    ),
+    RecipeSpec(
+        id="airline_cost_squeeze",
+        discipline="business",
+        default_title="票价与燃油成本挤压",
+        default_summary="调节油价、票价与人工成本，观察利润被两端成本挤压的变化。",
+        keywords=("labor costs", "fares", "fuel"),
+        formula_hints=(),
+        params_factory=_airline_squeeze_params,
+        presets=(),
+        timeline={"duration_s": 8, "stops": [{"t": 0, "label": "2017：低油价红利"}, {"t": 0.5, "label": "人工上涨侵蚀利润"}, {"t": 1, "label": "2024：利润空间收窄"}]},
+        explain=("燃油与人工是主要成本项，票价决定收入上限。", "收入改善慢于成本上涨时，利润被持续压缩。"),
+        math_checks=(
+            {"key": "margin", "formula": "fare - fuel*2.1 - labor", "source": "利润 = 票价 − 燃油成本 − 人工成本"},
+        ),
+        program_builder=_build_airline_squeeze,
+        priority=16,
+    ),
+    RecipeSpec(
+        id="fourier_impulse_pair",
+        discipline="signal_processing",
+        default_title="单位冲激的傅里叶变换",
+        default_summary="拖动强度并沿频率轴扫描，观察 δ(t) 对应平坦的常数谱。",
+        keywords=("unit-impulse", "fourier"),
+        formula_hints=(),
+        params_factory=_fourier_impulse_params,
+        presets=(),
+        timeline={"duration_s": 6, "stops": [{"t": 0, "label": "冲激位于原点"}, {"t": 0.5, "label": "扫描到零频"}, {"t": 1, "label": "全频段幅值相同"}]},
+        explain=("冲激的频谱在所有频率上幅值相同。", "任何频率处的 F(ω) 都等于冲激强度 A。"),
+        math_checks=(
+            {"key": "F_omega", "formula": "amp", "source": "δ(t) 的傅里叶变换为常数 1"},
+            {"key": "probe_omega", "formula": "-3+6*t", "source": "频率轴扫描位置"},
+        ),
+        program_builder=_build_fourier_impulse,
+        priority=19,
+    ),
     RecipeSpec(
         id="interpolation_uniqueness",
         discipline="numerical_analysis",
@@ -1103,6 +1429,27 @@ def route_page_recipe(
                 continue
         if spec.id == "interpolation_uniqueness" and not all(cue in body_low for cue in spec.keywords):
             continue
+        if spec.id == "newton_second_law":
+            if not re.search(r"f\s*=\s*m\s*a", body_low) or not any(
+                    cue in body_low for cue in ("spring scale", "marble")):
+                continue
+        if spec.id == "mod8_reversible_counter":
+            compact = re.sub(r"\s+", "", body_low)
+            if "t触发器" not in compact or ("模8" not in compact and "可逆计数器" not in compact):
+                continue
+        if spec.id == "sequence_lock_fsm" and "时序锁" not in body_low:
+            continue
+        if spec.id == "cluster_segmentation" and not any(
+                cue in body_low for cue in ("market segmentation", "computing clusters", "clustering")):
+            continue
+        if spec.id == "porter_five_forces" and not ("porter" in body_low and "five forces" in body_low):
+            continue
+        if spec.id == "airline_cost_squeeze":
+            if not ("fuel" in body_low and "fare" in body_low and ("labor" in body_low or "labour" in body_low)):
+                continue
+        if spec.id == "fourier_impulse_pair":
+            if "unit-impulse" not in body_low or "fourier" not in body_low:
+                continue
         score = 0.0
         signals: list[str] = []
         for kw in spec.keywords:

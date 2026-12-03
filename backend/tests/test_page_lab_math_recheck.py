@@ -136,12 +136,33 @@ def test_lagrange_recipe_rechecks_polynomial_at_fixed_nodes():
      "interpolation_uniqueness"),
     ("Find F(ω) for the causal signal f(t) = e^(-at)u(t). When a > 0, F(ω) = 1/(a+jω).",
      "causal_exponential_fourier"),
+    ("2-01 Newton’s Laws of Motion\nMeasured by a spring scale\nF = ma",
+     "newton_second_law"),
+    ("Industry Overview: Porter’s Five Forces\nExisting Rivalries\nBargaining Power of Buyers",
+     "porter_five_forces"),
+    ("Rising labor costs and declining fares have consumed gains from a low fuel price environment",
+     "airline_cost_squeeze"),
+    ("Find the Fourier transform for the unit-impulse function δ(t).",
+     "fourier_impulse_pair"),
 ])
 def test_deterministic_recipes_for_proof_and_fourier(page_text, recipe_id):
     result = lab.generate_page_lab({"page_no": 3, "page_text": page_text},
                                    client=SimpleNamespace(available=lambda: False))
     assert result["recipe_id"] == recipe_id
     assert result["verification"]["deterministic_recheck"]["status"] == "passed"
+
+
+@pytest.mark.parametrize("page_text, recipe_id", [
+    ("利用T触发器设计一个同步模8可逆计数器\nX=0: 加法；X=1: 减法", "mod8_reversible_counter"),
+    ("依次输入00、01、11，时序锁从状态 R→B→C，并开锁（Z=1）\n例：利用JK触发器设计一个时序锁", "sequence_lock_fsm"),
+    ("Organize computing clusters\nSocial network analysis\nMarket segmentation", "cluster_segmentation"),
+])
+def test_deterministic_recipes_without_math_checks(page_text, recipe_id):
+    result = lab.generate_page_lab({"page_no": 3, "page_text": page_text},
+                                   client=SimpleNamespace(available=lambda: False))
+    assert result["recipe_id"] == recipe_id
+    assert result["verification"]["deterministic_recheck"]["mode"] in {
+        "source_expression_check", "contract_only"}
 
 
 def test_generation_without_math_checks_uses_contract_only():
