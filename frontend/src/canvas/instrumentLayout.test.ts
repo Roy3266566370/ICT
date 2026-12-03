@@ -69,3 +69,28 @@ test('Only outputs wired to visible observers are detached', () => {
   assert.deepEqual([...visibleInstrumentOutputs(svm.id, wires, [weights.id])], ['field']);
   assert.deepEqual([...visibleInstrumentOutputs(svm.id, wires, [])], []);
 });
+
+test('未显式指定 activeId 时跳过纯源控件，默认聚焦核心仿真/视图', () => {
+  const clock = { ...item('ticker', '源'), id: 'clock' };
+  const spring = { ...item('springOsc', '源'), id: 'spring' };
+  const field = item('fieldView');
+  // 画布顺序把时间源排在首位，主焦点跳到核心仿真积木而非纯源时钟
+  const views = [clock, spring, field];
+  assert.notEqual(planInstrumentStage(views).primaryId, clock.id);
+  assert.equal(planInstrumentStage(views).primaryId, spring.id);
+  assert.equal(planInstrumentStage(views, { activeId: 'missing' }).primaryId, spring.id);
+  // 显式 activeId 优先级最高（无单一 hero 场景）
+  assert.equal(planInstrumentStage(views, { activeId: clock.id }).primaryId, clock.id);
+});
+
+test('hero 视图优先于核心积木；全是纯源节点时才兜底回退到首个视图', () => {
+  const clock = { ...item('ticker', '源'), id: 'clock' };
+  const slider = { ...item('slider', '源'), id: 'slider' };
+  const stage = { ...item('universalStageView'), weight: 'hero' as const, id: 'stage' };
+  assert.equal(planInstrumentStage([clock, slider, stage]).primaryId, stage.id);
+
+  const onlyInputs = [clock, slider];
+  assert.equal(planInstrumentStage(onlyInputs).primaryId, clock.id);
+  assert.equal(planInstrumentStage([slider, clock]).primaryId, slider.id);
+  assert.equal(planInstrumentStage([]).primaryId, '');
+});

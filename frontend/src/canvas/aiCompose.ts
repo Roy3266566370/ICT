@@ -261,6 +261,106 @@ export interface ApplyComposeResult {
 }
 
 /**
+ * 落盘预估高度：含画布/仿真面板的积木按真实渲染高度留足余量，
+ * 避免自动排版时下方卡片压住撑高的舞台卡片。
+ */
+const COMPOSE_HEIGHT_BY_TYPE: Partial<Record<NodeType, number>> = {
+  slider: 150, ticker: 190, delayRegister: 160,
+  matrixSource: 200, functionSource: 300, func2dSource: 280, vectorFieldSource: 300,
+  springOsc: 360, projectile: 350, pendulum: 350, trailView: 340, energyMeter: 330,
+  universalStageView: 380, fieldView: 340, squareView: 320, transformView: 360,
+  functionPlot: 360, derivative: 340, integral: 340,
+};
+const DEFAULT_COMPOSE_HEIGHT = 240;
+
+export function composeNodeHeight(
+  node: CanvasNode, defs: Partial<Record<NodeType, NodeDef>> = {},
+): number {
+  if (node.h && node.h > 0) return node.h;
+  if (node.type === 'aiRuleBlock') return 520;
+  const explicit = COMPOSE_HEIGHT_BY_TYPE[node.type];
+  if (explicit) return explicit;
+  const badge = defs[node.type]?.badge;
+  return badge === '视图' || badge === '实验' ? 340 : DEFAULT_COMPOSE_HEIGHT;
+}
+
+export interface NodeOverlapBox {
+  w: number;
+  h: number;
+}
+
+/**
+ * 落盘后按真实 DOM 尺寸做一次轻量不叠压校正：自上而下顺移发生叠压的下层卡片，
+ * 保持水平坐标与拓扑列序不变，保证任意两张卡片纵向净距 ≥ minGap。
+ * 传入 movable 时只移动指定节点，其余节点仅作为障碍参与避让。
+ */
+export function resolveNodeOverlaps(
+  nodes: readonly CanvasNode[],
+  boxes: ReadonlyMap<string, NodeOverlapBox>,
+  { minGap = 16, movable }: { minGap?: number; movable?: ReadonlySet<string> } = {},
+): CanvasNode[] {
+  const ordered = [...nodes].sort((a, b) => a.y - b.y || a.x - b.x);
+  const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
+  const moved = new Map<string, CanvasNode>();
+  for (const node of ordered) {
+    const box = boxes.get(node.id);
+    const w = box?.w ?? node.w ?? 240;
+    const h = box?.h ?? node.h ?? DEFAULT_COMPOSE_HEIGHT;
+    let y = node.y;
+    if (!movable || movable.has(node.id)) {
+      for (let guard = 0; guard <= ordered.length; guard += 1) {
+        const hit = placed.find((other) => node.x < other.x + other.w && node.x + w > other.x
+          && y < other.y + other.h + minGap && y + h + minGap > other.y);
+        if (!hit) break;
+        y = hit.y + hit.h + minGap;
+      }
+    }
+    placed.push({ x: node.x, y, w, h });
+    if (y !== node.y) moved.set(node.id, { ...node, y });
+  }
+  return nodes.map((node) => moved.get(node.id) ?? node);
+}
+
+/**
+ * 按有向边的 longest-path 深度分层（与落盘排版一致），供拓扑缩略图分列使用；
+ * 反馈环等无法再加深的边停留在源列，渲染层改走侧弧。
+ */
+export function composeTopologyDepths(
+  refs: Iterable<string>, wires: readonly ComposePlanWire[],
+): Map<string, number> {
+  const ids = [...refs];
+  const known = new Set(ids);
+  const edges = wires.filter((wire) => wire.from !== wire.to && known.has(wire.from) && known.has(wire.to));
+  const out = new Map<string, string[]>(ids.map((id) => [id, []]));
+  for (const wire of edges) out.get(wire.from)!.push(wire.to);
+  // DFS 去环：指向栈上节点的回边不参与分层，避免反馈环把节点推到列尾
+  const state = new Map<string, 0 | 1 | 2>();
+  const dag = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const visit = (id: string): void => {
+    state.set(id, 1);
+    for (const next of out.get(id) ?? []) {
+      if (state.get(next) === 1) continue;
+      dag.get(id)!.push(next);
+      if (!state.get(next)) visit(next);
+    }
+    state.set(id, 2);
+  };
+  for (const id of ids) if (!state.get(id)) visit(id);
+  const depth = new Map(ids.map((id) => [id, 0]));
+  const settled = new Map<string, number>();
+  const longest = (id: string): number => {
+    const memo = settled.get(id);
+    if (memo !== undefined) return memo;
+    let value = 0;
+    for (const from of ids) if (dag.get(from)!.includes(id)) value = Math.max(value, longest(from) + 1);
+    settled.set(id, value);
+    return value;
+  };
+  for (const id of ids) depth.set(id, longest(id));
+  return depth;
+}
+
+/**
  * 将 AI 返回的编排方案安全应用到当前画布：
  *  - 新节点按拓扑层级自动左→右排布（避开已有节点区域）；
  *  - 每条连线均经过端口存在性、端口类型兼容性与同步环路三重校验；
@@ -281,7 +381,7 @@ export function applyComposePlan(
   // 计算新增节点区域的起始坐标（若画布已有节点，排在最下方留出呼吸间距）
   const baseX = 80;
   const baseY = doc.nodes.length > 0
-    ? Math.max(...doc.nodes.map((n) => n.y + (n.h ?? 240))) + 80
+    ? Math.max(...doc.nodes.map((n) => n.y + composeNodeHeight(n, defs))) + 80
     : 80;
 
   for (const spec of plan.add_nodes) {
@@ -398,8 +498,7 @@ export function applyComposePlan(
       columns.set(col, list);
     }
     // 紧凑三列：输入参数列 → 计算/仿真核心列 → 图表/指标视图列
-    const heightOf = (node: CanvasNode): number => node.h
-      ?? (node.type === 'aiRuleBlock' ? 520 : node.type === 'universalStageView' ? 360 : node.type === 'slider' ? 120 : 240);
+    const heightOf = (node: CanvasNode): number => composeNodeHeight(node, defs);
     const widthOf = (node: CanvasNode): number => node.w ?? defs[node.type]?.width ?? (node.type === 'aiRuleBlock' ? 360 : 240);
     const gapX = 56;
     const gapY = 24;

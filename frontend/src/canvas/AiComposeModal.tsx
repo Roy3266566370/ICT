@@ -11,6 +11,7 @@ import { errorMessage } from '@/api/client';
 import {
   applyComposePlan,
   buildComposeCatalog,
+  composeTopologyDepths,
   composeWireKey,
   summarizeCanvasForCompose,
   type AiComposeMode,
@@ -201,6 +202,7 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
       involved.add(wire.from);
       involved.add(wire.to);
     }
+    for (const node of plan.add_nodes) involved.add(node.ref);
     const labelOf = (id: string): string => {
       const added = plan.add_nodes.find((node) => node.ref === id);
       if (added) {
@@ -218,28 +220,35 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
       if (badge === '视图' || type === 'universalStageView') return 'view';
       return 'compute';
     };
-    const columns: Record<'source' | 'compute' | 'view', Array<{
-      id: string; label: string; added: boolean; role: 'source' | 'compute' | 'view'; x: number; y: number;
-    }>> = { source: [], compute: [], view: [] };
-    for (const node of plan.add_nodes) {
-      const role = roleOf(node.type);
-      columns[role].push({ id: node.ref, label: labelOf(node.ref), added: true, role, x: 0, y: 0 });
+    const listed = [
+      ...plan.add_nodes.map((node) => ({ id: node.ref, added: true })),
+      ...doc.nodes.filter((node) => involved.has(node.id) && !addedTypes.has(node.id))
+        .map((node) => ({ id: node.id, added: false })),
+    ];
+    const nodes = listed.map((entry) => ({
+      ...entry, label: labelOf(entry.id), role: roleOf(addedTypes.get(entry.id) ?? doc.nodes.find((n) => n.id === entry.id)?.type ?? ''),
+      x: 0, y: 0,
+    }));
+    // 按有向边 longest-path 深度分列，避免同列连线回绕穿卡
+    const depths = composeTopologyDepths(nodes.map((node) => node.id), plan.wires);
+    const columns = new Map<number, typeof nodes>();
+    for (const node of nodes) {
+      const depth = Math.min(depths.get(node.id) ?? 0, nodes.length);
+      const list = columns.get(depth) ?? [];
+      list.push(node);
+      columns.set(depth, list);
     }
-    for (const node of doc.nodes) {
-      if (!involved.has(node.id) || addedTypes.has(node.id)) continue;
-      const role = roleOf(node.type);
-      columns[role].push({ id: node.id, label: labelOf(node.id), added: false, role, x: 0, y: 0 });
-    }
-    const nodes: Array<{ id: string; label: string; added: boolean; role: 'source' | 'compute' | 'view'; x: number; y: number }> = [];
-    const colX = { source: 12, compute: 196, view: 380 };
+    const colGap = 44;
+    const rowGap = 52;
+    let maxDepth = 0;
+    for (const depth of columns.keys()) maxDepth = Math.max(maxDepth, depth);
     let maxRows = 1;
-    for (const role of ['source', 'compute', 'view'] as const) {
-      columns[role].forEach((node, index) => {
-        node.x = colX[role];
-        node.y = 14 + index * 52;
-        nodes.push(node);
+    for (const [depth, list] of columns) {
+      list.forEach((node, index) => {
+        node.x = 12 + depth * (140 + colGap);
+        node.y = 14 + index * rowGap;
       });
-      maxRows = Math.max(maxRows, columns[role].length);
+      maxRows = Math.max(maxRows, list.length);
     }
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const edges = plan.wires.flatMap((wire) => {
@@ -249,9 +258,15 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
       return [{
         key: composeWireKey(wire), from: wire.from, to: wire.to,
         x1: from.x + 140, y1: from.y + 18, x2: to.x, y2: to.y + 18,
+        sameColumn: to.x <= from.x,
+        bottom: from.y + 36, top: to.y,
       }];
     });
-    return { nodes, edges, width: 532, height: Math.max(110, 28 + maxRows * 52) };
+    return {
+      nodes, edges,
+      width: 12 + maxDepth * (140 + colGap) + 140 + 12,
+      height: Math.max(110, 28 + maxRows * rowGap),
+    };
   }, [plan, doc, catalog]);
 
   const related = useMemo(() => {
@@ -270,6 +285,8 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
   const activeForgeNodes = forgeNodes.filter((node) => !disabledRefs.has(node.ref));
   const incomplete = activeForgeNodes.some((node) => states[node.ref]?.status !== 'ready');
   const needsVerification = mode === 'compose' && incomplete;
+  // 铸造未完成时端口尚未就绪，过滤线数无意义，先展示中性校验提示，待铸造完成再结算
+  const settlingWires = stage === 'forge' || needsVerification;
   const toggleRef = (ref: string): void => {
     setDisabledRefs((prev) => {
       const next = new Set(prev);
@@ -513,7 +530,8 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
                 <strong>{plan.title}</strong>
                 <span className={styles.badge}>
                   +{previewResult.addedNodeIds.length} 积木 · +{previewResult.addedWireCount} 连线
-                  {previewResult.skippedWireCount > 0 ? `（已过滤 ${previewResult.skippedWireCount} 条不兼容线）` : ''}
+                  {settlingWires ? '（正在校验现造积木端口…）'
+                    : previewResult.skippedWireCount > 0 ? `（已过滤 ${previewResult.skippedWireCount} 条不兼容线）` : ''}
                 </span>
               </div>
               <p className={styles.previewSummary}>{plan.summary}</p>
@@ -534,12 +552,15 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
                       const killed = disabledRefs.has(edge.from) || disabledRefs.has(edge.to)
                         || disabledWires.has(edge.key);
                       const dim = related ? !(edge.from === hoverRef || edge.to === hoverRef) : false;
+                      const d = edge.sameColumn
+                        ? `M ${edge.x2 - 26} ${edge.bottom} C ${edge.x2 - 54} ${edge.bottom + 26}, ${edge.x2 - 54} ${edge.top - 26}, ${edge.x2 - 26} ${edge.top}`
+                        : `M ${edge.x1} ${edge.y1} C ${edge.x1 + 44} ${edge.y1}, ${edge.x2 - 44} ${edge.y2}, ${edge.x2} ${edge.y2}`;
                       return (
                         <path
                           key={edge.key}
                           className={styles.topoEdge}
                           data-disabled={killed || undefined}
-                          d={`M ${edge.x1} ${edge.y1} C ${edge.x1 + 44} ${edge.y1}, ${edge.x2 - 44} ${edge.y2}, ${edge.x2} ${edge.y2}`}
+                          d={d}
                           fill="none"
                           stroke={killed ? '#c9c2b6' : dim ? '#cbb9a6' : '#8a745c'}
                           strokeWidth={killed ? 1 : 1.6}
@@ -634,7 +655,7 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
                   ))}
                 </ul>
               ) : null}
-              {previewResult.skippedWires.length > 0 ? (
+              {!settlingWires && previewResult.skippedWires.length > 0 ? (
                 <details className={styles.skipped}>
                   <summary>已过滤 {previewResult.skippedWires.length} 条不兼容连线（点击展开原因）</summary>
                   <ul className={styles.wireList}>

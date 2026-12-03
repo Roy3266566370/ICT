@@ -32,6 +32,34 @@ export function isInstrumentObserver(item: Pick<InstrumentViewItem, 'badge' | 't
   return item.badge === '视图' || item.type === 'spark';
 }
 
+// 核心仿真/视图积木：未显式钉选时优先作为交互仪器态主焦点
+const coreStageTypes: ReadonlySet<CanvasNode['type']> = new Set<CanvasNode['type']>([
+  'universalStageView', 'springOsc', 'projectile', 'pendulum', 'trailView', 'energyMeter',
+  'fieldView', 'squareView', 'transformView', 'functionPlot', 'boundaryView', 'emFieldView',
+  'studyTrajectory', 'gradientContour', 'odeSlopeField', 'matrixHeatmapView',
+]);
+
+// 纯源/纯输入控件：自身无舞台，不应抢占主焦点（全部是纯源时才兜底）
+const pureInputTypes: ReadonlySet<string> = new Set([
+  'slider', 'ticker', 'clock', 'number', 'delayRegister', 'matrixSource',
+  'functionSource', 'func2dSource', 'vectorFieldSource',
+]);
+
+export function pickDefaultInstrumentView(views: readonly InstrumentViewItem[]): string {
+  if (!views.length) return '';
+  const rank = (item: InstrumentViewItem): number => {
+    if (item.weight === 'hero') return 0;
+    if (item.type === 'aiRuleBlock' || item.type === 'composite') return 1;
+    if (coreStageTypes.has(item.type)) return 2;
+    if (isInstrumentObserver(item)) return 3;
+    if (pureInputTypes.has(item.type)) return 5;
+    return 4;
+  };
+  let best = views[0]!;
+  for (const item of views) if (rank(item) < rank(best)) best = item;
+  return best.id;
+}
+
 export function visibleInstrumentOutputs(
   nodeId: string, wires: readonly Wire[], observerIds: Iterable<string>,
 ): NonNullable<NodeBodyProps['wiredOutputs']> {
@@ -50,7 +78,7 @@ export function planInstrumentStage(
   } = {},
 ): InstrumentStagePlan {
   const guarded = slideInstrument || displayMode === 'compact' || displayMode === 'stage_only';
-  const primaryId = views.find(view => view.id === activeId)?.id ?? views[0]?.id ?? '';
+  const primaryId = views.find(view => view.id === activeId)?.id ?? pickDefaultInstrumentView(views);
   const tabs: InstrumentStagePlan = {
     mode: 'tabs-only', primaryId, miniIds: [], showTabs: views.length > 1,
     allowCompare: !guarded && views.length > 1,

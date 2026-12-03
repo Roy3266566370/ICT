@@ -958,7 +958,7 @@
   color: var(--ink-900);
   background: var(--paper-card);
 }
-.composeViewport .nhead { border-radius: 8px 8px 0 0; background: var(--paper-subtle); gap: 5px; }
+.composeViewport .nhead { border-radius: 8px 8px 0 0; background: var(--paper-subtle); gap: 4px; padding-inline: 8px; }
 .nodeTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composeViewport .ndot { background: var(--node-color); width: 6px; height: 6px; }
 .composeViewport .nbadge { background: var(--node-tint); color: var(--node-color); padding-inline: 5px; }
@@ -966,6 +966,9 @@
 .composeViewport .nhead { align-items: center; flex-wrap: nowrap; }
 .composeViewport .nhead > :not(.nodeTitle) { flex-shrink: 0; }
 .composeViewport .nodeTitle { flex: 1; }
+/* 压缩头部工具按钮间距，保证 3~4 字中文标题在窄卡下不被截断 */
+.composeViewport .pins { gap: 2px; }
+.composeViewport .pins button { padding: 2px 3px; font-size: 11px; line-height: 1.2; }
 .composeViewport [data-node-type="slider"] .nhead { padding-inline: 7px; gap: 4px; }
 .composeViewport [data-node-type="slider"] .nbadge { display: none; }
 .composeViewport [data-node-type="slider"] .nodeTitle {

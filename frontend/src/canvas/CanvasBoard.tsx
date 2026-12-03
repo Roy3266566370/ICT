@@ -29,6 +29,7 @@ import { applyRulePreset, parseAiRulePayload, RULE_FRAMES_PORT } from './aiRuleB
 import { serializeUpstreamValue, upstreamHint, type RuleUpstreamContext } from './aiRulePorts.ts';
 import type { RuleFuseContext } from './BlockCreatorModal.tsx';
 import { createCanvasNode } from './createCanvasNode.ts';
+import { resolveNodeOverlaps } from './aiCompose.ts';
 import { compatiblePorts, recommendNodesForPort, type WireRecommendation } from './wireRecommend.ts';
 import { WireQuickMenu } from './WireQuickMenu.tsx';
 import {
@@ -1583,7 +1584,25 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
     lastFitRequest.current = fitRequest;
     composedOnce.current = true;
     fitViewport(onFitRequestZoom);
-  }, [composing, fitRequest, fitViewport, onFitRequestZoom]);
+    // 读取真实 DOM 尺寸做一次轻量不叠压校正：舞台/仿真卡片异步撑高后，
+    // 按预估值排布的下层卡片可能被压住，这里按实测高度顺移消除叠压。
+    const raf = requestAnimationFrame(() => {
+      const vp = vpRef.current;
+      if (!vp) return;
+      const boxes = new Map<string, { w: number; h: number }>();
+      vp.querySelectorAll<HTMLElement>('[data-node]').forEach((el) => {
+        const id = el.dataset.node;
+        if (id && el.offsetWidth > 0 && el.offsetHeight > 0) boxes.set(id, { w: el.offsetWidth, h: el.offsetHeight });
+      });
+      if (!boxes.size) return;
+      setDoc((current) => {
+        const next = resolveNodeOverlaps(current.nodes, boxes, { minGap: 16, movable: highlightNodeIds });
+        return next.every((node, index) => node === current.nodes[index])
+          ? current : { ...current, nodes: next };
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [composing, fitRequest, fitViewport, onFitRequestZoom, setDoc, highlightNodeIds]);
 
   useLayoutEffect(() => {
     const deepPipelineKey = doc.nodes.find((node) => node.type === 'deepStage')?.payload?.split('/')[0] ?? '';

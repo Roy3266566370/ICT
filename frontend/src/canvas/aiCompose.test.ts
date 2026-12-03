@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyComposePlan, buildComposeCatalog, buildStarterExperimentForRule, type AiComposePlan } from './aiCompose.ts';
+import {
+  applyComposePlan, buildComposeCatalog, buildStarterExperimentForRule, composeNodeHeight,
+  composeTopologyDepths, resolveNodeOverlaps, type AiComposePlan, type ComposePlanWire,
+} from './aiCompose.ts';
 import { aiRulePorts, defaultAiRulePayload, parseAiRulePayload, serializeAiRulePayload } from './aiRuleBlock.ts';
 import type { CustomBlockRecord } from './customBlocks.ts';
 import type { NodeDef } from './nodes.tsx';
@@ -236,4 +239,70 @@ test('catalog cap preserves generic sources and built-in physics instruments', (
   for (const type of ['slider', 'springOsc', 'energyMeter']) {
     assert.ok(catalog.some((item) => item.type === type));
   }
+});
+
+test('composeNodeHeight leaves enough room for stage-like panels and honours explicit height', () => {
+  const stage = { id: 'v', type: 'universalStageView', x: 0, y: 0, params: {} } as CanvasNode;
+  assert.ok(composeNodeHeight(stage) >= 340);
+  const spring = { id: 's', type: 'springOsc', x: 0, y: 0, params: {} } as CanvasNode;
+  assert.ok(composeNodeHeight(spring) >= 340);
+  const slider = { id: 'k', type: 'slider', x: 0, y: 0, params: {} } as CanvasNode;
+  assert.ok(composeNodeHeight(slider) < 340);
+  const fixed = { id: 'f', type: 'springOsc', x: 0, y: 0, h: 512, params: {} } as CanvasNode;
+  assert.equal(composeNodeHeight(fixed), 512);
+  // 未知类型按徽标推断：视图/实验类 ≥ 340
+  assert.ok(composeNodeHeight({ id: 'u', type: 'fieldView', x: 0, y: 0, params: {} } as CanvasNode, MOCK_DEFS) >= 340);
+});
+
+test('resolveNodeOverlaps pushes stacked cards apart on the same column and keeps 16px clear', () => {
+  const nodes: CanvasNode[] = [
+    { id: 'a', type: 'springOsc', x: 80, y: 100, w: 220, params: {} },
+    // 与 a 同列，预估高度不足导致压住 a 的真实底部
+    { id: 'b', type: 'universalStageView', x: 80, y: 340, w: 400, params: {} },
+    // 另一列，不受影响
+    { id: 'c', type: 'energyMeter', x: 600, y: 100, w: 236, params: {} },
+  ];
+  const boxes = new Map([
+    ['a', { w: 220, h: 340 }],
+    ['b', { w: 400, h: 340 }],
+    ['c', { w: 236, h: 300 }],
+  ]);
+  const next = resolveNodeOverlaps(nodes, boxes, { minGap: 16 });
+  const a = next.find((n) => n.id === 'a')!;
+  const b = next.find((n) => n.id === 'b')!;
+  const c = next.find((n) => n.id === 'c')!;
+  assert.equal(a.y, 100);
+  assert.equal(b.y, a.y + 340 + 16);
+  assert.equal(c.y, 100);
+  assert.equal(b.x, 80);
+});
+
+test('resolveNodeOverlaps only moves movable nodes and treats others as obstacles', () => {
+  const nodes: CanvasNode[] = [
+    { id: 'existing', type: 'universalStageView', x: 80, y: 100, w: 400, params: {} },
+    { id: 'added', type: 'springOsc', x: 80, y: 200, w: 220, params: {} },
+  ];
+  const boxes = new Map([
+    ['existing', { w: 400, h: 360 }],
+    ['added', { w: 220, h: 340 }],
+  ]);
+  const next = resolveNodeOverlaps(nodes, boxes, { minGap: 16, movable: new Set(['added']) });
+  assert.equal(next.find((n) => n.id === 'existing')!.y, 100);
+  assert.equal(next.find((n) => n.id === 'added')!.y, 100 + 360 + 16);
+});
+
+test('composeTopologyDepths splits chains into distinct columns and keeps feedback edges from inflating', () => {
+  const refs = ['clock', 'spring', 'trail', 'meter'];
+  const wires: ComposePlanWire[] = [
+    { from: 'clock', fromPort: 'out', to: 'spring', toPort: 't' },
+    { from: 'spring', fromPort: 'out', to: 'trail', toPort: 'in' },
+    { from: 'spring', fromPort: 'out', to: 'meter', toPort: 'in' },
+    // 反馈边：不应让 spring 落在 trail 右边
+    { from: 'trail', fromPort: 'out', to: 'spring', toPort: 't' },
+  ];
+  const depths = composeTopologyDepths(refs, wires);
+  assert.equal(depths.get('clock'), 0);
+  assert.equal(depths.get('spring'), 1);
+  assert.equal(depths.get('trail'), 2);
+  assert.equal(depths.get('meter'), 2);
 });

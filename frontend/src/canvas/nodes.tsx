@@ -1003,7 +1003,7 @@ export const NODE_DEFS: Record<NodeType, NodeDef> = {
     outputs: [{ id: 'out', label: '(P,Q)', kind: 'vectorFunction2d' }], Body: VectorFieldSourceBody },
   matrixSource: { title: '矩阵源', badge: '源', width: 200, outputs: [OUT_M2], Body: MatrixSourceBody },
   slider: { title: '滑杆源', badge: '源', width: 190, outputs: [{ id: 'out', label: 'v', kind: 'scalar' }], Body: SliderBody },
-  ticker: { title: '时间源', badge: '源', width: 190, outputs: [{ id: 'out', label: 't', kind: 'scalar' }], Body: TickerBody },
+  ticker: { title: '时间源', badge: '源', width: 216, outputs: [{ id: 'out', label: 't', kind: 'scalar' }], Body: TickerBody },
   delayRegister: {
     title: '延迟寄存器', badge: '变换', width: 220,
     inputs: [{ id: 'next', label: '下一拍 next' }],
@@ -1045,8 +1045,8 @@ export const NODE_DEFS: Record<NodeType, NodeDef> = {
     outputs: [{ id: 'out', label: 'body', kind: 'body' }],
     Body: PendulumBody,
   },
-  trailView: { title: '轨迹仪', badge: '实验', width: 210, inputs: [{ id: 'in', label: 'body', kind: 'body' }], Body: TrailBody },
-  energyMeter: { title: '能量表', badge: '实验', cockpitWeight: 'compact', width: 210, inputs: [{ id: 'in', label: 'body', kind: 'body' }], Body: EnergyBody },
+  trailView: { title: '轨迹仪', badge: '实验', width: 236, inputs: [{ id: 'in', label: 'body', kind: 'body' }], Body: TrailBody },
+  energyMeter: { title: '能量表', badge: '实验', cockpitWeight: 'compact', width: 236, inputs: [{ id: 'in', label: 'body', kind: 'body' }], Body: EnergyBody },
   inclineLab: {
     title: '斜面', badge: '源', width: 300,
     inputs: [{ id: 't', label: 't', kind: 'scalar' }],

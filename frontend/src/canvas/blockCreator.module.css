@@ -13,7 +13,7 @@
 
 .modal {
   width: min(1040px, 100%);
-  max-height: min(88vh, 780px);
+  max-height: min(92vh, 840px);
   background: #fffdf8;
   border: 1px solid rgba(17, 19, 18, 0.14);
   border-radius: 20px;
@@ -78,19 +78,22 @@
 
 .leftCol,
 .rightCol {
-  padding: 18px 20px;
+  padding: 16px 18px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 11px;
 }
 
 .leftCol {
   border-right: 1px solid rgba(17, 19, 18, 0.1);
 }
 
+/* 右栏纵向压缩：保证 1440×900 下预览、端口铭牌与 4 个一键精修按钮同屏完整可见 */
 .rightCol {
   background: #f6f3eb;
+  padding: 14px 16px;
+  gap: 9px;
 }
 
 .tabs {
@@ -287,22 +290,22 @@
 .previewCard {
   background: #fffdf8;
   border: 1px solid rgba(17, 19, 18, 0.14);
-  border-radius: 16px;
-  padding: 14px;
+  border-radius: 14px;
+  padding: 11px;
   box-shadow: 0 10px 26px rgba(17, 19, 18, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .previewControls {
   background: #fffdf8;
   border: 1px solid rgba(17, 19, 18, 0.1);
   border-radius: 14px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .controlItem {
@@ -389,7 +392,7 @@
 .portPlates {
   display: grid;
   gap: 6px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 12px;
   background: #f7f4ec;
   border: 1px dashed rgba(17, 19, 18, 0.16);
@@ -437,6 +440,8 @@
   align-items: center;
   gap: 6px;
 }
+
+.portPlates + .refineRow { margin-top: -1px; }
 
 .refineLabel {
   font-size: 12px;
