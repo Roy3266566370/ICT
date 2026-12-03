@@ -32,7 +32,7 @@ QA_TARGETS = {
     "S03": (4, "请用中文解释本页欧拉折线法如何用当前点的斜率和步长得到下一个近似值。",
             "zh", (("欧拉", "Euler"), ("步长",), ("斜率", "导数"))),
     "S05": (2, "Answer in English. What is the Fourier transform of the Dirac impulse on this slide, and why is the result independent of frequency?",
-            "en", (("Fourier",), ("impulse", "delta"), ("1", "unity", "one"))),
+            "en", (("impulse", "delta"), ("1", "unity", "one"), ("frequency", "spectrum"))),
     "S15": (7, "请用中文说明本页时序锁收到 00、01、11 时的状态序列，以及什么条件下 Z=1。",
             "zh", (("状态",), ("00",), ("01",), ("11",), ("开锁", "Z=1", "Z = 1"))),
     "B01": (10, "Answer in English. According to this slide's profitability charts, how did changes in labor costs and average fares offset the benefit of low fuel prices?",
@@ -493,6 +493,7 @@ def main() -> int:
     parser.add_argument("--base-url", default="http://113.44.129.92:8080")
     parser.add_argument("--only", default="")
     parser.add_argument("--pages", default="", help="显式指定实验页，如 S01:7,8,10;S03:7,8,9")
+    parser.add_argument("--skip-boundary", action="store_true", help="跳过边界降级样本，单独收尾")
     options = parser.parse_args()
     page_overrides: dict[str, list[int]] = {}
     for chunk in options.pages.split(";"):
@@ -594,7 +595,7 @@ def main() -> int:
     # 边界与诚实降级：3 页非量化内容
     stage2.setdefault("boundary", [])
     boundary_ids = {item.get("id") for item in stage2["boundary"] if isinstance(item, dict)}
-    for deck_id, fixed_page in BOUNDARY_TARGETS:
+    for deck_id, fixed_page in (() if options.skip_boundary else BOUNDARY_TARGETS):
         label = f"{deck_id}:p{fixed_page or 'auto'}"
         if label in boundary_ids:
             continue

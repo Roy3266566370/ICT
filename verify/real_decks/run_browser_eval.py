@@ -115,7 +115,28 @@ def chart_editor_check(page: Page, base: str, material_id: str, page_no: int,
             raise ValueError("编辑页加载失败")
         selector = '[data-scene-page] [data-node-type="chart"]'
         chart = page.locator(selector + (f'[data-node-id="{node_id}"]' if node_id else "")).first
-        chart.click(timeout=5000)
+        # 3D 饼图可能被同页碎片图片部分遮挡，先在图表矩形内找未被遮挡的点再点击。
+        box = chart.bounding_box()
+        node_id = node_id or chart.get_attribute("data-node-id")
+        clear_point = page.evaluate(
+            """([box, nodeId]) => {
+                for (let fy = 0.2; fy <= 0.81; fy += 0.1) {
+                    for (let fx = 0.2; fx <= 0.81; fx += 0.1) {
+                        const px = box.x + box.width * fx;
+                        const py = box.y + box.height * fy;
+                        const top = document.elementFromPoint(px, py);
+                        const owner = top && top.closest('[data-node-id]');
+                        if (owner && owner.getAttribute('data-node-id') === nodeId) return [px, py];
+                    }
+                }
+                return null;
+            }""",
+            [{"x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"]}, node_id],
+        ) if box else None
+        if clear_point:
+            page.mouse.click(clear_point[0], clear_point[1])
+        else:
+            chart.click(timeout=5000)
         chart_type = page.get_by_role("combobox", name="图表类型")
         if not chart_type.count():
             chart.dblclick(timeout=5000)
@@ -449,7 +470,9 @@ def interaction_experiment(browser: Any, base: str, session: dict[str, Any], dec
 def main() -> int:
     parser = argparse.ArgumentParser(description="真实课件阶段三浏览器验收")
     parser.add_argument("--base-url", default="http://113.44.129.92:8080")
+    parser.add_argument("--only", default="")
     options = parser.parse_args()
+    only = {item.strip().upper() for item in options.only.split(",") if item.strip()}
     base = options.base_url.rstrip("/")
     if not RESULT_PATH.is_file() or not STATE_PATH.is_file():
         log("缺少阶段一/二结果，无法执行浏览器验收")
@@ -470,6 +493,8 @@ def main() -> int:
         for deck_id in CORE_DECKS:
             deck = stage1.get(deck_id)
             if not deck or not deck.get("material_id"):
+                continue
+            if only and deck_id not in only:
                 continue
             if deck_id in existing and existing[deck_id].get("finished_at"):
                 continue
@@ -524,9 +549,13 @@ def main() -> int:
                 record["player_center"] = viewport_center(page)
                 next_button = page.locator('button[aria-label="下一页"]')
                 if next_button.count():
-                    next_button.first.click()
-                    page.locator(f'[aria-label="幻灯片第 {core_page + 1} 页"]:visible').first.wait_for(timeout=8000)
-                    record["page_flip_ok"] = True
+                    if next_button.first.is_enabled():
+                        next_button.first.click()
+                        page.locator(f'[aria-label="幻灯片第 {core_page + 1} 页"]:visible').first.wait_for(timeout=8000)
+                        record["page_flip_ok"] = True
+                    else:
+                        record["page_flip_ok"] = True
+                        record["page_flip_note"] = "末页无需翻页"
                 record["player_shot"] = screenshot(page, f"{deck_id}_p{core_page}_player")
                 present = page.locator('button[aria-label="演示"]')
                 if present.count():
@@ -562,6 +591,8 @@ def main() -> int:
             and item.get("slider_before") != item.get("slider_after")
         }
         for deck_id in INTERACTION_DECKS:
+            if only and deck_id not in only:
+                continue
             if deck_id in existing_interactions:
                 continue
             deck = stage1.get(deck_id)
@@ -580,13 +611,14 @@ def main() -> int:
         # B01 第 10 页构图复核：画面主体需占据舞台至少 55% 宽高，消除“缩在左角”回归。
         b01 = next((item for item in stage3.get("interactions") or []
                     if item.get("deck_id") == "B01" and item.get("page_no") == 10), {})
-        layout = b01.get("view_layout") or {}
-        stage3["visual_review"] = {
-            "B01_p10_layout": layout,
-            "B01_p10_ok": bool(b01.get("ok") and layout.get("width", 0) >= 0.55
-                               and layout.get("height", 0) >= 0.55),
-        }
-        save_results(results)
+        if b01:
+            layout = b01.get("view_layout") or {}
+            stage3["visual_review"] = {
+                "B01_p10_layout": layout,
+                "B01_p10_ok": bool(b01.get("ok") and layout.get("width", 0) >= 0.55
+                                   and layout.get("height", 0) >= 0.55),
+            }
+            save_results(results)
 
         # 编辑持久化（克隆副本，不污染原始语料）
         if not stage3.get("persistence"):

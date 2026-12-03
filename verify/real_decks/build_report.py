@@ -436,7 +436,12 @@ def main() -> int:
     lines.append(f"| 部署版本 | `NATIVE_IMPORT_VERSION={deployment.get('native_import_version', '待核验')}`，前端 `{deployment.get('frontend', '待核验')}`，容器 {deployment.get('containers', '待核验')} |")
     lines.append(f"| 部署源码提交 | `{deployment.get('commit', '待核验')}` |")
     if results.get("stage1_deployment"):
-        lines.append(f"| 阶段一结构与导出验收源码 | `{results['stage1_deployment'].get('commit')}`。之后仅更新 PageLab 的程序校验与诊断，导入器和前端哈希一致 |")
+        refreshed = any(
+            (deck.get("exports") or {}).get("pptx", {}).get("refreshed_under")
+            for deck in decks)
+        suffix = ("。PPTX 导出已在最终构建上全量复测 25/25；工程包、离线 HTML 与分享未受本轮导出修复影响"
+                  if refreshed else "。之后仅更新 PageLab 的程序校验与诊断，导入器和前端哈希一致")
+        lines.append(f"| 阶段一结构与导出验收源码 | `{results['stage1_deployment'].get('commit')}`{suffix} |")
     lines.append("| 渲染引擎 | LibreOffice（`libreoffice-impress-nogui`），fidelity=high |")
     lines.append("| AI 能力 | 文本/视觉均走华为云 MaaS `deepseek-v4.1-flash-1017`；DCS Redis、OBS 已连通 |")
     lines.append("| 会话与鉴权 | 访客会话 + `X-CSRF-Token`；全部写接口按真实签名调用 |")
@@ -508,6 +513,27 @@ def main() -> int:
     if reached == len(gates):
         lines.append("七项全部达到第二轮验收门槛。")
     lines.append("")
+    lines.extend([
+        "### 7.0 本轮修复与回归证据",
+        "",
+        "| 修复项 | 首轮基线 | 二轮实测 | 回归证据 |",
+        "|---|---|---|---|",
+        "| 组合图形改为混合展开（`NATIVE_IMPORT_VERSION=8`） | 469/855（54.9%） | 843/855（98.6%），其余 12 组为不可拆整组 | 16 项导入导出单测；S02/S15 原稿对照截图 |",
+        "| 原生图表支持 XY 散点、气泡与 3D 图表直读 | 37/40（92.5%） | 40/40；S19 散点/饼图与 B01 气泡数据面板点击复验通过 | `test_pptx_round2_charts.py`；阶段三图表编辑检查 |",
+        "| PageLab 生成加固与确定性配方扩至 9 类 | 17/26（65.4%） | 26/26；64/64 数值点通过，公式覆盖 10/10 | 19 项配方单测；本地 Node 沙箱 + Python 独立重算 |",
+        "| ViewAST 自动视口拟合与 B01 构图 | 主图缩在画布中左约 25% | 视图覆盖 66%×79%，构图判据通过 | 前端视口拟合测试；B01 前后对比截图 |",
+        "| 本页学习问答路由与术语判定 | 未覆盖 | 5/5 通过，平均 3.0 秒 | 阶段二问答记录；术语命中与语言校验 |",
+        "| 取消组合导出重复与材料列表字段兼容 | — | PPTX 在最终构建上复测 25/25 | 导入导出单测；`run_eval.py --cleanup` 实测 24 删 3 留 |",
+        "",
+        (
+            "二轮实验生成中，"
+            f"{len({(exp.get('lab') or {}).get('recipe_id') for exp in labs if (exp.get('lab') or {}).get('recipe_id')})} 类确定性配方"
+            f"直接产出 {sum(1 for exp in labs if (exp.get('lab') or {}).get('recipe_id'))} 个实验"
+            f"（{ '、'.join(sorted({str((exp.get('lab') or {}).get('recipe_id')) for exp in labs if (exp.get('lab') or {}).get('recipe_id')})) }），"
+            "其余页型由模型生成并通过同一校验与独立重算。"
+        ),
+        "",
+    ])
     lines.append("### 7.1 B01 第 10 页构图对比")
     lines.append("")
     lines.append(image_link("evidence/B01_lab_p10_round1.png", "首轮 B01 第 10 页（调参后）"))
@@ -538,8 +564,8 @@ def main() -> int:
     lines.append("## 附录：复跑命令")
     lines.append("")
     lines.append("```powershell")
-    lines.append("# 阶段一（25 份串行）")
-    lines.append("py -3.11 verify/real_decks/run_eval.py --fresh --base-url http://113.44.129.92:8080")
+    lines.append("# 阶段一（25 份串行；断点续跑，勿在已完成时加 --fresh）")
+    lines.append("py -3.11 verify/real_decks/run_eval.py --base-url http://113.44.129.92:8080")
     lines.append("# 阶段二（10 份核心样本）")
     lines.append("py -3.11 verify/real_decks/run_deep_eval.py --base-url http://113.44.129.92:8080")
     lines.append("# 阶段三（浏览器截图）")

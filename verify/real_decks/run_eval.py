@@ -873,7 +873,7 @@ def cleanup_round(client: CloudClient, results: dict[str, Any]) -> int:
             response = client.get("/api/v1/materials", params={"limit": 50, "offset": offset})
             response.raise_for_status()
             data = response.json()["data"]
-            ids.extend(item["id"] for item in data["items"])
+            ids.extend(item.get("id") or item["material_id"] for item in data["items"])
             if not data["has_more"]:
                 return ids
             offset += len(data["items"])
