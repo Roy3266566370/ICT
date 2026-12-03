@@ -203,10 +203,11 @@ function walkNodeBounds(
     return;
   }
   if (type === 'rect' || type === 'chart' || type === 'mermaid' || type === 'scene3d') {
-    const x = offsetX + numVal(node.x);
-    const y = offsetY + numVal(node.y);
-    const w = Math.max(0, numVal(node.w));
-    const h = Math.max(0, numVal(node.h));
+    const inset = type === 'rect' ? 0 : type === 'chart' ? 24 : 16;
+    const x = offsetX + numVal(node.x, inset);
+    const y = offsetY + numVal(node.y, inset);
+    const w = Math.max(0, numVal(node.w, type === 'rect' ? 0 : canvasWidth - 2 * inset));
+    const h = Math.max(0, numVal(node.h, type === 'rect' ? 0 : canvasHeight - 2 * inset));
     // 忽略铺满全画布的背景底框，防止它掩盖其他越界元素
     if (type === 'rect' && w >= canvasWidth * 0.96 && h >= canvasHeight * 0.96 && x <= 4 && y <= 4) {
       return;
@@ -264,10 +265,13 @@ function walkNodeBounds(
     expandBox(box, left + estWidth, y + 4);
     return;
   }
-  // 高层图元自带内置安全区布局，若提供 x/y/w/h 则计入包围盒
-  if (typeof node.x === 'number' && typeof node.y === 'number' && typeof node.w === 'number' && typeof node.h === 'number') {
-    expandBox(box, offsetX + node.x, offsetY + node.y);
-    expandBox(box, offsetX + node.x + node.w, offsetY + node.y + node.h);
+  if (HIGH_LEVEL_SELF_LAYOUT_TYPES.has(type)) {
+    const placement = node.box && typeof node.box === 'object' && !Array.isArray(node.box)
+      ? node.box as Record<string, unknown> : node;
+    const x = offsetX + numVal(placement.x, 42);
+    const y = offsetY + numVal(placement.y, 36);
+    expandBox(box, x, y);
+    expandBox(box, x + numVal(placement.w, canvasWidth - 84), y + numVal(placement.h, canvasHeight - 80));
   }
 }
 
@@ -299,8 +303,7 @@ const HIGH_LEVEL_SELF_LAYOUT_TYPES = new Set([
 
 /**
  * 计算自动适配画布安全区的等比缩放与居中变换。
- * - 若所有节点都在安全区内，返回恒等变换；
- * - 若有节点越界（或明显偏斜贴边），整体等比缩放到安全区并居中。
+ * 缩放紧凑或越界的主图，居中明显偏移的画面。
  */
 export function computeAutoFitTransform(
   nodes: readonly Record<string, unknown>[],
@@ -308,22 +311,22 @@ export function computeAutoFitTransform(
   height: number,
   pad = 20,
 ): ViewportFitTransform {
-  // 纯高层图元或含覆盖层（mermaid/scene3d/formula）且未越界时，避免干扰 DOM 覆盖层对齐
-  const hasFormulaOverlay = nodes.some((n) => n.type === 'formula' || n.type === 'mermaid' || n.type === 'scene3d');
-  const hasSelfLayout = nodes.some((n) => typeof n.type === 'string' && HIGH_LEVEL_SELF_LAYOUT_TYPES.has(n.type));
-
-  const box: BoundingBox = {
-    minX: Infinity,
-    minY: Infinity,
-    maxX: -Infinity,
-    maxY: -Infinity,
-  };
-  for (const node of nodes) {
+  const identity = { scale: 1, tx: 0, ty: 0, applied: false };
+  const emptyBox = (): BoundingBox => ({ minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });
+  const boxes = nodes.map((node) => {
+    const box = emptyBox();
     walkNodeBounds(node, box, 0, 0, width, height);
+    return box;
+  }).filter((box) => Number.isFinite(box.minX));
+  const nearCanvas = boxes.filter((box) =>
+    box.maxX >= -width / 2 && box.minX <= width * 1.5 &&
+    box.maxY >= -height / 2 && box.minY <= height * 1.5);
+  const box = emptyBox();
+  for (const item of nearCanvas.length ? nearCanvas : boxes) {
+    expandBox(box, item.minX, item.minY);
+    expandBox(box, item.maxX, item.maxY);
   }
-  if (!Number.isFinite(box.minX) || !Number.isFinite(box.maxX)) {
-    return { scale: 1, tx: 0, ty: 0, applied: false };
-  }
+  if (!Number.isFinite(box.minX)) return identity;
 
   const outOfBounds =
     box.minX < pad * 0.5 ||
@@ -331,25 +334,21 @@ export function computeAutoFitTransform(
     box.maxX > width - pad * 0.5 ||
     box.maxY > height - pad * 0.5;
 
-  if (!outOfBounds || (hasSelfLayout && !outOfBounds)) {
-    return { scale: 1, tx: 0, ty: 0, applied: false };
-  }
-
-  // 若包含公式/Mermaid 覆盖层，同样对其外框做统一缩放映射
   const contentW = Math.max(1, box.maxX - box.minX);
   const contentH = Math.max(1, box.maxY - box.minY);
+  const small = contentW < width * 0.55 && contentH < height * 0.55;
+  const offCenter = Math.abs((box.maxX + box.minX - width) / 2) > width * 0.18 ||
+    Math.abs((box.maxY + box.minY - height) / 2) > height * 0.18;
+  if (!small && !offCenter && !outOfBounds) return identity;
+
   const safeW = Math.max(40, width - pad * 2);
   const safeH = Math.max(40, height - pad * 2);
-  const scale = Math.min(1, safeW / contentW, safeH / contentH);
+  const scale = Math.min(small ? 2.5 : 1, safeW / contentW, safeH / contentH);
   const scaledW = contentW * scale;
   const scaledH = contentH * scale;
   const tx = (width - scaledW) / 2 - box.minX * scale;
   const ty = (height - scaledH) / 2 - box.minY * scale;
 
-  // 若缩放极小导致文字不可读（异常远点），限制最小缩放为 0.35
-  if (scale < 0.35 && hasFormulaOverlay) {
-    return { scale: 1, tx: 0, ty: 0, applied: false };
-  }
   return { scale, tx, ty, applied: true };
 }
 

@@ -305,7 +305,9 @@ def public_document(raw)->dict|None:
     def chart(value):
         if not isinstance(value,dict):return None
         return {'categories':[v for v in value.get('categories',[]) if isinstance(v,str)],
-          'series':[{'name':str(s.get('name','')),'values':[v for v in s.get('values',[]) if type(v) in (int,float)]}
+          'series':[{'name':str(s.get('name','')), 'values':[v for v in s.get('values',[]) if type(v) in (int,float)],
+            **{key:[v for v in s[key] if type(v) in (int,float)] for key in ('x_values','y_values','bubble_sizes')
+               if isinstance(s.get(key),list)}}
             for s in value.get('series',[]) if isinstance(s,dict)],
           **{k:v for k,v in value.items() if k in ('title','chart_type') and isinstance(v,str)}}
     pages=[]

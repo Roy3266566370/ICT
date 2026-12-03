@@ -60,6 +60,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_GENERATOR = "pptx_parser.py@1"
 
 _A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_C_NS = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 _P_NS = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _M_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _MC_NS = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
@@ -391,6 +392,72 @@ def _chart_title(chart: Any) -> str:
     return ""
 
 
+_XML_CHART_TYPES = {
+    "scatterChart": "XY_SCATTER", "bubbleChart": "BUBBLE", "pie3DChart": "PIE",
+    "bar3DChart": "COLUMN_CLUSTERED", "line3DChart": "LINE", "area3DChart": "AREA",
+    "surface3DChart": "AREA", "surfaceChart": "AREA",
+}
+
+
+def _xml_chart_data(chart: Any) -> dict[str, Any] | None:
+    plots = chart._chartSpace.xpath("./c:chart/c:plotArea/*[c:ser]")
+    if not plots or not any(_local_name(plot.tag) in _XML_CHART_TYPES for plot in plots):
+        return None
+
+    def cached(series, field):
+        points = series.xpath(f"./c:{field}/*/c:pt | ./c:{field}/*/*/c:pt | ./c:{field}/*/*/c:lvl[1]/c:pt")
+        return {int(point.get("idx")): value.text for point in points
+                if (value := point.find(_C_NS + "v")) is not None and value.text is not None}
+
+    def numeric(points):
+        values = {}
+        for index, value in points.items():
+            try:
+                number = float(value)
+            except ValueError:
+                continue
+            if math.isfinite(number):
+                values[index] = number
+        return values
+
+    plot = next(plot for plot in plots if _local_name(plot.tag) in _XML_CHART_TYPES)
+    plot_name = _local_name(plot.tag)
+    kind = _XML_CHART_TYPES[plot_name]
+    if plot_name == "bar3DChart" and plot.xpath("./c:barDir[@val='bar']"):
+        kind = "BAR_CLUSTERED"
+    xy = kind in {"XY_SCATTER", "BUBBLE"}
+    categories: list[str] = []
+    series_items = []
+    for series in (plot.xpath("./c:ser") if xy else chart._chartSpace.xpath("./c:chart/c:plotArea/*/c:ser")):
+        names = series.xpath("./c:tx/c:v/text() | ./c:tx/c:strRef/c:strCache/c:pt/c:v/text()")
+        name = names[0] if names else ""
+        if xy:
+            xs, ys = numeric(cached(series, "xVal")), numeric(cached(series, "yVal"))
+            sizes = numeric(cached(series, "bubbleSize"))
+            indexes = sorted(xs.keys() & ys.keys())
+            if not indexes:
+                continue
+            x_values = [xs[index] for index in indexes]
+            y_values = [ys[index] for index in indexes]
+            if len(x_values) > len(categories):
+                categories = [_category_text(x) for x in x_values]
+            item = {"name": name, "values": y_values, "y_values": y_values, "x_values": x_values}
+            if kind == "BUBBLE":
+                item["bubble_sizes"] = [sizes.get(index, 1) for index in indexes]
+        else:
+            labels, values = cached(series, "cat"), numeric(cached(series, "val"))
+            indexes = sorted(labels.keys() | values.keys())
+            if not indexes or not values:
+                continue
+            if labels and not categories:
+                categories = [labels.get(index, "") for index in indexes]
+            item = {"name": name, "values": [values.get(index, 0) for index in indexes]}
+        series_items.append(item)
+    if not categories and series_items:
+        categories = [str(index + 1) for index in range(len(series_items[0]["values"]))]
+    return {"chart_type": kind, "categories": categories, "series": series_items, "title": _chart_title(chart)}
+
+
 def _chart_data(shape: Any) -> tuple[dict[str, Any] | None, str | None]:
     """直读原生图表：``chart_type / categories / series[{name, values}] / title``。
 
@@ -406,6 +473,9 @@ def _chart_data(shape: Any) -> tuple[dict[str, Any] | None, str | None]:
 
     try:
         chart = shape.chart
+        xml_data = _xml_chart_data(chart)
+        if xml_data and xml_data["series"]:
+            return xml_data, None
         chart_type = _chart_type_name(chart)
         title = _chart_title(chart)
         categories: list[str] = []

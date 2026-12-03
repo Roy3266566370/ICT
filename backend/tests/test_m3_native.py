@@ -3,6 +3,7 @@ from pathlib import Path
 from collections import Counter
 
 import pytest
+from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.dml import MSO_LINE_DASH_STYLE, MSO_THEME_COLOR
@@ -117,6 +118,49 @@ def test_native_group_with_unrepresented_content_preserves_whole_raster(tmp_path
     assert nodes[0]["whole_group"] is True
     assert nodes[0]["asset_id"] == f"n_{group.shape_id}"
     assert importer.native_group_nodes(Presentation(path).slides[0].shapes[0], nodes[0]) is None
+
+
+def test_mixed_group_expands_with_slide_render(tmp_path, monkeypatch):
+    from app.documents import pptx_export
+
+    ppt = Presentation()
+    slide = ppt.slides.add_slide(ppt.slide_layouts[6])
+    group = slide.shapes.add_group_shape()
+    group.shapes.add_textbox(Pt(10), Pt(20), Pt(40), Pt(20)).text = 'Editable'
+    group.shapes.add_textbox(Pt(0), Pt(0), Pt(0), Pt(0))
+    builder = group.shapes.build_freeform(Pt(60), Pt(20))
+    builder.add_line_segments([(Pt(90), Pt(20)), (Pt(80), Pt(40))])
+    builder.convert_to_shape()
+    preview = tmp_path / 'preview.png'
+    Image.new('RGB', (30, 20), 'blue').save(preview)
+    package = tmp_path / 'object.bin'
+    package.write_bytes(b'embedded object')
+    group.shapes.add_ole_object(str(package), 'Package', Pt(100), Pt(20), Pt(30), Pt(20), icon_file=str(preview))
+    _group_frame(group, position=(100, 50), size=(260, 80), child_position=(0, 0), child_size=(130, 40))
+    source = tmp_path / 'source.pptx'
+    ppt.save(source)
+    render = tmp_path / 'slide.png'
+    Image.new('RGB', (720, 540), 'red').save(render)
+
+    assets = tmp_path / 'assets'
+    document = importer.import_document(source, 'mixed', asset_root=assets, expand_groups=True, page_renders={1: render})
+    page = document['pages'][0]
+    label, curve, ole = page['nodes']
+    assert [node['type'] for node in page['nodes']] == ['text', 'image', 'image']
+    assert len({node['group_id'] for node in page['nodes']}) == 1
+    assert all(not node['whole_group'] for node in page['nodes'])
+    assert (curve['x'], curve['y'], curve['width'], curve['height']) == pytest.approx((220, 90, 60, 40))
+    assert (label['x'], label['y']) == pytest.approx((140, 100))
+    for node, color in [(curve, (255, 0, 0)), (ole, (0, 0, 255))]:
+        with Image.open(assets / 'p01' / node['native_file']) as image:
+            assert image.convert('RGB').getpixel((0, 0)) == color
+
+    monkeypatch.setattr(pptx_export, 'native_asset_path', lambda *args: assets / 'p01' / args[-1])
+    label['x'] += 10
+    page['modified'] = True
+    exported = pptx_export.export_pptx('mixed', source, document)
+    from io import BytesIO
+    assert len(Presentation(BytesIO(exported)).slides[0].shapes) == 3
 
 
 def test_linear_algebra_slide_two_matrix_group_is_editable():

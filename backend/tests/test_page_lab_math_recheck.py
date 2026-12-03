@@ -103,6 +103,7 @@ def test_generation_records_recheck_trace_and_retries_wrong_metric():
     result = lab.generate_page_lab({"page_no": 2, "material_title": "运动学", "page_title": "位移", "page_text": "s = gain*t"}, client=client)
     assert len(client.payloads) == 2
     assert "确定性重算" in client.payloads[-1]["previous_error"]
+    assert "不要舍入" in client.payloads[-1]["previous_error"]
     report = result["verification"]
     assert report["math_checks_declared"] is True
     assert report["deterministic_recheck"]["status"] == "passed"
@@ -111,6 +112,23 @@ def test_generation_records_recheck_trace_and_retries_wrong_metric():
     assert report["source_trace"]["extracted_formulas"]
     assert 1 <= len(report["probe_samples"]) <= 8
     assert report["probe_samples"][0]["input_values"]
+
+
+def test_retry_feedback_points_to_disallowed_call():
+    program = "function render(input) {\n  const calculate = Function('return 1');\n}"
+    feedback = lab._repair_feedback("视图程序包含禁止能力：Function(", program)
+    assert "第 2 行" in feedback
+    assert "纯函数" in feedback
+
+
+def test_lagrange_recipe_rechecks_polynomial_at_fixed_nodes():
+    result = lab.generate_page_lab({
+        "page_no": 7,
+        "page_title": "拉格朗日多项式",
+        "page_text": "Lagrange Polynomial 和 Lagrange Basis",
+    }, client=SimpleNamespace(available=lambda: False))
+    assert result["recipe_id"] == "lagrange_interpolation"
+    assert result["verification"]["deterministic_recheck"]["status"] == "passed"
 
 
 def test_generation_without_math_checks_uses_contract_only():

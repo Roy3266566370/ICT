@@ -16,7 +16,14 @@ export interface SceneParagraph {
   text:string;align?:TextStyle['align'];line_height?:number;line_spacing_pt?:number;space_before?:number;space_after?:number;
   bullet?:boolean;list_type?:'bullet'|'ordered';runs:Array<{text:string;style:Partial<TextStyle>}>;
 }
-export interface ChartData {categories:string[];series:Array<{name:string;values:number[]}>;title?:string;chart_type?:string;}
+export interface ChartSeries {
+  name:string;
+  values:number[];
+  x_values?:number[];
+  y_values?:number[];
+  bubble_sizes?:number[];
+}
+export interface ChartData {categories:string[];series:ChartSeries[];title?:string;chart_type?:string;}
 export type InteractionTemplate='grid_transform'|'circle_ellipse'|'vectors'|'eigen_probe'|'inverse_map'|'det_area'|'basis_change';
 export interface NodeInteraction {
   kind:'formula'|'matrix'|'figure'|'chart';

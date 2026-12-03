@@ -9,7 +9,7 @@ import re
 
 from PIL import Image
 from pptx import Presentation
-from pptx.chart.data import CategoryChartData
+from pptx.chart.data import BubbleChartData, CategoryChartData, XyChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.dml import MSO_LINE_DASH_STYLE
@@ -302,15 +302,31 @@ def _chart(shapes,box,config,palette=None):
     series=config.get('series',[])
     if not categories or not series:
         return None
-    data=CategoryChartData()
-    data.categories=categories
-    for item in series:
-        values=item['values']
-        data.add_series(item.get('name',''),(values[i] if i<len(values) else None for i in range(len(categories))))
     kind=XL_CHART_TYPE.__members__.get(config.get('chart_type',''),XL_CHART_TYPE.COLUMN_CLUSTERED)
+    if kind in (XL_CHART_TYPE.XY_SCATTER, XL_CHART_TYPE.BUBBLE):
+        bubble=kind==XL_CHART_TYPE.BUBBLE
+        data=BubbleChartData() if bubble else XyChartData()
+        for item in series:
+            line=data.add_series(item.get('name',''))
+            for i, y in enumerate(item['values']):
+                xs=item.get('x_values', [])
+                x=xs[i] if i<len(xs) else i+1
+                if bubble:
+                    sizes=item.get('bubble_sizes', [])
+                    line.add_data_point(x,y,sizes[i] if i<len(sizes) else 1)
+                else:
+                    line.add_data_point(x,y)
+    else:
+        data=CategoryChartData()
+        data.categories=categories
+        for item in series:
+            values=item['values']
+            data.add_series(item.get('name',''),(values[i] if i<len(values) else None for i in range(len(categories))))
     try:
         graphic=shapes.add_chart(kind,*box,data)
     except (KeyError,NotImplementedError,ValueError):
+        if kind in (XL_CHART_TYPE.XY_SCATTER, XL_CHART_TYPE.BUBBLE):
+            return None
         graphic=shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,*box,data)
     if config.get('title'):
         graphic.chart.chart_title.text_frame.text=config['title']
@@ -531,7 +547,7 @@ def _custom_geometry(shape, paths):
 def _changed(node):
     return (node.get('hidden') or node.get('deleted') or
             any(node.get('base_'+key,node.get(key))!=node.get(key) for key in
-                ('x','y','width','height','rotation','opacity','text','style','paragraphs')))
+                ('x','y','width','height','rotation','opacity','text','style','paragraphs','chart')))
 
 
 def _referenced_relations(element):
@@ -626,12 +642,17 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
 
     # Automatic vectorisation may replace a group with editable children.
     nodes_by_source={node.get('source_shape_id'):node for node in page['nodes'] if node.get('source_shape_id')}
+    expanded_groups={}
+    for node in page['nodes']:
+        if node.get('group_id') and node.get('figure_provenance')=='native':
+            expanded_groups.setdefault(node['group_id'],[]).append(node)
     untouched_group_members={}
     for shape in by_id.values():
         if shape.shape_type!=MSO_SHAPE_TYPE.GROUP or shape.shape_id in nodes_by_source:
             continue
         try:
-            children=[nodes_by_source.get(number) for number in native_children(shape)]
+            children=expanded_groups.get(f'grp_{shape.shape_id}') or [
+                nodes_by_source.get(number) for number in native_children(shape)]
         except ValueError:
             continue
         if not children or not all(n and n.get('figure_provenance')=='native' for n in children):

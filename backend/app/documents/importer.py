@@ -19,7 +19,7 @@ from pptx.text.text import Font
 from ..parsers.pptx_parser import _walk_shapes
 
 EMU_PER_POINT=12700
-NATIVE_IMPORT_VERSION = 7
+NATIVE_IMPORT_VERSION = 8
 _M_NS = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 _A14_NS = '{http://schemas.microsoft.com/office/drawing/2010/main}'
 _MC_NS = '{http://schemas.openxmlformats.org/markup-compatibility/2006}'
@@ -614,18 +614,15 @@ def _line_style(shape, theme, mapping):
 
 
 def _group_members(group):
+    supported = {qn('p:' + tag) for tag in ('grpSp', 'sp', 'cxnSp', 'pic', 'graphicFrame')}
     for element in group._element:
         if element.tag in (qn('p:nvGrpSpPr'), qn('p:grpSpPr')):
             continue
         if element.tag == _MC_NS + 'AlternateContent':
-            choices = [choice for choice in element.findall(_MC_NS + 'Choice')
-                       if [choice.nsmap.get(prefix) for prefix in choice.get('Requires', '').split()]
-                       == [_A14_NS[1:-1]]]
-            if (len(choices) != 1 or len(choices[0]) != 1 or choices[0][0].tag != qn('p:sp')
-                    or choices[0][0].find('.//' + _M_NS + 'oMath') is None):
-                raise ValueError('Unsupported alternate group member')
-            element = choices[0][0]
-        if element.tag not in (qn('p:grpSp'), qn('p:sp'), qn('p:cxnSp'), qn('p:pic')):
+            variants = [item for variant in element for item in variant if item.tag in supported]
+            element = next((item for item in variants if item.find('.//' + _M_NS + 'oMath') is not None),
+                           next((item for item in variants if item.tag == qn('p:pic')), variants[0] if variants else None))
+        if element is None or element.tag not in supported:
             raise ValueError('Unsupported group member')
         yield SlideShapeFactory(element, group)
 
@@ -683,7 +680,7 @@ def _group_preset(current, transform, width, height, theme, mapping):
     kind = preset.get('prst') if preset is not None else None
     allowed = {qn('a:' + tag) for tag in ('xfrm', 'prstGeom', 'solidFill', 'noFill', 'gradFill', 'ln')}
     line = props.find(qn('a:ln'))
-    if (kind not in ('rect', 'ellipse', 'leftBracket')
+    if (kind not in NATIVE_PRESETS | {'leftBracket'}
             or any(child.tag not in allowed for child in props)
             or (line is not None and (set(line.attrib) - {'w'} or any(
                 child.tag not in (qn('a:solidFill'), qn('a:noFill'), qn('a:headEnd'), qn('a:tailEnd'))
@@ -716,8 +713,9 @@ def _group_preset(current, transform, width, height, theme, mapping):
     return result
 
 
-def native_group_nodes(shape, node: dict, *, asset_root: Path | None = None) -> list[dict] | None:
-    """Replace a group only when every visible object has an editable representation."""
+def native_group_nodes(shape, node: dict, *, asset_root: Path | None = None,
+                       page_render_path: Path | None = None) -> list[dict] | None:
+    """Represent each visible group member as an editable node or an image."""
     from .auto_vectors import _vector
 
     if shape.shape_type != MSO_SHAPE_TYPE.GROUP:
@@ -734,30 +732,98 @@ def native_group_nodes(shape, node: dict, *, asset_root: Path | None = None) -> 
                 raise ValueError('Native geometry exceeds page bounds')
             return float(px), float(py)
 
+        def raster(current, base, transform, width, height):
+            filename = f'n_{current.shape_id}.png'
+            target = asset_root / filename if asset_root is not None else None
+            if target is None:
+                raise ValueError('No group asset directory')
+            # OLE previews are image relationships, never the embedded object itself.
+            for preview in current._element.iter(qn('a:blip'), '{urn:schemas-microsoft-com:vml}imagedata'):
+                rid = preview.get(qn('r:embed')) or preview.get(qn('r:id'))
+                try:
+                    if not rid or np.linalg.det(transform[:2, :2]) < 0:
+                        continue
+                    frame = _group_frame(transform, width, height)
+                    if _save_native_image(current.part.related_part(rid).blob, target):
+                        return {**base, **frame, 'type': 'image', 'native_file': filename}
+                except (AttributeError, KeyError, ValueError):
+                    continue
+            if page_render_path is None:
+                raise ValueError('No rendered image for group member')
+            corners = [transform @ (x, y, 1) for x in (0, width) for y in (0, height)]
+            left = max(0, min(p[0] for p in corners))
+            top = max(0, min(p[1] for p in corners))
+            right = min(page_width, max(p[0] for p in corners))
+            bottom = min(page_height, max(p[1] for p in corners))
+            if right <= left or bottom <= top:
+                if right < left or bottom < top:
+                    return None  # Entirely outside the slide.
+                # Horizontal/vertical connectors can have a zero-sized axis.
+                left, right = max(0, left - 1), min(page_width, right + 1)
+                top, bottom = max(0, top - 1), min(page_height, bottom + 1)
+            with Image.open(page_render_path) as image:
+                sx, sy = image.width / page_width, image.height / page_height
+                bounds = (math.floor(left * sx), math.floor(top * sy),
+                          math.ceil(right * sx), math.ceil(bottom * sy))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                image.crop(bounds).save(target, compress_level=2)
+            return {**base, 'type': 'image', 'native_file': filename, 'rotation': 0,
+                    'x': left, 'y': top, 'width': right - left, 'height': bottom - top}
+
         def walk(current, parent):
+            element = current._element
+            base = {**node, 'id': f'n_{current.shape_id}', 'source_shape_id': current.shape_id,
+                    'source_element_id': None, 'name': current.name, 'asset_id': None,
+                    'background_asset_id': None, 'whole_group': False, 'locked': False,
+                    'group_id': node.get('group_id') or f'grp_{shape.shape_id}',
+                    'figure_provenance': 'native'}
             if current.shape_type == MSO_SHAPE_TYPE.GROUP:
-                group_props = current._element.grpSpPr
-                if any(child.tag != qn('a:xfrm') for child in group_props):
-                    raise ValueError('Unsupported group appearance')
+                group_props = element.grpSpPr
                 transform = parent @ _transform(group_props.xfrm, group=True)
                 for child in _group_members(current):
                     walk(child, transform)
                 return
 
-            props = current._element.spPr
-            xfrm = props.xfrm
+            props = getattr(element, 'spPr', None)
+            xfrm = props.xfrm if props is not None else element.xfrm
             transform = parent @ _transform(xfrm)
             width, height = xfrm.ext.cx.pt, xfrm.ext.cy.pt
-            base = {**node, 'id': f'n_{current.shape_id}', 'source_shape_id': current.shape_id,
-                    'source_element_id': None, 'name': current.name, 'asset_id': None,
-                    'background_asset_id': None, 'whole_group': False, 'locked': False,
-                    'figure_provenance': 'native'}
-            if current.shape_type == MSO_SHAPE_TYPE.LINE:
+            has_math = element.find('.//' + _M_NS + 'oMath') is not None
+            if current.shape_type == MSO_SHAPE_TYPE.TEXT_BOX and not has_math and (
+                    min(width, height) < .1 or not current.text.strip()):
+                # Keep visible decoration on an empty box if it has an explicit fill or line.
+                if min(width, height) < .1 or (props.find(qn('a:solidFill')) is None
+                                              and props.find(qn('a:ln')) is None):
+                    return
+            try:
+                result = native(current, base, transform, width, height)
+            except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+                result = raster(current, base, transform, width, height)
+            if result is None:
+                return
+            result.update({f'base_{key}': result[key] for key in ('x', 'y', 'width', 'height', 'rotation', 'opacity')},
+                          base_style=dict(result['style']))
+            if result['type'] == 'text':
+                result['base_paragraphs'] = deepcopy(result['paragraphs'])
+            children.append(result)
+
+        def native(current, base, transform, width, height):
+            props = getattr(current._element, 'spPr', None)
+            if getattr(current, 'has_chart', False):
+                from ..parsers.pptx_parser import _chart_data
+
+                chart, _ = _chart_data(current)
+                if not chart or not chart['categories']:
+                    raise ValueError('Unsupported chart in group')
+                result = {**base, **_group_frame(transform, width, height), 'type': 'chart',
+                          'chart': chart, 'base_chart': deepcopy(chart)}
+            elif current.shape_type == MSO_SHAPE_TYPE.LINE:
                 appearance = _line_style(current, theme, mapping)
                 result = _vector(base, point(transform, 0, 0), point(transform, width, height), appearance)
                 if result is None:
                     raise ValueError('Degenerate line')
-            elif current.shape_type == MSO_SHAPE_TYPE.TEXT_BOX or (
+            elif (current.shape_type == MSO_SHAPE_TYPE.TEXT_BOX and
+                  (current.text.strip() or current._element.find('.//' + _M_NS + 'oMath') is not None)) or (
                     current.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and current.text.strip()):
                 if width < .1 or height < .1:
                     raise ValueError('Invalid native text dimensions')
@@ -788,7 +854,7 @@ def native_group_nodes(shape, node: dict, *, asset_root: Path | None = None) -> 
                           'style': style, 'paragraphs': paragraphs,
                           'word_wrap': False if props.getparent().find('.//' + _M_NS + 'oMath') is not None else frame.word_wrap,
                           'auto_size': int(frame.auto_size or 0)}
-            elif current.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE:
+            elif current.shape_type in (MSO_SHAPE_TYPE.AUTO_SHAPE, MSO_SHAPE_TYPE.TEXT_BOX):
                 for corner in ((0, 0), (0, height), (width, 0), (width, height)):
                     point(transform, *corner)
                 result = {**base, **_group_preset(current, transform, width, height, theme, mapping)}
@@ -803,14 +869,10 @@ def native_group_nodes(shape, node: dict, *, asset_root: Path | None = None) -> 
                           'native_file': filename, 'crop': crop, 'base_crop': dict(crop)}
             else:
                 raise ValueError('Unsupported group child')
-            result.update({f'base_{key}': result[key] for key in ('x', 'y', 'width', 'height', 'rotation', 'opacity')},
-                          base_style=dict(result['style']))
-            if result['type'] == 'text':
-                result['base_paragraphs'] = deepcopy(result['paragraphs'])
-            children.append(result)
+            return result
 
         walk(shape, np.eye(3))
-    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+    except (AttributeError, IndexError, KeyError, OSError, OverflowError, TypeError, ValueError):
         return None
 
     if not children or len({child['id'] for child in children}) != len(children):
@@ -996,7 +1058,13 @@ def _background(slide, theme, mapping):
 
 def _native_picture(shape, target):
     try:
-        blob=shape.image.blob
+        return _save_native_image(shape.image.blob, target)
+    except (AttributeError, KeyError, ValueError):
+        return False
+
+
+def _save_native_image(blob, target):
+    try:
         with Image.open(BytesIO(blob)) as image:
             if image.width * image.height > 30_000_000:
                 return False
@@ -1011,7 +1079,8 @@ def _native_picture(shape, target):
         return False
 
 
-def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_groups:bool=False)->dict:
+def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_groups:bool=False,
+                    page_renders:dict[int,Path]|None=None)->dict:
     from .auto_vectors import _vector
     ppt=Presentation(source)
     pages=[]
@@ -1066,12 +1135,11 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_gro
             complex_shape = False
             if expand_groups and shape.shape_type == MSO_SHAPE_TYPE.GROUP:
                 group_asset_root = asset_root / f'p{number:02d}' if asset_root is not None else None
-                expanded = native_group_nodes(shape, node, asset_root=group_asset_root)
+                expanded = native_group_nodes(shape, node, asset_root=group_asset_root,
+                                              page_render_path=(page_renders or {}).get(number))
                 existing_ids = {item['id'] for item in nodes}
                 if expanded and not any(child['id'] in existing_ids for child in expanded):
-                    gid = f'grp_{shape.shape_id}'
                     for child in expanded:
-                        child['group_id'] = gid
                         child['native_fallback'] = False
                     nodes.extend(expanded)
                     continue

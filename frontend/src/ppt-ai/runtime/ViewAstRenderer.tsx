@@ -463,10 +463,9 @@ export function ViewAstRenderer({
   const emitDrag = (handle: DragHandleSpec, clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg || !onParamChange) return;
-    const rect = svg.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const rawVx = ((clientX - rect.left) / rect.width) * width;
-    const rawVy = ((clientY - rect.top) / rect.height) * height;
+    const screen = svg.getScreenCTM();
+    if (!screen) return;
+    const { x: rawVx, y: rawVy } = new DOMPoint(clientX, clientY).matrixTransform(screen.inverse());
     // 若画布触发了安全区缩放居中，把屏幕点精确逆变换回原 AST 坐标系
     const vx = fit.applied ? (rawVx - fit.tx) / fit.scale : rawVx;
     const vy = fit.applied ? (rawVy - fit.ty) / fit.scale : rawVy;
@@ -634,13 +633,20 @@ export function ViewAstRenderer({
       {svgEl}
       {overlayNodes.map((node, index) => {
         const nodeType = str(node.type);
-        if (nodeType === 'scene3d') {
-          return <Scene3dNodeView key={`scene3d-${index}`} node={node} canvasWidth={width} canvasHeight={height} />;
-        }
         if (nodeType === 'formula') {
           return <FormulaOverlay key={`formula-${index}`} node={node} canvasWidth={width} canvasHeight={height} fit={fit} />;
         }
-        return <MermaidNodeView key={`mermaid-${index}`} node={node} canvasWidth={width} canvasHeight={height} />;
+        const overlay = fit.applied ? {
+          ...node,
+          x: num(node.x, 16) * fit.scale + fit.tx,
+          y: num(node.y, 16) * fit.scale + fit.ty,
+          w: num(node.w, width - 32) * fit.scale,
+          h: num(node.h, height - 32) * fit.scale,
+        } : node;
+        if (nodeType === 'scene3d') {
+          return <Scene3dNodeView key={`scene3d-${index}`} node={overlay} canvasWidth={width} canvasHeight={height} />;
+        }
+        return <MermaidNodeView key={`mermaid-${index}`} node={overlay} canvasWidth={width} canvasHeight={height} />;
       })}
     </div>
   );

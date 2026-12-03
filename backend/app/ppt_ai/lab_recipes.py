@@ -633,7 +633,58 @@ def _dl_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _lagrange_params(_slots):
+    return [
+        {"id": "x", "label": "查询点 x", "min": -0.8, "max": 1, "step": 0.05, "default": 0.7},
+        {"id": "y_mid", "label": "中间节点 y₁", "min": 0, "max": 3, "step": 0.1, "default": 0.5},
+    ]
+
+
+def _build_lagrange_program(_slots):
+    return """function render(input) {
+  var u = -1 + (input.x + 1) * input.t;
+  function interpolated(x) {
+    return x*(x-1)/2 + input.y_mid*(1-x*x) + x*(x+1);
+  }
+  var points = [];
+  for (var i=0; i<=60; i++) {
+    var x = -1 + i/30;
+    points.push([x, interpolated(x)]);
+  }
+  var result = interpolated(u);
+  var frame = {x:64,y:50,w:592,h:312};
+  var axes = {box:frame,x_min:-1.1,x_max:1.1,y_min:-0.2,y_max:3.4};
+  return {version:'ppt-ai.view.1',width:720,height:420,metrics:{interpolated:result},interactions:[],nodes:[
+    Object.assign({},axes,{id:'axes',type:'axes',x_label:'x',y_label:'L₂(x)'}),
+    Object.assign({},axes,{id:'curve',type:'function-plot',points:points,color:'#2563eb'}),
+    Object.assign({},axes,{id:'samples',type:'scatter',points:[[-1,1],[0,input.y_mid],[1,2]],color:'#334155'}),
+    Object.assign({},axes,{id:'probe',type:'scatter',points:[[u,result]],color:'#b45309'}),
+    {id:'value',type:'text',x:70,y:32,text:'x = '+u.toFixed(2)+'    L₂(x) = '+result.toFixed(3)}
+  ]};
+}"""
+
+
 RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
+    RecipeSpec(
+        id="lagrange_interpolation",
+        discipline="numerical_analysis",
+        default_title="拉格朗日插值",
+        default_summary="用互异横坐标上的三个教学样例点构造二次插值多项式，跟踪查询点与曲线读数。",
+        keywords=("拉格朗日多项式", "拉格朗日插值", "lagrange polynomial", "lagrange basis"),
+        formula_hints=("li(xj)", "kronecker delta", "拉氏基函数"),
+        params_factory=_lagrange_params,
+        presets=(),
+        timeline={"duration_s": 5, "stops": [{"t": 0, "label": "从左端节点出发"}, {"t": 1, "label": "读取插值结果"}]},
+        explain=("横坐标 −1、0、1 固定且互异，基函数分母恒非零。", "调整中间节点的纵坐标，观察多项式始终穿过三个节点。"),
+        math_checks=({
+            "key": "interpolated",
+            "formula": "((x+1)*t-1)*((x+1)*t-2)/2+y_mid*(1-((x+1)*t-1)^2)+((x+1)*t-1)*(x+1)*t",
+            "source": "L(x) = Σ yᵢ lᵢ(x), lᵢ(xⱼ)=δᵢⱼ",
+            "tolerance": 1e-6,
+        },),
+        program_builder=_build_lagrange_program,
+        priority=14,
+    ),
     RecipeSpec(
         id="linalg_transform_order",
         discipline="linear_algebra",

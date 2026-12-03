@@ -249,8 +249,9 @@ if sync_backend:
 service_flags = "" if sync_backend else "--no-deps "
 remote_cmd = (
     f"set -e; {clean_frontend_cmd}tar -xzf - -C {remote_dir}"
-    f" && chmod -R a+rX {remote_dir}/backend {remote_dir}/contracts {remote_dir}/deploy"
-    f" && cd {remote_dir}{prepare_backend}"
+    f" && find {remote_dir}/backend/app {remote_dir}/contracts -type d -exec chmod a+rx {{}} +"
+    + (f" && find {remote_dir}/frontend/dist -type d -exec chmod a+rx {{}} +" if sync_frontend else "")
+    + f" && cd {remote_dir}{prepare_backend}"
     f" && {compose} up -d --build --wait {service_flags}{service_arg}"
     + (f" && {compose} exec -T backend sh -c "
        "'test -r /contracts/ppt-ai/manifest.schema.json && node --permission -p process.version"

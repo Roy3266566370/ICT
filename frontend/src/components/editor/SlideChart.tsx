@@ -15,6 +15,11 @@ export function SlideChart({data,theme}:{data:ChartData;theme?:DeckTheme}) {
   const y=(value:number)=>bottom-(value-min)/(max-min||1)*(bottom-top);
   const x=(index:number)=>left+(index+.5)*indexWidth;
   const kind=data.chart_type??'COLUMN_CLUSTERED';
+  const xy=kind==='XY_SCATTER'||kind==='BUBBLE';
+  const xValues=xy?series.flatMap(item=>item.values.map((_,i)=>item.x_values?.[i]??i+1)):[];
+  const minX=Math.min(...xValues),maxX=Math.max(...xValues);
+  const plotX=(value:number)=>maxX===minX?(left+right)/2:left+(value-minX)/(maxX-minX)*(right-left);
+  const bubbleMax=Math.max(1,...(xy?series.flatMap(item=>item.bubble_sizes??[]):[]));
   const pie=kind==='PIE'||kind==='DOUGHNUT';
   const horizontal=kind==='BAR_CLUSTERED';
   const area=kind==='AREA',line=kind==='LINE'||area;
@@ -42,11 +47,21 @@ export function SlideChart({data,theme}:{data:ChartData;theme?:DeckTheme}) {
       </g>)}
     </>:<>
       <path d={`M${left},${top}V${bottom}H${right}`} fill="none" stroke={palette?.border??'#c5ccda'}/>
-      {horizontal?categories.map((label,i)=><text key={i} x={left-6} y={top+(i+.6)*band}
+      {xy?[...new Set([minX,(minX+maxX)/2,maxX])].filter(Number.isFinite).map(value=>
+        <text key={value} x={plotX(value)} y={bottom+16} textAnchor="middle" fontSize={10} fill={palette?.text}>
+          {Number(value.toPrecision(4))}
+        </text>):horizontal?categories.map((label,i)=><text key={i} x={left-6} y={top+(i+.6)*band}
         textAnchor="end" fontSize={10} fill={palette?.text}>{label.slice(0,8)}</text>):
         categories.map((label,i)=><text key={i} x={x(i)} y={bottom+16} textAnchor="middle" fontSize={10}
           fill={palette?.text}>{label.slice(0,10)}</text>)}
       {series.map((item,k)=>{
+        if(xy)return <g key={k}>{item.values.map((value,i)=>{
+          const pointX=item.x_values?.[i]??i+1;
+          const radius=kind==='BUBBLE'?Math.max(2,12*Math.sqrt(Math.max(0,item.bubble_sizes?.[i]??1)/bubbleMax)):3;
+          return <circle key={i} cx={plotX(pointX)} cy={y(value)} r={radius} fill={color(k)} fillOpacity={.75}>
+            <title>{item.name} ({pointX}, {value})</title>
+          </circle>;
+        })}</g>;
         const points=categories.map((_,i)=>`${x(i)},${y(item.values[i]??0)}`).join(' ');
         if(line)return <g key={k}>
           {area&&categories.length>0&&<polygon points={`${x(0)},${y(0)} ${points} ${x(categories.length-1)},${y(0)}`}

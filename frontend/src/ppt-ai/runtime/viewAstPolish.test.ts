@@ -35,6 +35,23 @@ describe('viewAstPolish 渲染层兜底', () => {
     assert.ok(fit.scale < 1 && fit.scale > 0.3);
   });
 
+  it('放大并居中角落里的主图表，远处的孤立节点不压缩主图', () => {
+    const fit = computeAutoFitTransform([
+      { type: 'chart', x: 50, y: 70, w: 240, h: 160 },
+      { type: 'point', x: 9000, y: 200 },
+    ], 720, 420);
+    assert.ok(fit.applied && fit.scale > 2);
+    assert.ok(Math.abs(170 * fit.scale + fit.tx - 360) < 1e-8);
+    assert.ok(Math.abs(150 * fit.scale + fit.ty - 210) < 1e-8);
+  });
+
+  it('按高层图元的 box 计算内容并保持默认全幅图元大小', () => {
+    assert.ok(computeAutoFitTransform([
+      { type: 'function-plot', box: { x: 80, y: 75, w: 180, h: 110 } },
+    ], 720, 420).scale > 1);
+    assert.equal(computeAutoFitTransform([{ type: 'function-plot' }], 720, 420).applied, false);
+  });
+
   it('重叠文字自动垂直避让，且向量标签按象限选择朝向', () => {
     const adjusted = resolveTextCollisions(
       [

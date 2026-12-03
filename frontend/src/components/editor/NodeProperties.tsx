@@ -3,7 +3,7 @@ import {DynamicStyleControls} from './DynamicStyleControls';
 import {useId,useState} from 'react';
 import {resizeVector} from '@/document/vectorGeometry';
 import {ALIGN_ACTIONS,EditorIcon} from './EditorIcons';
-import type {DeckTheme,SceneNode,NodePatch,TextStyle,PageMetadata,PageTransition} from '@/document/types';
+import type {ChartData, ChartSeries,DeckTheme,SceneNode,NodePatch,TextStyle,PageMetadata,PageTransition} from '@/document/types';
 import {DEFAULT_PAGE_TRANSITION_MS,PAGE_TRANSITIONS} from '@/document/pageTransitions';
 import {SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
 import {WORKSHOP_PLUGIN_CATALOG,workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
@@ -320,6 +320,33 @@ function FontFamilyField({family,onChange,label:fieldLabel='字体'}:{family:str
   </label>;
 }
 
+function PointChartFields({chart,onPatch}:{chart:ChartData;onPatch:Props['onPatch']}) {
+  const fields: Array<{ key:'x_values'|'values'|'bubble_sizes'; label:string }> = [
+    {key:'x_values',label:'X'}, {key:'values',label:'Y'},
+  ];
+  if(chart.chart_type==='BUBBLE') fields.push({key:'bubble_sizes',label:'气泡大小'});
+  function edit(seriesIndex:number, row:number, key:typeof fields[number]['key'], value:number) {
+    if(!Number.isFinite(value)) return;
+    const series=chart.series.map((item,index):ChartSeries=>{
+      if(index!==seriesIndex) return item;
+      const numbers=item.values.map((_,point)=>point===row?value:item[key]?.[point]??(key==='x_values'?point+1:1));
+      return {...item,[key]:numbers,...(key==='values'?{y_values:numbers}:{})};
+    });
+    const categories=key==='x_values'&&seriesIndex===0?series[0]!.x_values!.map(String):chart.categories;
+    onPatch({chart:{...chart,series,categories}},'chart');
+  }
+  return <div className={styles.dataGrid}><table>
+    <thead><tr><th>系列</th>{fields.map(({key,label})=><th key={key}>{label}</th>)}</tr></thead>
+    <tbody>{chart.series.flatMap((series,index)=>series.values.map((_,row)=><tr key={`${index}-${row}`}>
+      <td>{series.name} {row+1}</td>{fields.map(({key,label})=><td key={key}>
+        <input type="number" step="any" aria-label={`图表系列 ${index+1} 第 ${row+1} 点 ${label}`}
+          value={series[key]?.[row]??(key==='x_values'?row+1:1)}
+          onChange={event=>edit(index,row,key,event.target.valueAsNumber)}/>
+      </td>)}
+    </tr>))}</tbody>
+  </table></div>;
+}
+
 function NodeStyle({node,disabled,onPatch,onCropImage,onReplaceImage}:Props&{node:SceneNode}){
   const setStyle=(style:Partial<TextStyle>)=>onPatch({style},`style.${Object.keys(style)[0]}`);
   const text=node.type==='text';
@@ -450,11 +477,14 @@ function NodeStyle({node,disabled,onPatch,onCropImage,onReplaceImage}:Props&{nod
           <option value="COLUMN_CLUSTERED">柱状图</option><option value="BAR_CLUSTERED">条形图</option>
           <option value="LINE">折线图</option><option value="AREA">面积图</option>
           <option value="PIE">饼图</option><option value="DOUGHNUT">环形图</option>
+          <option value="XY_SCATTER">散点图</option><option value="BUBBLE">气泡图</option>
         </select></label>
-        <div className={styles.dataGrid}><table><thead><tr><th>分类</th>{node.chart.series.map((s,i)=><th key={i}>{s.name}</th>)}</tr></thead>
+        {node.chart.chart_type==='XY_SCATTER'||node.chart.chart_type==='BUBBLE'
+          ?<PointChartFields chart={node.chart} onPatch={onPatch}/>
+          :<div className={styles.dataGrid}><table><thead><tr><th>分类</th>{node.chart.series.map((s,i)=><th key={i}>{s.name}</th>)}</tr></thead>
         <tbody>{node.chart.categories.map((category,i)=><tr key={i}><td><input aria-label={`图表分类 ${i+1}`} value={category} onChange={e=>onPatch({chart:{...node.chart!,categories:node.chart!.categories.map((v,a)=>a===i?e.target.value:v)}},'chart')}/></td>
           {node.chart!.series.map((s,j)=><td key={j}><input type="number" step="any" aria-label={`图表系列 ${j+1} 第 ${i+1} 行`} value={s.values[i]??0} onChange={e=>{
             const v=Number(e.target.value);if(Number.isFinite(v))onPatch({chart:{...node.chart!,series:node.chart!.series.map((s,a)=>a===j?{...s,values:s.values.map((n,b)=>b===i?v:n)}:s)}},'chart');
-          }}/></td>)}</tr>)}</tbody></table></div></section>}
+          }}/></td>)}</tr>)}</tbody></table></div>}</section>}
   </fieldset>;
 }

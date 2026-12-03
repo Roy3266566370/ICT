@@ -26,6 +26,8 @@ def _render_lock(material_id:str,page_no:int)->threading.Lock:
         return _RENDER_LOCKS.setdefault(key,threading.Lock())
 
 def ensure_document(material_id:str,title:str)->dict:
+    from ..render import PAGE_IMAGE_PATTERN, existing_page_images
+
     with LOCK:
         document=read_document(material_id)
         root=document_root(material_id)
@@ -41,7 +43,10 @@ def ensure_document(material_id:str,title:str)->dict:
             if source.is_file():
                 try:
                     key=sha256(source.read_bytes()).hexdigest()[:24]
-                    imported=import_document(source,title,asset_root=root/'native'/key,expand_groups=True)
+                    page_renders={int(match.group('page_no')): path for path in existing_page_images(material_id)
+                                  if (match:=PAGE_IMAGE_PATTERN.fullmatch(path.name)) and not match.group('erased')}
+                    imported=import_document(source,title,asset_root=root/'native'/key,expand_groups=True,
+                                             page_renders=page_renders)
                     if document is None or (document.get('revision')==0
                             and not any(page.get('modified') for page in document['pages'])
                             and all(page.get('rendered_only') for page in document['pages'])):
@@ -91,6 +96,10 @@ def _upgrade_document(document, imported):
                 node['shape']=original['shape']
             if not page.get('modified'):
                 node['opacity']=original['opacity']
+            if 'chart' in original and node.get('chart')==node.get('base_chart'):
+                node['chart']=deepcopy(original['chart'])
+                node['base_chart']=deepcopy(original['chart'])
+                node['native_fallback']=original['native_fallback']
             style_changes={key:value for key,value in node['style'].items()
                            if key in node.get('style_modified',[]) or node['base_style'].get(key)!=value}
             node['style']={**original['style'],**style_changes}
