@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { discoverInstrumentParams } from './instrumentParams.ts';
+import { discoverInstrumentParams, isRuleControlDrivenByUpstreamSlider } from './instrumentParams.ts';
 import type { CanvasDoc, CanvasNode } from './types.ts';
 
 const node = (id: string, type: CanvasNode['type'], params: Record<string, number> = {}, extra: Partial<CanvasNode> = {}) =>
@@ -60,4 +60,40 @@ test('自动收集顶层复合积木的外露子参数并可定位写回目标',
   assert.equal(item.compId, 'comp');
   assert.equal(item.innerId, 'inner');
   assert.equal(item.paramKey, 'v');
+});
+
+test('AI 规则块内部滑杆已由上游顶层 slider 驱动时自动去重识别（按端口名或归一化标题）', () => {
+  const sArpu = node('s1', 'slider', { v: 50, min: 10, max: 200, step: 1 }, { text: '客单价 ARPU ($/月)' });
+  const sDamp = node('s2', 'slider', { v: 0.1, min: 0, max: 1, step: 0.01 }, { text: '阻尼系数' });
+  const rule = node('r1', 'aiRuleBlock');
+  const canvas: CanvasDoc = {
+    version: 1,
+    title: 't',
+    nodes: [sArpu, sDamp, rule],
+    wires: [
+      { id: 'w1', from: 's1', fromPort: 'out', to: 'r1', toPort: 'in' },
+      { id: 'w2', from: 's2', fromPort: 'out', to: 'r1', toPort: 'damping' },
+    ],
+    strokes: [],
+    zoom: 1,
+  };
+  const payload = {
+    inputs: [
+      { id: 'in', label: '客单价 ARPU ($/月)' },
+      { id: 'damping', label: '阻尼系数' },
+    ],
+  };
+
+  assert.equal(isRuleControlDrivenByUpstreamSlider({
+    doc: canvas, ruleNode: rule, payload, control: { key: 'arpu', label: '客单价 ARPU ($/月)' }, nodeTitle: titleOf,
+  }), true);
+  assert.equal(isRuleControlDrivenByUpstreamSlider({
+    doc: canvas, ruleNode: rule, payload, control: { key: 'c', label: '阻尼系数 c (N·s/m)' }, nodeTitle: titleOf,
+  }), true);
+  assert.equal(isRuleControlDrivenByUpstreamSlider({
+    doc: canvas, ruleNode: rule, payload, control: { key: 'damping', label: '阻尼项' }, nodeTitle: titleOf,
+  }), true);
+  assert.equal(isRuleControlDrivenByUpstreamSlider({
+    doc: canvas, ruleNode: rule, payload, control: { key: 'mass', label: '质量 m (kg)' }, nodeTitle: titleOf,
+  }), false);
 });

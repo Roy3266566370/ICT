@@ -5,7 +5,8 @@
  * 延迟寄存器初值，跳过已被 doc.panel.exposed_params 覆盖的项，避免重复控件。
  */
 import { panelParamRange, simParamMeta } from '../living/sim.ts';
-import type { CanvasDoc, CanvasNode, CanvasPanelParam } from './types.ts';
+import type { AiRuleBlockPayload } from './aiRuleBlock.ts';
+import type { CanvasDoc, CanvasNode, CanvasPanelParam, RuleControlSpec } from './types.ts';
 
 export interface DiscoveredNodeParam {
   kind: 'node';
@@ -103,4 +104,55 @@ export function discoverInstrumentParams({ doc, exposed, nodeTitle }: {
     }
   }
   return items;
+}
+
+/** 归一化参数显示名：剥离括号单位、尾部「滑杆/滑块」与标点空白，便于识别同名上游滑杆。 */
+function normalizeParamLabel(raw: string): string {
+  return raw
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .replace(/(滑杆|滑块)\s*$/g, '')
+    .replace(/[\s·•:：\-_/]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function labelsMatch(upstream: string, control: string): boolean {
+  const a = normalizeParamLabel(upstream);
+  const b = normalizeParamLabel(control);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // 兼容「阻尼系数」与「阻尼系数 c (N·s/m)」、「初始振幅」与「初始振幅 A (m)」这类单变量尾标
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 2 && long.startsWith(short)) {
+    const rest = long.slice(short.length);
+    if (/^[a-z0-9α-ω]+$/i.test(rest) && rest.length <= 4) return true;
+  }
+  return false;
+}
+
+/**
+ * 判断某条 AI 规则块的内部控件是否已由上游直接接入的顶层 slider 驱动。
+ * 用于控制舱去重：上游滑杆已呈现在「画布参数（自动发现）」或「外露参数」时，
+ * 隐藏规则块自身会被上游覆盖的重复滑杆。
+ */
+export function isRuleControlDrivenByUpstreamSlider({ doc, ruleNode, payload, control, nodeTitle }: {
+  doc: CanvasDoc;
+  ruleNode: CanvasNode;
+  payload: Pick<AiRuleBlockPayload, 'inputs'>;
+  control: Pick<RuleControlSpec, 'key' | 'label'>;
+  nodeTitle: (node: CanvasNode) => string;
+}): boolean {
+  const byId = new Map(doc.nodes.map((node) => [node.id, node]));
+  const ctrlKey = control.key.trim().toLowerCase();
+  for (const wire of doc.wires) {
+    if (wire.to !== ruleNode.id) continue;
+    const source = byId.get(wire.from);
+    if (!source || source.type !== 'slider') continue;
+    const toPort = (wire.toPort ?? 'in').trim();
+    if (toPort.toLowerCase() === ctrlKey) return true;
+    const portSpec = payload.inputs?.find((input) => input.id === toPort);
+    if (portSpec?.label && labelsMatch(portSpec.label, control.label)) return true;
+    if (labelsMatch(nodeTitle(source), control.label)) return true;
+  }
+  return false;
 }

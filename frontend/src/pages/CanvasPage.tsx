@@ -1178,7 +1178,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
         </div>
         <div className={styles.modes} role="group" aria-label="画布模式">
           <button type="button" aria-pressed={activeMode === 'compose'} onClick={() => setMode('compose')}><span aria-hidden="true">▦ </span>编辑态</button>
-          <button type="button" aria-pressed={activeMode === 'instrument'} onClick={() => { setMode('instrument'); setPaletteOpen(false); setEncapsulating(false); }}><span aria-hidden="true">◉ </span>交互仪器态</button>
+          <button type="button" aria-pressed={activeMode === 'instrument'} onClick={() => { setMode('instrument'); setPaletteOpen(false); setEncapsulating(false); setComposeGuide(null); }}><span aria-hidden="true">◉ </span>交互仪器态</button>
         </div>
         <div className={styles.actions}>
           <button type="button" className={styles.tbtn} disabled={!histInfo.undo} aria-label="撤销" title="撤销 (Ctrl+Z)" onClick={undo}>↶</button>
@@ -1260,7 +1260,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
         <button type="button" onClick={() => setCustomBlockNotice('')} aria-label="关闭提示">×</button>
       </div>}
 
-      {composeGuide && <div className={`${styles.sharebar} ${styles.composeGuide}`} role="status" aria-label="实验引导">
+      {composeGuide && activeMode === 'compose' && <div className={`${styles.sharebar} ${styles.composeGuide}`} role="status" aria-label="实验引导">
         <span>实验已搭好 · 拖动「{composeGuide}」观察实时变化</span>
         <button type="button" className={styles.tbtn} onClick={() => { setMode('instrument'); setComposeGuide(null); }}>
           切换至交互仪器态 →

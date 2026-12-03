@@ -18,7 +18,7 @@ import { NODE_DEFS, type NodeBodyProps } from './nodes.tsx';
 import { defaultInstrumentViewMode, filterDisplayViews, instrumentViewItem, isInstrumentObserver,
   nextInstrumentViewMode, planInstrumentStage, visibleInstrumentOutputs,
   type InstrumentViewAction, type InstrumentViewMode, type SimClockControl } from './instrumentLayout.ts';
-import { discoverInstrumentParams } from './instrumentParams.ts';
+import { discoverInstrumentParams, isRuleControlDrivenByUpstreamSlider } from './instrumentParams.ts';
 import { inferCockpitWeight, planCockpitLayout } from './cockpitLayout.ts';
 import { updateSubNodeParams } from './compositeUtils.ts';
 import { parseAiRulePayload } from './aiRuleBlock.ts';
@@ -1142,6 +1142,9 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
               && customPayload.presetSource.param === control.key) return null;
             if (customBlockProps.values.aux?.kind === 'scalar' && typeof customPayload.presetSource === 'object'
               && customPayload.presetSource.auxiliaryParam === control.key) return null;
+            if (customBlock && isRuleControlDrivenByUpstreamSlider({ doc, ruleNode: customBlock, payload: customPayload, control, nodeTitle })) {
+              return null;
+            }
             const value = customBlock?.params[control.key] ?? control.value;
             return <label key={control.key} className={styles.parameter}>
               <span>{control.label}</span><output>{format(value)}</output>
@@ -1214,38 +1217,45 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
           </label>;
         })}
       </section>}
-      {overviewRuleBlocks.map(({ node, payload, props: blockProps }) => <section key={node.id} data-stage-enrichment>
-        <h3>{nodeTitle(node) === payload.title ? payload.title : `${nodeTitle(node)} · ${payload.title}`}</h3>
-        {payload.presets?.length ? <div className={styles.presets} role="group" aria-label={`${payload.title} 情景预设`}>
-          {payload.presets.map((preset) => <button key={preset.label} type="button"
-            disabled={payload.presetSource ? !blockProps.onRulePreset : !blockProps.onParams}
-            onClick={() => {
-              if (blockProps.onRulePreset) blockProps.onRulePreset(preset);
-              else {
-                blockProps.onParams?.(preset.params);
-                if (preset.text !== undefined) blockProps.onText?.(preset.text);
-              }
-            }}>{preset.label}</button>)}
-        </div> : null}
-        {payload.controls.map((control) => {
-          if (exposed.some((param) => param.node_id === node.id && param.param_key === control.key)) return null;
+      {overviewRuleBlocks.map(({ node, payload, props: blockProps }) => {
+        const visibleControls = payload.controls.filter((control) => {
+          if (exposed.some((param) => param.node_id === node.id && param.param_key === control.key)) return false;
           if (blockProps.values.in?.kind === 'scalar' && typeof payload.presetSource === 'object'
-            && payload.presetSource.param === control.key) return null;
+            && payload.presetSource.param === control.key) return false;
           if (blockProps.values.aux?.kind === 'scalar' && typeof payload.presetSource === 'object'
-            && payload.presetSource.auxiliaryParam === control.key) return null;
-          const value = node.params[control.key] ?? control.value;
-          return <label key={control.key} className={styles.parameter}>
-            <span>{control.label}</span><output>{format(value)}</output>
-            {control.options ? <select value={value} disabled={!blockProps.onParams}
-              onChange={(event) => blockProps.onParams?.({ [control.key]: Number(event.currentTarget.value) })}>
-              {control.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select> : <input className={styles.range} type="range" aria-label={control.label}
-              min={control.min ?? 0} max={control.max ?? 1} step={control.step ?? 0.01} value={value}
-              disabled={!blockProps.onParams}
-              onChange={(event) => blockProps.onParams?.({ [control.key]: event.currentTarget.valueAsNumber })} />}
-          </label>;
-        })}
-      </section>)}
+            && payload.presetSource.auxiliaryParam === control.key) return false;
+          if (isRuleControlDrivenByUpstreamSlider({ doc, ruleNode: node, payload, control, nodeTitle })) return false;
+          return true;
+        });
+        if (!payload.presets?.length && visibleControls.length === 0) return null;
+        return <section key={node.id} data-stage-enrichment>
+          <h3>{nodeTitle(node) === payload.title ? payload.title : `${nodeTitle(node)} · ${payload.title}`}</h3>
+          {payload.presets?.length ? <div className={styles.presets} role="group" aria-label={`${payload.title} 情景预设`}>
+            {payload.presets.map((preset) => <button key={preset.label} type="button"
+              disabled={payload.presetSource ? !blockProps.onRulePreset : !blockProps.onParams}
+              onClick={() => {
+                if (blockProps.onRulePreset) blockProps.onRulePreset(preset);
+                else {
+                  blockProps.onParams?.(preset.params);
+                  if (preset.text !== undefined) blockProps.onText?.(preset.text);
+                }
+              }}>{preset.label}</button>)}
+          </div> : null}
+          {visibleControls.map((control) => {
+            const value = node.params[control.key] ?? control.value;
+            return <label key={control.key} className={styles.parameter}>
+              <span>{control.label}</span><output>{format(value)}</output>
+              {control.options ? <select value={value} disabled={!blockProps.onParams}
+                onChange={(event) => blockProps.onParams?.({ [control.key]: Number(event.currentTarget.value) })}>
+                {control.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select> : <input className={styles.range} type="range" aria-label={control.label}
+                min={control.min ?? 0} max={control.max ?? 1} step={control.step ?? 0.01} value={value}
+                disabled={!blockProps.onParams}
+                onChange={(event) => blockProps.onParams?.({ [control.key]: event.currentTarget.valueAsNumber })} />}
+            </label>;
+          })}
+        </section>;
+      })}
       {!readOnly && !audienceParams && inputAncestors.some((node) => node.type === 'pixelGridSource' || node.type === 'dataset2dSource') && <details className={styles.inputDetails} data-stage-enrichment>
         <summary>编辑实验输入</summary>
         {inputAncestors.flatMap((node) => {
