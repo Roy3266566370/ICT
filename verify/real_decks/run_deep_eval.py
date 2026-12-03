@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -219,29 +220,36 @@ def evaluate_formula(formula: str, values: dict[str, float]) -> tuple[float | No
     return value, None
 
 
+LAB_RUNNER = """
+const fs = require('node:fs');
+const vm = require('node:vm');
+const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+const context = vm.createContext(
+  { inputJson: JSON.stringify(payload.input) },
+  { codeGeneration: { strings: false, wasm: false } }
+);
+vm.runInContext(payload.program, context, {timeout: 3000, filename: 'lab.js'});
+const output = vm.runInContext('JSON.stringify(render(JSON.parse(inputJson)))', context, {timeout: 3000});
+process.stdout.write(output);
+"""
+
+
+def visual_state(value: Any) -> Any:
+    if isinstance(value, list):
+        return [visual_state(item) for item in value
+                if not isinstance(item, dict) or item.get("type") not in {"text", "formula"}]
+    if isinstance(value, dict):
+        return {key: visual_state(item) for key, item in value.items()}
+    return value
+
+
 def run_lab_program(program: str, input_values: dict[str, float], work_dir: Path) -> dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
-    payload_path = work_dir / f"lab_input_{abs(hash(json.dumps(input_values, sort_keys=True)))}.json"
-    payload_path.write_text(json.dumps({"program": program, "input": input_values}), encoding="utf-8")
-    script = work_dir / "lab_runner.js"
-    if not script.is_file():
-        script.write_text(
-            """
-const fs = require('fs');
-const vm = require('vm');
-const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const context = {Math: Math, JSON: JSON, Number: Number, Array: Array, Object: Object};
-vm.createContext(context);
-vm.runInContext(payload.program, context, {timeout: 3000, filename: 'lab.js'});
-if (typeof context.render !== 'function') { throw new Error('render 未定义'); }
-const result = context.render(payload.input);
-process.stdout.write(JSON.stringify(result));
-""".lstrip(),
-            encoding="utf-8",
-        )
     try:
         completed = subprocess.run(
-            ["node", str(script), str(payload_path)],
+            ["node", "--permission", "--max-old-space-size=96", "-e", LAB_RUNNER],
+            input=json.dumps({"program": program, "input": input_values}),
+            cwd=work_dir,
             capture_output=True,
             text=True,
             timeout=15,
@@ -256,16 +264,17 @@ process.stdout.write(JSON.stringify(result));
         view = json.loads(completed.stdout)
     except ValueError as exc:
         return {"ok": False, "error": f"输出不是 JSON：{exc}；{completed.stdout[:200]}"}
-    metrics = view.get("metrics") if isinstance(view, dict) else None
-    nodes = view.get("nodes") if isinstance(view, dict) else None
+    if not isinstance(view, dict) or not isinstance(nodes := view.get("nodes"), list):
+        return {"ok": False, "error": "输出缺少 ViewAST 图形节点"}
+    metrics = view.get("metrics")
+    signature = json.dumps(visual_state(nodes), sort_keys=True, ensure_ascii=False)
     return {
-        "ok": isinstance(view, dict),
+        "ok": True,
         "metrics": metrics if isinstance(metrics, dict) else {},
-        "node_count": len(nodes) if isinstance(nodes, list) else 0,
-        "view_hash": hash(json.dumps(nodes, sort_keys=True, ensure_ascii=False)) if isinstance(nodes, list) else None,
+        "node_count": len(nodes),
+        "view_hash": hashlib.sha256(signature.encode("utf-8")).hexdigest(),
         "view": view,
     }
-
 
 def perturb(params: list[dict[str, Any]]) -> dict[str, float]:
     values: dict[str, float] = {}
@@ -295,13 +304,17 @@ def verify_lab(lab: dict[str, Any], work_dir: Path) -> dict[str, Any]:
     defaults.update({"t": 0.5, "step": 1})
     second = perturb(params)
     second.update({"t": 0.5, "step": 1})
-    early = {**defaults, "t": 0.1, "step": 0}
-    late = {**defaults, "t": 0.95, "step": max(len((lab.get("timeline") or {}).get("stops") or []) - 1, 1)}
 
     run_default = run_lab_program(str(lab.get("program") or ""), defaults, work_dir)
     run_second = run_lab_program(str(lab.get("program") or ""), second, work_dir)
-    run_early = run_lab_program(str(lab.get("program") or ""), early, work_dir)
-    run_late = run_lab_program(str(lab.get("program") or ""), late, work_dir)
+    stops = sorted(float(stop["t"]) for stop in (lab.get("timeline") or {}).get("stops") or [])
+    times = sorted({0.0, 0.1, 0.25, 0.5, 0.75, 0.95, 1.0, *stops})
+    timeline_runs = [
+        run_lab_program(str(lab.get("program") or ""), {
+            **defaults, "t": t, "step": max(0, sum(stop <= t for stop in stops) - 1)
+        }, work_dir)
+        for t in times
+    ]
 
     checks = []
     for check in lab.get("math_checks") or []:
@@ -345,11 +358,9 @@ def verify_lab(lab: dict[str, Any], work_dir: Path) -> dict[str, Any]:
             param_changes = True
         if run_default.get("view_hash") != run_second.get("view_hash"):
             param_changes = True
-    timeline_changes = bool(
-        run_early.get("ok")
-        and run_late.get("ok")
-        and run_early.get("view_hash") != run_late.get("view_hash")
-    )
+    timeline_changes = all(run.get("ok") for run in timeline_runs) and len({
+        run["view_hash"] for run in timeline_runs
+    }) > 1
     return {
         "program_ok": program_ok,
         "program_error": run_default.get("error") or run_second.get("error"),
@@ -358,6 +369,7 @@ def verify_lab(lab: dict[str, Any], work_dir: Path) -> dict[str, Any]:
         "perturbed_run": {key: run_second.get(key) for key in ("ok", "metrics", "node_count", "view_hash", "error")},
         "params_change_view": param_changes,
         "timeline_change_view": timeline_changes,
+        "timeline_samples": times,
         "math_checks": checks,
         "math_checks_pass": bool(checks) and all(
             item["pass"] for row in checks for item in row["sets"] if item.get("lab_value") is not None

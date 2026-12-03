@@ -285,6 +285,15 @@ def stage3_section(results: dict[str, Any]) -> str:
     lines.append("")
     lines.append(f"合计 console/page error：{total_console}；4xx/5xx 异常响应：{total_server}。")
     lines.append("")
+    chart_edits = [(deck["id"], case) for deck in decks for case in deck.get("chart_editor", [])]
+    if chart_edits:
+        lines.append("原生图表数据编辑检查")
+        lines.append("")
+        lines.append("| 课件 | 页 | 图表 | 数据输入框 |")
+        lines.append("|---|---:|---|---|")
+        for deck_id, case in chart_edits:
+            lines.append(f"| {deck_id} | {case['page_no']} | {case['chart_type']} | {'通过' if case.get('ok') else '未通过'} |")
+        lines.append("")
 
     lines.extend(["### 6.2 原稿 vs 编辑稿并排对照（云端截图）", ""])
     for deck in decks:
@@ -350,12 +359,19 @@ def main() -> int:
     generated_at = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M (UTC+8)")
 
     labs = [exp for deck in stage2.get("decks", []) for exp in deck.get("experiments", [])]
-    lab_ok = [exp for exp in labs if exp.get("ok")]
+    verified_behavior = ("program_ok", "params_change_view", "timeline_change_view")
+    lab_ok = [exp for exp in labs if exp.get("ok") and all(
+        (exp.get("verification") or {}).get(key) for key in verified_behavior)]
     math_verified = [exp for exp in labs if (exp.get("verification") or {}).get("math_checks_pass")]
     all_checks = [check for exp in labs for check in ((exp.get("verification") or {}).get("math_checks") or [])]
     check_rows = [row for check in all_checks for row in check.get("sets", [])]
     formula_decks = {deck["id"] for deck in stage2.get("decks", []) if any(
-        (exp.get("verification") or {}).get("math_checks_pass") for exp in deck.get("experiments", []))}
+        exp in lab_ok and (exp.get("verification") or {}).get("math_checks_pass") for exp in deck.get("experiments", []))}
+    interpolation_verified = any(
+        deck["id"] == "S02" and exp in lab_ok
+        and (exp.get("lab") or {}).get("recipe_id") == "lagrange_interpolation"
+        and (exp.get("verification") or {}).get("math_checks_pass")
+        for deck in stage2.get("decks", []) for exp in deck.get("experiments", []))
     passed_points = sum(bool(row.get("pass")) for row in check_rows)
     lab_rate = len(lab_ok) / len(labs) if labs else 0.0
     qa_ok = sum(bool(item.get("ok")) for item in (stage2.get("page_qa") or {}).values())
@@ -371,6 +387,11 @@ def main() -> int:
         for deck in browser_runs
     )
     browser_server = sum(len((deck.get("monitor") or {}).get("server_errors") or []) for deck in browser_runs)
+    browser_failed = sum(1 for record in browser_runs for error in (record.get("monitor") or {}).get("failed_requests", [])
+                         if "net::ERR_ABORTED" not in error)
+    browser_flow_ok = all(
+        not item.get("error") and all(item.get(key) for key in ("editor_loaded", "compare_ok", "page_flip_ok", "present_ok"))
+        for item in browser_decks)
     deployment = results.get("deployment") or {}
     rendered_ok = sum(1 for deck in summary["parsed"] if (deck.get("renders") or {}).get("page_match")
                       and (checks := deck.get("render_checks") or {}).get("pages_checked") == deck.get("expected_pages")
@@ -382,8 +403,8 @@ def main() -> int:
         ("组合图形原生展开率", f"{summary['group_source'] - summary['group_residual']}/{summary['group_source']}（{pct(summary['group_rate'])}）", "855 组中展开 ≥ 95%", summary["group_source"] == 855 and (summary["group_rate"] or 0) >= 0.95),
         ("原生图表与表格留存率", f"图表 {summary['chart_kept']}/40，表格 {summary['table_kept']}/58", "40/40、58/58", summary["chart_kept"] == summary["chart_source"] == 40 and summary["table_kept"] == summary["table_source"] == 58),
         ("导出闭环成功率", f"PPTX {summary['pptx_match']}/25，工程包 {summary['package_ok']}/25，离线 {summary['offline_ok']}/5，分享 {summary['share_ok']}/5", "100%", summary["pptx_match"] == summary["package_ok"] == 25 and summary["offline_ok"] == summary["share_ok"] == 5),
-        ("精选样本实验生成与验算", f"生成 {len(lab_ok)}/{len(labs)}（{pct(lab_rate)}），公式覆盖 {len(formula_decks)}/10，复验 {passed_points}/{len(check_rows)}，构图{'通过' if layout_ok else '待确认或未通过'}", "≥ 85%，覆盖 ≥ 9/10，验算 100%，构图通过", lab_rate >= .85 and len(formula_decks) >= 9 and 'S02' in formula_decks and bool(check_rows) and passed_points == len(check_rows) and layout_ok),
-        ("浏览器与本页问答", f"浏览器 {len(browser_decks)}/10，console {browser_console}，异常响应 {browser_server}，本页问答 {qa_ok}/5", "10 份浏览器无错误，问答 5/5", len(browser_decks) == 10 and all(not item.get("error") and item.get("editor_loaded") for item in browser_decks) and browser_console == browser_server == 0 and qa_ok == 5),
+        ("精选样本实验生成与验算", f"生成 {len(lab_ok)}/{len(labs)}（{pct(lab_rate)}），公式覆盖 {len(formula_decks)}/10，复验 {passed_points}/{len(check_rows)}，S02 插值{'通过' if interpolation_verified else '待确认或未通过'}，构图{'通过' if layout_ok else '待确认或未通过'}", "≥ 85%，覆盖 ≥ 9/10，验算 100%，S02 插值与构图通过", lab_rate >= .85 and len(formula_decks) >= 9 and interpolation_verified and bool(check_rows) and passed_points == len(check_rows) and layout_ok),
+        ("浏览器与本页问答", f"浏览器 {len(browser_decks)}/10，console {browser_console}，异常响应 {browser_server}，网络失败 {browser_failed}，本页问答 {qa_ok}/5", "10 份浏览器无错误，问答 5/5", len(browser_decks) == 10 and browser_flow_ok and browser_console == browser_server == browser_failed == 0 and qa_ok == 5),
     ]
 
     lines: list[str] = []

@@ -524,10 +524,9 @@ def main() -> int:
                 record["player_center"] = viewport_center(page)
                 next_button = page.locator('button[aria-label="下一页"]')
                 if next_button.count():
-                    before_page = page.url
                     next_button.first.click()
-                    page.wait_for_timeout(800)
-                    record["page_flip_ok"] = page.url != before_page or "2" in page.url
+                    page.locator(f'[aria-label="幻灯片第 {core_page + 1} 页"]:visible').first.wait_for(timeout=8000)
+                    record["page_flip_ok"] = True
                 record["player_shot"] = screenshot(page, f"{deck_id}_p{core_page}_player")
                 present = page.locator('button[aria-label="演示"]')
                 if present.count():
@@ -577,6 +576,17 @@ def main() -> int:
             ]
             stage3["interactions"].append(record)
             save_results(results)
+
+        # B01 第 10 页构图复核：画面主体需占据舞台至少 55% 宽高，消除“缩在左角”回归。
+        b01 = next((item for item in stage3.get("interactions") or []
+                    if item.get("deck_id") == "B01" and item.get("page_no") == 10), {})
+        layout = b01.get("view_layout") or {}
+        stage3["visual_review"] = {
+            "B01_p10_layout": layout,
+            "B01_p10_ok": bool(b01.get("ok") and layout.get("width", 0) >= 0.55
+                               and layout.get("height", 0) >= 0.55),
+        }
+        save_results(results)
 
         # 编辑持久化（克隆副本，不污染原始语料）
         if not stage3.get("persistence"):
