@@ -430,7 +430,7 @@ export function ScenePageView({page,scale,editing=false,editingId,preview,childr
       const toolbarWidth=Math.min(530,page.width*scale-16);
       const left=Math.max(8/scale,Math.min(node.x,page.width-(toolbarWidth+8)/scale));
       const top=node.y>=132/scale?node.y-132/scale:node.y+node.height+16/scale;
-      return <div className={styles.inlineControls} data-no-pan aria-label="原位图形属性"
+      return <div className={styles.inlineControls} data-no-pan data-region-ui aria-label="原位图形属性"
         style={{left,top,width:toolbarWidth,transform:`scale(${1/scale})`,transformOrigin:'top left'}}
         onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <VectorControls node={node} onPatch={(patch,key)=>onVectorPatch?.(node.id,patch,key)} author/>

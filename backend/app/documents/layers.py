@@ -73,7 +73,11 @@ def _upgrade_document(document, imported):
         for key in ('notes','background_color','native_ready','native_fallback'):
             if key in source:
                 page.setdefault(key,source[key])
-        source_nodes={node['source_shape_id']:node for node in source['nodes']}
+        source_nodes={node['source_shape_id']:node for node in source['nodes'] if node.get('source_shape_id') is not None}
+        split_pictures={}
+        for node in source['nodes']:
+            if shape_id:=node.get('split_from_shape_id'):
+                split_pictures.setdefault(shape_id,[]).append(node)
         for node in page['nodes']:
             original=source_nodes.get(node.get('source_shape_id'))
             if not original or node.get('figure_provenance') or (node['type']!=original['type'] and page.get('modified')):
@@ -90,6 +94,8 @@ def _upgrade_document(document, imported):
                 node.update({k:original[k] for k in ('type','x','y','height','width','rotation',
                     'base_x','base_y','base_width','base_height','base_rotation','locked')})
             for key in ('native_file','native_fallback','crop','base_crop','shape_paths','base_opacity'):
+                if key in ('crop','base_crop') and original.get('native_picture_trimmed'):
+                    continue
                 if key in original:
                     node.setdefault(key,original[key])
             if not page.get('modified') or node.get('shape') in (None,'rect'):
@@ -112,17 +118,32 @@ def _upgrade_document(document, imported):
                     node['text']=original['text']
                     node['base_text']=original['base_text']
         if not page.get('modified'):
-            source_shape_ids={original.get('source_shape_id') for original in source['nodes'] if original.get('source_shape_id') is not None}
             # 若旧版整块 whole_group 在新版导入中已被原生拆解为独立子图形，移除旧整块占位并用新版子图形替换
-            if any(node.get('whole_group') and node.get('source_shape_id') not in source_shape_ids for node in page['nodes']):
+            if any(node.get('whole_group') and node.get('source_shape_id') not in source_nodes for node in page['nodes']):
                 page['nodes']=[deepcopy(original) for original in source['nodes']]
                 page['native_fallback']=bool(source.get('native_fallback'))
             else:
-                existing_shape_ids={node.get('source_shape_id') for node in page['nodes'] if node.get('source_shape_id') is not None}
-                for original in source['nodes']:
-                    sid=original.get('source_shape_id')
-                    if sid is not None and sid not in existing_shape_ids:
-                        page['nodes'].append(deepcopy(original))
+                existing_shape_ids={node.get('source_shape_id') for node in page['nodes']}
+                upgraded=[]
+                pictures_changed=False
+                for node in sorted(page['nodes'],key=lambda node:node['z']):
+                    sid=node.get('source_shape_id')
+                    original=source_nodes.get(sid)
+                    if (original and original['type']==node['type']=='image' and not node.get('figure_provenance')
+                            and (original.get('native_picture_trimmed') or (node.get('locked') and not original['locked']))):
+                        upgraded.extend(deepcopy(split_pictures.get(sid,[original])))
+                        pictures_changed=True
+                    else:
+                        upgraded.append(node)
+                for sid, original in source_nodes.items():
+                    if sid not in existing_shape_ids:
+                        additions=split_pictures.get(sid,[original])
+                        upgraded.extend(deepcopy(additions))
+                        pictures_changed |= len(additions)>1
+                if pictures_changed:
+                    for z, node in enumerate(upgraded):
+                        node['z']=z
+                page['nodes']=upgraded
                 if source.get('native_fallback'):
                     page['native_fallback']=True
 

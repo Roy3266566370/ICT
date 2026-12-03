@@ -15,7 +15,7 @@
   font-size:12px; font-weight:500; white-space:nowrap; transition:background .14s ease,color .14s ease,border-color .14s ease;
 }
 .toolbar button:hover:not(:disabled),.formatBar button:hover:not(:disabled) { background:#f0edfb; color:#5945b8; }
-.toolbar button[aria-expanded=true],.formatBar button[aria-pressed=true] {
+.toolbar button[aria-expanded=true],.toolbar button[aria-pressed=true],.formatBar button[aria-pressed=true] {
   background:#e8e2fc; border-color:#c7b8f3; color:#4e39b0;
 }
 .toolbar button:disabled { opacity:.38; }
@@ -162,6 +162,15 @@
 .gapGuide[data-axis=x] { height:8px; transform:translateY(-50%); border-width:0 1px 1px; }
 .gapGuide[data-axis=y] { width:8px; transform:translateX(-50%); border-width:1px 1px 1px 0; }
 .drawBox { position:absolute; box-sizing:border-box; border:1px dashed #1e73a8; background:#e9f3fa55; pointer-events:none; z-index:60000; }
+.sceneEditorUi { display:contents; }
+.frame[data-region-mode] { cursor:crosshair; touch-action:none; }
+.frame[data-region-mode] [data-node-id],.frame[data-region-mode] [data-vector-node] * { cursor:crosshair; }
+.regionSize { position:absolute; left:0; top:0; transform-origin:top left; padding:2px 5px; background:#18486f; color:white;
+  font-size:11px; white-space:nowrap; }
+.regionActions { position:absolute; z-index:60001; display:flex; gap:4px; padding:4px; background:white; color:#24314b; border:1px solid #cdd6e6;
+  border-radius:7px; box-shadow:0 4px 15px #18233d2b; transform-origin:top left; white-space:nowrap; }
+.regionActions button { padding:5px 7px; border:0; border-radius:4px; background:#eef2fb; color:#24314b; font-size:12px; }
+.regionActions button:hover:not(:disabled) { background:#e8e2fc; color:#4e39b0; }
 .preparing { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); max-width:400px; padding:16px 22px; border:1px solid #ddd6ef; background:#fffffff2; border-radius:10px; box-shadow:0 7px 35px #29204416; color:#8b80a5; font-size:12px; text-align:center; line-height:1.8; }
 .preparing button { display:block; margin:10px auto 0; padding:5px 12px; border:1px solid #c8bae9; border-radius:5px; background:#f4f0ff; color:#785ab3; }
 .properties { width:316px; min-width:0; flex-shrink:0; background:#fff; border-left:1px solid #e0e3ed;

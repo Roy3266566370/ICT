@@ -16,10 +16,11 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.shapes.shapetree import SlideShapeFactory
 from pptx.text.text import Font
+from .picture_alpha import editable_picture_nodes
 from ..parsers.pptx_parser import _walk_shapes
 
 EMU_PER_POINT=12700
-NATIVE_IMPORT_VERSION = 8
+NATIVE_IMPORT_VERSION = 9
 _M_NS = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 _A14_NS = '{http://schemas.microsoft.com/office/drawing/2010/main}'
 _MC_NS = '{http://schemas.openxmlformats.org/markup-compatibility/2006}'
@@ -1133,6 +1134,7 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_gro
               'asset_id':f'n_{shape.shape_id}','background_asset_id':f'n_{shape.shape_id}_empty' if has_text else None,
               'whole_group':'GROUP' in native_kind}
             complex_shape = False
+            picture_nodes = None
             if expand_groups and shape.shape_type == MSO_SHAPE_TYPE.GROUP:
                 group_asset_root = asset_root / f'p{number:02d}' if asset_root is not None else None
                 expanded = native_group_nodes(shape, node, asset_root=group_asset_root,
@@ -1158,7 +1160,8 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_gro
                     complex_shape = True
             elif shape._element.tag==qn('p:pic') and asset_root is not None:
                 filename = f'n_{shape.shape_id}.png'
-                if _native_picture(shape, asset_root / f'p{number:02d}' / filename):
+                picture_path = asset_root / f'p{number:02d}' / filename
+                if _native_picture(shape, picture_path):
                     node['native_file'] = filename
                     crop = {side: getattr(shape, 'crop_' + side, 0) for side in ('left', 'top', 'right', 'bottom')}
                     if (any(crop.values()) and all(0 <= value < 1 for value in crop.values())
@@ -1167,6 +1170,11 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_gro
                         node['base_crop'] = dict(crop)
                     elif any(crop.values()):
                         complex_shape = True
+                    transform = shape._element.spPr.xfrm
+                    mirrored = transform is not None and any(transform.get(key) in ('1', 'true') for key in ('flipH', 'flipV'))
+                    if not complex_shape and not mirrored and abs(node['rotation']) < .01:
+                        picture_nodes = editable_picture_nodes(node, picture_path, ppt.slide_width / EMU_PER_POINT,
+                                                               ppt.slide_height / EMU_PER_POINT)
                 else:
                     complex_shape = True
             elif shape.shape_type in (MSO_SHAPE_TYPE.AUTO_SHAPE, MSO_SHAPE_TYPE.TEXT_BOX,
@@ -1194,10 +1202,11 @@ def import_document(source:Path,title:str,*,asset_root:Path|None=None,expand_gro
                 node['chart']=_chart_data(shape)[0]
                 node['base_chart']=deepcopy(node['chart'])
                 complex_shape |= not bool(node['chart'] and node['chart']['categories'])
-            node.update({f'base_{key}': node[key] for key in ('x', 'y', 'width', 'height', 'rotation')},
-                        base_style=dict(node['style']), base_opacity=node['opacity'], native_fallback=complex_shape)
+            for item in picture_nodes or [node]:
+                item.update({f'base_{key}': item[key] for key in ('x', 'y', 'width', 'height', 'rotation')},
+                            base_style=dict(item['style']), base_opacity=item['opacity'], native_fallback=complex_shape)
+                nodes.append(item)
             fallback |= complex_shape
-            nodes.append(node)
         for z_index, item in enumerate(nodes):
             item['z'] = z_index
         notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None

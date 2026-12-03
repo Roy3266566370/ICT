@@ -417,7 +417,7 @@ def _interactive(shapes,box,node,snapshot):
     return shape
 
 
-def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot):
+def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot,split_source=None):
     x,y,w,h=[node[key] for key in ('x','y','width','height')]
     box=(Emu(round(x*sx)),Emu(round(y*sy)),Emu(max(1,round(w*sx))),Emu(max(1,round(h*sy))))
     style=node.get('style',{})
@@ -442,8 +442,12 @@ def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot):
         shape=_chart(slide.shapes,box,node.get('chart') or {},(doc.get('theme') or {}).get('palette')) or shape
     elif kind=='image' and (shape is None or node.get('cleaned_asset_id') or node.get('image_data')):
         picture=_picture(material_id,doc,page,node)
+        if picture is None and split_source is not None:
+            picture=BytesIO(split_source.image.blob)
         if picture:
             shape=slide.shapes.add_picture(picture,*box)
+            if node.get('split_from_shape_id'):
+                shape.name=node['name']
     elif kind in INTERACTIVE_TYPES:
         shape=_interactive(slide.shapes,box,node,snapshot)
     elif kind in ('shape','text') and shape is None:
@@ -457,11 +461,12 @@ def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot):
     if shape is None:
         return None
     new=shape is not initial
-    if new or moved:
+    tight_picture=kind=='image' and node.get('native_picture_trimmed')
+    if new or moved or tight_picture:
         shape.left,shape.top,shape.width,shape.height=box
         shape.rotation=rotation
     if kind=='image' and hasattr(shape,'crop_left'):
-        if new or node.get('crop')!=node.get('base_crop'):
+        if new or tight_picture or node.get('crop')!=node.get('base_crop'):
             crop=node.get('crop') or {}
             for side in ('left','right','top','bottom'):
                 setattr(shape,'crop_'+side,crop.get(side,0))
@@ -633,6 +638,11 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
         by_id={}
         for shape in initial:
             shape._element.getparent().remove(shape._element)
+    split_sources={}
+    for shape_id in {node.get('split_from_shape_id') for node in page['nodes']}:
+        if shape:=by_id.pop(shape_id,None):
+            split_sources[shape_id]=shape
+            shape._element.getparent().remove(shape._element)
     def native_children(group):
         for child in _group_members(group):
             if child.shape_type==MSO_SHAPE_TYPE.GROUP:
@@ -686,7 +696,8 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
             continue
         interactive |= node['type'] in INTERACTIVE_TYPES
         current=_apply_node(material_id,doc,page,slide,node,original,sx,sy,
-                            snapshots.get((page['page_no'],node['id'])))
+                            snapshots.get((page['page_no'],node['id'])),
+                            split_sources.get(node.get('split_from_shape_id')))
         if current is not None:
             ordered.append(current._element)
             if original is not None and current is not original:
@@ -713,8 +724,10 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
 
 def export_pptx(material_id,source,document,*,work_url='',snapshots=None):
     has_source=source is not None and source.is_file()
+    split_pages={page['page_no'] for page in (document or {}).get('pages',[])
+                 if any(node.get('split_from_shape_id') for node in page['nodes'])}
     if has_source and (not document or (not document.get('structure_modified')
-                                       and not any(p.get('modified') for p in document['pages']))):
+                                       and not split_pages and not any(p.get('modified') for p in document['pages']))):
         return source.read_bytes()
     deck=Presentation(source) if has_source else Presentation()
     pages=document['pages']
@@ -723,7 +736,7 @@ def export_pptx(material_id,source,document,*,work_url='',snapshots=None):
         deck.slide_height=Pt(pages[0]['height'])
     slides=_output_slides(deck,pages)
     for slide,page in zip(slides,pages):
-        if page.get('modified') or source_page_number(page)!=page['page_no'] or not has_source:
+        if page.get('modified') or page['page_no'] in split_pages or source_page_number(page)!=page['page_no'] or not has_source:
             _update_slide(material_id,document,page,slide,deck.slide_width/page['width'],
                           deck.slide_height/page['height'],work_url,snapshots or {},has_source)
     stream=BytesIO()

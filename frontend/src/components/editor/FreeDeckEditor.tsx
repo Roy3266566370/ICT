@@ -7,6 +7,8 @@ import {errorMessage} from '@/api/client';
 import {useScopedQueryKeys} from '@/api/queryKeys';
 import type {DocumentController} from '@/document/controller';
 import {newNode,patchNodes,distributeNodes} from '@/document/model';
+import {hitLayer,isOpaqueImagePoint} from '@/document/imageHitTest';
+import {captureRegion} from '@/document/regionExtract';
 import {applySlideLayout,isImagePlaceholder,isImagePlaceholderHint,isLayoutDecoration,layoutNodes,SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
 import {SHAPE_CATALOG} from '@/document/shapeCatalog';
 import type {DeckTheme,SceneNode,ScenePage,NodePatch,NodeInteraction,SceneParagraph,TextStyle} from '@/document/types';
@@ -39,7 +41,7 @@ interface Props {
   onGenerateLab?: () => void;
 }
 interface Drag {kind:'move'|'resize'|'rotate';direction:string;startX:number;startY:number;nodes:SceneNode[];box:Box;preview:Record<string,Partial<SceneNode>>;editOnClickTextId?:string;moved?:boolean;}
-interface Drawing {start:{x:number;y:number};selection:string[];box:Box;clicked?:string}
+interface Drawing {start:{x:number;y:number};selection:string[];box:Box;locked?:SceneNode}
 const identifier=()=>`u_${createUuid().replaceAll('-','')}`;
 const PAINTER_NOTICE='点击要应用格式的对象。按 Esc 退出格式刷。';
 const NODE_CLIPBOARD_TYPE='application/x-wanxiang-slide-nodes';
@@ -75,8 +77,16 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   const [tab,setTab]=useState<'pages'|'layers'>('pages');
   const drawing=useRef<Drawing|null>(null);
   const [drawBox,setDrawBox]=useState<Box|null>(null);
+  const [regionMode,setRegionMode]=useState(false);
+  const [regionBox,setRegionBox]=useState<Box|null>(null);
+  const [regionBusy,setRegionBusy]=useState(false);
+  const regionRequest=useRef<symbol|null>(null);
+  const closeRegion=useCallback(()=>{
+    regionRequest.current=null;drawing.current=null;
+    setRegionMode(false);setRegionBox(null);setRegionBusy(false);setDrawBox(null);
+  },[]);
   const [pageMenuFor,setPageMenuFor]=useState<number|null>(null);
-  const [contextMenu,setContextMenu]=useState<{x:number;y:number;onObject:boolean}|null>(null);
+  const [contextMenu,setContextMenu]=useState<{x:number;y:number;onObject:boolean;lockedId?:string}|null>(null);
   const [popover,setPopover]=useState<'formula'|'shapes'|'data'|'help'|null>(null);
   const closePopover=useCallback(()=>setPopover(null),[]);
   const togglePopover=(name:NonNullable<typeof popover>)=>setPopover(current=>current===name?null:name);
@@ -251,8 +261,8 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     setActiveWorkshopId(null);setEditingId(null);setIsolatedObject(null);setPreview({});setGuides({});
     setDrawBox(null);setPluginPickerOpen(false);setContextMenu(null);setPopover(null);setCropId(null);setRelayoutOpen(false);setNewPageAfter(null);
     setPageMenuFor(current=>current===page.page_no?current:null);
-    drawing.current=null;drag.current=null;setMovingObject(false);lastTap.current=null;
-  },[page.page_no]);
+    closeRegion();drag.current=null;setMovingObject(false);lastTap.current=null;
+  },[page.page_no,closeRegion]);
   // 翻页时保持原稿对照状态，仅当目标页没有原稿图（如新建空白页）时才自动关闭
   useEffect(()=>{
     if(reference&&!referenceImage)setReference(false);
@@ -628,6 +638,62 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     controller.patch(page.page_no,[primary.id],{x:0,y:0,width:page.width,height:page.height,rotation:0},'workshop.fill');
   };
   const point=(e:{clientX:number;clientY:number})=>{const rect=frame.current!.getBoundingClientRect();return {x:(e.clientX-rect.left)/scale,y:(e.clientY-rect.top)/scale};};
+  const pagePoint=(e:{clientX:number;clientY:number})=>{
+    const {x,y}=point(e);
+    return {x:Math.max(0,Math.min(page.width,x)),y:Math.max(0,Math.min(page.height,y))};
+  };
+  const hitAt=(event:{clientX:number;clientY:number})=>{
+    const slide=frame.current;
+    if(!slide)return {editable:undefined,locked:undefined};
+    const elements=new Map<string,Element>();
+    for(const element of slide.ownerDocument.elementsFromPoint(event.clientX,event.clientY)){
+      const item=element.closest('[data-node-id],[data-vector-node]');
+      const id=item?.getAttribute('data-node-id')??item?.getAttribute('data-vector-node');
+      if(item&&id&&slide.contains(item)&&!elements.has(id))elements.set(id,item);
+    }
+    const nodes=new Map(page.nodes.map(node=>[node.id,node]));
+    const candidates=[...elements.keys()].map(id=>nodes.get(id)).filter((node):node is SceneNode=>
+      !!node&&!node.hidden&&!node.deleted&&!page.preparation?.frozen_ids?.includes(node.id));
+    const at=point(event);
+    return hitLayer(candidates,node=>{
+      if(node.type!=='image')return true;
+      const image=elements.get(node.id)?.querySelector('img');
+      return !image||isOpaqueImagePoint(image,node,at);
+    });
+  };
+  const toggleRegion=()=>{
+    if(regionMode){closeRegion();return;}
+    setPopover(null);setCropId(null);setPanMode(false);setPainter(null);setMessage('');
+    setSelected([]);setEditingId(null);setActiveWorkshopId(null);setIsolatedObject(null);
+    setRegionMode(true);
+  };
+  const applyRegion=async(extract:boolean)=>{
+    const scene=frame.current?.querySelector<HTMLElement>('[data-scene-page]');
+    if(!canEdit||!scene||!regionBox||regionRequest.current)return;
+    const request=Symbol();regionRequest.current=request;setRegionBusy(true);setMessage('');
+    try{
+      const {repair,image}=await captureRegion(scene,{width:page.width,height:page.height},regionBox,extract);
+      if(!mounted.current||currentPageNo.current!==page.page_no||regionRequest.current!==request)return;
+      const latest=controller.getSnapshot().document;
+      const target=latest.pages.find(slide=>slide.page_no===page.page_no);
+      if(!target||target!==page){setMessage('页面内容已变化，请重新框选。');return;}
+      const z=Math.max(0,...target.nodes.map(node=>node.z))+1;
+      const makeImage=(name:string,image_data:string,z:number):SceneNode=>({
+        ...newNode(target,identifier(),'image'),...regionBox,name,image_data,z,locked:false,
+      });
+      const patch=makeImage('区域修补',repair,z);
+      const cut=image?makeImage('拆出的图片',image,z+1):null;
+      controller.replace({...latest,pages:latest.pages.map(slide=>slide===target?{
+        ...slide,modified:true,nodes:[...slide.nodes,patch,...(cut?[cut]:[])],
+      }:slide)});
+      closeRegion();
+      if(cut)setSelected([cut.id]);
+    }catch(error){
+      if(mounted.current&&regionRequest.current===request)setMessage(`区域处理失败：${errorMessage(error)}`);
+    }finally{
+      if(regionRequest.current===request){regionRequest.current=null;setRegionBusy(false);}
+    }
+  };
   const panDown=(e:ReactPointerEvent<HTMLDivElement>)=>{
     if(!canPan||(e.button!==0&&e.button!==1))return;
     const target=e.target as Element;
@@ -653,17 +719,24 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   };
   const begin=(e:ReactPointerEvent<HTMLDivElement>)=>{
     if(panMode||spaceRef.current||cropId)return;
-    if(!canEdit||e.button!==0||(e.target as Element).closest('textarea,input,select,button,a,[contenteditable=true],[data-editor-control]'))return;
     const target=e.target as Element;
+    if(!canEdit||e.button!==0)return;
+    if(regionMode){
+      if(regionBusy||!frame.current?.contains(target)||target.closest('[data-region-actions]'))return;
+      const start=pagePoint(e);
+      drawing.current={start,selection:[],box:{...start,width:0,height:0}};
+      setRegionBox(null);setDrawBox(drawing.current.box);
+      e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);return;
+    }
+    if(target.closest('textarea,input,select,button,a,[contenteditable=true],[data-editor-control]'))return;
     // 在幻灯片外围灰色空白区点击时，放行给 viewport 的 panDown 直接拖动画布（不拦截做框选）
     if(frame.current&&!frame.current.contains(target)){
       setSelected([]);setEditingId(null);setIsolatedObject(null);
       return;
     }
     const handle=target.closest<HTMLElement>('[data-handle]')?.dataset.handle;
-    const id=target.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId??
-      (target.matches('[data-vector-select]')?target.closest<SVGSVGElement>('[data-vector-node]')?.dataset.vectorNode:undefined);
-    const fallbackNode=id?page.nodes.find(n=>n.id===id):undefined;
+    const {editable:fallbackNode,locked}=handle?{}:hitAt(e);
+    const id=fallbackNode?.id;
     if(!handle&&activeWorkshopId&&id!==activeWorkshopId)setActiveWorkshopId(null);
     if(painter&&fallbackNode&&!fallbackNode.locked&&!page.preparation?.frozen_ids?.includes(fallbackNode.id)){
       controller.patch(page.page_no,[fallbackNode.id],{style:painter.style});
@@ -671,12 +744,12 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       if(!painter.repeat){setPainter(null);setMessage('');}
       e.preventDefault();e.stopPropagation();return;
     }
-    if(!handle&&(!id||fallbackNode?.locked)){
+    if(!handle&&!id){
       setIsolatedObject(null);
       const start=point(e);
       lastTap.current=null;
       const selection=e.shiftKey?[...selected]:[];
-      drawing.current={start,selection,box:{...start,width:0,height:0},clicked:id};
+      drawing.current={start,selection,box:{...start,width:0,height:0},locked};
       setEditingId(null);e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);return;
     }
     if(target.closest('[data-no-pan]')&&!handle&&!id)return;
@@ -710,20 +783,20 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   };
   const measureDrawing=(e:ReactPointerEvent<HTMLDivElement>)=>{
     const active=drawing.current!;
-    const now=point(e),start=active.start;
+    const now=regionMode?pagePoint(e):point(e),start=active.start;
     active.box={x:Math.min(start.x,now.x),y:Math.min(start.y,now.y),width:Math.abs(now.x-start.x),height:Math.abs(now.y-start.y)};
     return active;
   };
   const drawnSelection=(active:Drawing)=>{
     const ids=(Math.max(active.box.width,active.box.height)*scale>=4
       ?page.nodes.filter(n=>!n.deleted&&!n.hidden&&!n.locked&&!page.preparation?.frozen_ids?.includes(n.id)&&intersects(active.box,rotatedBox(n))).map(n=>n.id)
-      :active.clicked?[active.clicked]:[]);
+      :[]);
     return [...active.selection.filter(id=>!ids.includes(id)),...ids.filter(id=>!active.selection.includes(id))];
   };
   const move=(e:ReactPointerEvent<HTMLDivElement>)=>{
     if(drawing.current){
       const active=measureDrawing(e);setDrawBox(active.box);
-      setSelected(drawnSelection(active));
+      if(!regionMode)setSelected(drawnSelection(active));
       return;
     }
     const active=drag.current;if(!active)return;
@@ -786,6 +859,13 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     }
     const active=measureDrawing(e);
     drawing.current=null;setDrawBox(null);
+    if(regionMode){
+      if(Math.min(active.box.width,active.box.height)*scale>=4)setRegionBox(active.box);
+      return;
+    }
+    if(active.locked&&Math.max(active.box.width,active.box.height)*scale<4){
+      setMessage(`已命中锁定图层「${active.locked.name}」，右键可解锁或在左侧图层栏解锁`);
+    }
     setSelected(drawnSelection(active));
   };
   useEffect(()=>{
@@ -804,7 +884,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
         if(nextPage){e.preventDefault();selectPage(nextPage.page_no);}
         return;
       }
-      if(e.key==='Escape'){if(contextMenu){setContextMenu(null);return;}if(painter){setPainter(null);setMessage('');return;}if(activeWorkshopId){setActiveWorkshopId(null);return;}
+      if(e.key==='Escape'){if(contextMenu){setContextMenu(null);return;}if(regionMode){closeRegion();return;}if(painter){setPainter(null);setMessage('');return;}if(activeWorkshopId){setActiveWorkshopId(null);return;}
       if(inField)return;
         setEditingId(null);setSelected([]);setIsolatedObject(null);setDrawBox(null);drawing.current=null;end(true);return;}
       if(inField)return;
@@ -909,6 +989,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
   };
   const sourceFor=(candidate:typeof page)=>candidate.source_page_no===null?undefined:
     material.slides.find(slide=>slide.page_no===(candidate.source_page_no??candidate.page_no));
+  const regionDisplay=regionMode?(drawBox??regionBox):null;
 
   return <div ref={editorRoot} className={styles.editor} data-free-editor>
     <div className={styles.toolbar} role="toolbar" aria-label="编辑与插入">
@@ -919,6 +1000,8 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       <div className={styles.toolGroup}>
         <button type="button" aria-label="文字" title="文字" onClick={()=>add('text')} disabled={!canEdit}><EditorIcon name="text"/><span>文字</span></button>
         <button type="button" aria-label="图片" title="图片" onClick={()=>{replacement.current=null;imageSlot.current=null;file.current?.click();}} disabled={!canEdit}><EditorIcon name="image"/><span>图片</span></button>
+        <button type="button" aria-label="区域拆图/抹除" title="区域拆图/抹除 · Esc 退出" aria-pressed={regionMode}
+          onClick={toggleRegion} disabled={!canEdit}><EditorIcon name="crop"/><span>区域拆图/抹除</span></button>
         <button ref={formulaButton} type="button" aria-label="插入公式" title="公式" aria-expanded={popover==='formula'} disabled={!canEdit} onClick={()=>togglePopover('formula')}><EditorIcon name="formula"/><span>公式</span></button>
         {popover==='formula'&&<EditorPopover anchor={formulaButton} label="插入公式" onClose={closePopover}>
           <FormulaPopover onClose={closePopover} onInsert={tex=>{
@@ -1005,11 +1088,12 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
             const target=event.target as Element;
             if(!canEdit||target.closest('input,textarea,select,[contenteditable=true]'))return;
             event.preventDefault();
-            const node=target.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
-              ??target.closest<SVGSVGElement>('[data-vector-node]')?.dataset.vectorNode;
-            if(node&&!selected.includes(node))setSelected([node]);
+            if(regionMode)return;
+            const {editable,locked}=hitAt(event);
+            const node=editable??locked;
+            if(node&&!selected.includes(node.id))setSelected([node.id]);
             if(!node)setSelected([]);
-            setContextMenu({x:event.clientX,y:event.clientY,onObject:!!node});
+            setContextMenu({x:event.clientX,y:event.clientY,onObject:!!node,lockedId:node?.locked?node.id:undefined});
           }}
           onDragOver={event=>{if(canEdit&&event.dataTransfer.types.includes('Files'))event.preventDefault();}}
           onDrop={event=>{
@@ -1021,16 +1105,13 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
           onPointerDown={panDown} onPointerMove={panMove} onPointerUp={panEnd} onPointerCancel={panEnd}>
           <div className={styles.workarea} data-comparing={reference}
             style={displayWidth!==undefined&&displayHeight!==undefined?{width:displayWidth,height:displayHeight}:undefined}
-            onPointerDownCapture={e=>{if((e.target as Element).matches('[data-vector-select]')||
+            onPointerDownCapture={e=>{if(regionMode||(e.target as Element).matches('[data-vector-select]')||
               (e.shiftKey&&(e.target as Element).closest('[data-node-id]')))begin(e);}}
-            onPointerDown={e=>{if(!(e.target as Element).matches('[data-vector-select]')&&
+            onPointerDown={e=>{if(!regionMode&&!(e.target as Element).matches('[data-vector-select]')&&
               !(e.shiftKey&&(e.target as Element).closest('[data-node-id]')))begin(e);}}
             onPointerMove={move} onPointerUp={finishPointer} onDoubleClick={e=>{
-              if(!canEdit||panMode||spaceRef.current)return;
-              const recent=lastTap.current;
-              const id=(e.target as Element).closest<HTMLElement>('[data-node-id]')?.dataset.nodeId??
-                (recent&&Date.now()-recent.time<500&&Math.hypot(e.clientX-recent.x,e.clientY-recent.y)<6?recent.id:undefined);
-              const node=page.nodes.find(n=>n.id===id);
+              if(!canEdit||regionMode||panMode||spaceRef.current||!frame.current?.contains(e.target as Node))return;
+              const {editable:node}=hitAt(e);
               if(node?.type==='workshop_plugin'&&!node.locked){setSelected([node.id]);setEditingId(null);setActiveWorkshopId(node.id);return;}
               if(node?.group_id&&!node.locked){setSelected([node.id]);setIsolatedObject(node.id);}
               if(node?.type==='image'&&!node.locked){setSelected([node.id]);setCropId(node.id);}
@@ -1044,7 +1125,8 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                 <img className={styles.original} src={referenceImage??undefined} style={source?.source_image_url?{objectFit:'contain'}:undefined} alt={`第 ${pageIndex+1} 页原稿`} draggable={false}/>
               </div>
             </figure>}
-            <div ref={frame} className={styles.frame} data-zoom-anim={zoomAnim||undefined} style={{width:page.width*scale,height:page.height*scale}} aria-label={`可编辑画布第 ${pageIndex+1} 页`}>
+            <div ref={frame} className={styles.frame} data-region-mode={regionMode||undefined} data-zoom-anim={zoomAnim||undefined}
+              style={{width:page.width*scale,height:page.height*scale}} aria-label={`可编辑画布第 ${pageIndex+1} 页`}>
               {reference&&<div className={styles.referenceLabel}>编辑稿</div>}
               <div className={styles.transitionPreviewViewport}>
               <div ref={transitionLayer} className={`${styles.transitionPreviewLayer} ${transitionStyles.motion}`}
@@ -1059,6 +1141,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                     if(key==='workshop-preview'&&patch.workshop_plugin)controller.cacheWorkshopPreview(page.page_no,id,patch.workshop_plugin);
                     else controller.patch(page.page_no,[id],patch,key?`${id}.${key}`:'');
                   }}>
+                  <div className={styles.sceneEditorUi} data-region-ui>
                   {guides.x!==undefined&&<div className={styles.guideX} style={{left:guides.x}}/>}{guides.y!==undefined&&<div className={styles.guideY} style={{top:guides.y}}/>}
                   {guides.gaps?.map(({axis,from,to,cross},index)=><div key={index} className={styles.gapGuide} data-axis={axis}
                     style={axis==='x'?{left:from,top:cross,width:to-from}:{left:cross,top:from,height:to-from}}/>)}
@@ -1082,7 +1165,22 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                       workshopActive={!!primary&&activeWorkshopId===primary.id}
                       onWorkshopToggle={primary?.type==='workshop_plugin'?()=>setActiveWorkshopId(current=>current===primary.id?null:primary.id):undefined}
                       onWorkshopFill={primary?.type==='workshop_plugin'?fillWorkshopPlugin:undefined}/>}
-                  {drawBox&&<div className={styles.drawBox} style={{...drawBox,borderWidth:1/scale}}/>}
+                  {drawBox&&!regionMode&&<div className={styles.drawBox} style={{...drawBox,borderWidth:1/scale}}/>}
+                  {regionDisplay&&<div className={styles.drawBox} style={{...regionDisplay,borderWidth:1/scale}}>
+                    <span className={styles.regionSize} style={{transform:`scale(${1/scale})`}}>
+                      {Math.round(regionDisplay.width)} × {Math.round(regionDisplay.height)}
+                    </span>
+                  </div>}
+                  {regionBox&&<div className={styles.regionActions} data-region-actions data-editor-control role="group" aria-label="选框操作" aria-busy={regionBusy}
+                    style={{left:Math.max(0,Math.min(regionBox.x,page.width-252/scale)),
+                      top:regionBox.y+regionBox.height+48/scale<page.height?regionBox.y+regionBox.height+8/scale:Math.max(0,regionBox.y-44/scale),
+                      transform:`scale(${1/scale})`}}>
+                    <button type="button" onClick={()=>void applyRegion(false)} disabled={regionBusy}>抹除该区域</button>
+                    <button type="button" onClick={()=>void applyRegion(true)} disabled={regionBusy}>拆为独立图片</button>
+                    <button type="button" onClick={()=>{
+                      regionRequest.current=null;setRegionBusy(false);setRegionBox(null);
+                    }}>取消</button>
+                  </div>}
                   {box&&(shown.length>1||primary?.type!=='vector')&&<div className={styles.selection} style={{left:box.x,top:box.y,width:box.width,height:box.height,
                     transform:shown.length===1?`rotate(${shown[0]!.rotation}deg)`:undefined,borderWidth:1/scale}}>
                     {canTransform&&!drawBox&&<>
@@ -1092,6 +1190,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
                         style={{top:-33/scale,width:12/scale,height:12/scale,borderWidth:1/scale}}/>
                     </>}
                   </div>}
+                  </div>
                 </ScenePageView>}
               </div>
               </div>
@@ -1201,12 +1300,18 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
         onPointerDown={event=>event.stopPropagation()}
         style={{left:Math.max(4,Math.min(contextMenu.x,window.innerWidth-184)),
           top:Math.max(4,Math.min(contextMenu.y,window.innerHeight-300))}}>
-        {[...(contextMenu.onObject?[
+        {[...(contextMenu.lockedId?[[
+          '🔓 解锁图层',()=>{
+            const id=contextMenu.lockedId!;
+            controller.patch(page.page_no,[id],{locked:false});
+            setSelected([id]);setMessage('');
+          },
+        ]] as const:contextMenu.onObject?[
           ['剪切',()=>copyFromMenu(true)],['复制',()=>copyFromMenu(false)],['复制副本',duplicate],['置于顶层',()=>layer(true)],['上移一层',()=>layerStep(1)],
           ['下移一层',()=>layerStep(-1)],['置于底层',()=>layer(false)],
           ...(unlocked.length>=2?[['组合',()=>groupSelection(false)] as const]:[]),
           ...(unlocked.some(n=>n.group_id)?[['取消组合',()=>groupSelection(true)] as const]:[]),
-          [primary?.locked?'解锁':'锁定',()=>patch({locked:!primary?.locked})],['删除',remove],
+          ['锁定',()=>patch({locked:true})],['删除',remove],
         ] as const:[
           ['新建文本框',()=>add('text')],['切换本页版式',()=>setRelayoutOpen(true)],
           ['修改背景色',()=>{

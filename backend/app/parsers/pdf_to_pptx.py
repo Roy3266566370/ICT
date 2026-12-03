@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from PIL import Image, ImageChops, ImageStat
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.util import Emu, Pt
@@ -16,6 +18,14 @@ EMU_PER_PT = 12700
 TARGET_IMAGE_WIDTH = 1600
 MAX_IMAGE_ZOOM = 3.0
 PDF_SOURCE_DIR = "pdf-source"
+
+
+class _EditablePdfImage(NamedTuple):
+    blob: bytes
+    rect: Any
+    display_rect: Any
+    background: tuple[float, ...]
+
 
 # 常见 LaTeX/Beamer PDF 导出产生的连字与分离重音符号修补表
 _PDF_LIGATURES = str.maketrans({
@@ -192,23 +202,165 @@ def _text_lines(page: Any) -> list[dict[str, Any]]:
     return lines
 
 
+def _render_zoom(page: Any) -> float:
+    return max(1.0, min(MAX_IMAGE_ZOOM, TARGET_IMAGE_WIDTH / max(page.rect.width, 1.0)))
+
+
 def _render_page(pymupdf: Any, page: Any) -> bytes:
-    zoom = max(1.0, min(MAX_IMAGE_ZOOM, TARGET_IMAGE_WIDTH / max(page.rect.width, 1.0)))
+    zoom = _render_zoom(page)
     pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
     return pixmap.tobytes("png")
 
 
-def _render_graphics(pymupdf: Any, page: Any, lines: list[dict[str, Any]]) -> bytes:
-    """Remove PDF text operators while keeping background colors, vectors and images."""
-    if not lines:
+def _render_graphics(
+    pymupdf: Any, page: Any, lines: list[dict[str, Any]], images: list[_EditablePdfImage],
+) -> bytes:
+    """Keep the original PDF untouched for the reference view."""
+    if not lines and not images:
         return _render_page(pymupdf, page)
     with pymupdf.open() as copy:
         copy.insert_pdf(page.parent, from_page=page.number, to_page=page.number, annots=False)
         graphics = copy[0]
-        for line in lines:
-            graphics.add_redact_annot(line["bbox"], fill=None, cross_out=False)
-        graphics.apply_redactions(images=0, graphics=0)
+        if lines:
+            for line in lines:
+                graphics.add_redact_annot(line["bbox"], fill=None, cross_out=False)
+            graphics.apply_redactions(images=0, graphics=0)
+        if images:
+            for image in images:
+                graphics.add_redact_annot(image.rect, fill=image.background, cross_out=False)
+            graphics.apply_redactions(images=2, graphics=0)
         return _render_page(pymupdf, graphics)
+
+
+def _image_orientation(matrix: Any) -> int | None:
+    """Pillow EXIF orientation for a rectangular PDF image transform."""
+    if abs(matrix.b) < abs(matrix.a) * 0.0001 and abs(matrix.c) < abs(matrix.d) * 0.0001:
+        return {(True, True): 1, (False, True): 2, (False, False): 3, (True, False): 4}[
+            (matrix.a > 0, matrix.d > 0)
+        ]
+    if abs(matrix.a) < abs(matrix.b) * 0.0001 and abs(matrix.d) < abs(matrix.c) * 0.0001:
+        return {(True, True): 5, (True, False): 6, (False, False): 7, (False, True): 8}[
+            (matrix.b > 0, matrix.c > 0)
+        ]
+    return None
+
+
+def _embedded_image(pdf: Any, xref: int, smask: int, orientation: int) -> bytes | None:
+    original = pdf.extract_image(xref)["image"]
+    with Image.open(io.BytesIO(original)) as source:
+        image = source.convert("RGBA" if smask or "A" in source.getbands() else "RGB")
+        if smask:
+            with Image.open(io.BytesIO(pdf.extract_image(smask)["image"])) as alpha:
+                image.putalpha(alpha.convert("L"))
+        if all(lo == hi for lo, hi in image.getextrema()):
+            return None
+        if orientation == 1 and not smask and source.format in {"PNG", "JPEG"} and source.mode != "CMYK":
+            return original
+        if orientation != 1:
+            image = image.transpose({
+                2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+                4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+                6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE, 8: Image.Transpose.ROTATE_90,
+            }[orientation])
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        return stream.getvalue()
+
+
+def _edge_color(pixels: Image.Image, rect: Any, zoom: float) -> tuple[float, ...] | None:
+    left, top = math.floor(rect.x0 * zoom), math.floor(rect.y0 * zoom)
+    right, bottom = math.ceil(rect.x1 * zoom), math.ceil(rect.y1 * zoom)
+    strips = [
+        (left, max(0, top - 2), right, top),
+        (left, bottom, right, min(pixels.height, bottom + 2)),
+        (max(0, left - 2), top, left, bottom),
+        (right, top, min(pixels.width, right + 2), bottom),
+    ]
+    histograms = [pixels.crop(box).histogram() for box in strips if box[0] < box[2] and box[1] < box[3]]
+    if not histograms:
+        return None
+    stats = ImageStat.Stat([sum(bins) for bins in zip(*histograms)])
+    if max(stats.stddev) > 4 or any(hi - lo > 20 for lo, hi in stats.extrema):
+        return None
+    return tuple(channel / 255 for channel in stats.median)
+
+
+def _matches_rendered_image(
+    pixels: Image.Image, rect: Any, zoom: float, blob: bytes, background: tuple[float, ...],
+) -> bool:
+    # PDF clipping paths, blending and paint under a soft mask can change the visible bitmap.
+    box = tuple(round(coordinate * zoom) for coordinate in rect)
+    size = (32, 32)
+    rendered = pixels.crop(box).resize(size, Image.Resampling.BILINEAR)
+    with Image.open(io.BytesIO(blob)) as original:
+        image = original.convert("RGBA").resize(size, Image.Resampling.BILINEAR)
+    composite = Image.new("RGB", size, tuple(round(channel * 255) for channel in background))
+    composite.paste(image, mask=image.getchannel("A"))
+    difference = ImageChops.difference(rendered, composite)
+    return max(ImageStat.Stat(difference).mean) <= 5
+
+
+def _editable_images(
+    pymupdf: Any, page: Any, bboxlog: list[tuple[str, tuple[float, ...]]], has_text: bool,
+) -> tuple[list[_EditablePdfImage], bytes | None]:
+    candidates = []
+    entries = {item[0]: item[1] for item in page.get_images(full=True)}
+    if not entries:
+        return [], None
+    painted = [(kind, pymupdf.Rect(box)) for kind, box in bboxlog]
+    page_area = abs(page.rect)
+    for xref, smask in entries.items():
+        try:
+            placements = page.get_image_rects(xref, transform=True)
+        except (ValueError, RuntimeError):
+            continue
+        for rect, matrix in placements:
+            rotated = rect * page.rotation_matrix
+            area_share = abs(rotated) / page_area
+            if not (0.01 <= area_share <= 0.78 and min(rotated.width, rotated.height) >= 24 and rotated in page.rect):
+                continue
+            orientation = _image_orientation(matrix * page.rotation_matrix)
+            if orientation is None:
+                continue
+            # The bitmap must stand alone. A redaction also affects overlapping raster and later paint.
+            hits = [(kind, box) for kind, box in painted if box.intersects(rect)]
+            placements_in_region = [index for index, (kind, _) in enumerate(hits) if kind == "fill-image"]
+            if len(placements_in_region) != 1:
+                continue
+            paint_index = placements_in_region[0]
+            if any(kind in {"fill-path", "stroke-path", "fill-shade"} and rect not in box
+                   for kind, box in hits[:paint_index]):
+                continue
+            if any(kind not in {"ignore-text"} and not (has_text and kind in {"fill-text", "stroke-text"})
+                   for kind, _ in hits[paint_index + 1:]):
+                continue
+            candidates.append((xref, smask, orientation, rect, rotated))
+    if not candidates:
+        return [], None
+
+    original = _render_page(pymupdf, page)
+    images, blobs = [], {}
+    extracted_rects = set()
+    zoom = _render_zoom(page)
+    with Image.open(io.BytesIO(original)) as pixels:
+        for xref, smask, orientation, rect, rotated in candidates:
+            placement = tuple(rect)
+            if placement in extracted_rects:
+                continue
+            background = _edge_color(pixels, rotated, zoom)
+            if background is None:
+                continue
+            key = (xref, orientation)
+            if key not in blobs:
+                try:
+                    blobs[key] = _embedded_image(page.parent, xref, smask, orientation)
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, Image.DecompressionBombError):
+                    blobs[key] = None
+            blob = blobs[key]
+            if blob is not None and _matches_rendered_image(pixels, rotated, zoom, blob, background):
+                images.append(_EditablePdfImage(blob, rect, rotated, background))
+                extracted_rects.add(placement)
+    return images, original
 
 
 def _add_pdf_tables(slide: Any, page: Any, scale: float, dx: float, dy: float) -> list[tuple[float, float, float, float]]:
@@ -343,12 +495,15 @@ def convert_pdf_to_pptx(
             dx = (slide_w - rect.width * scale) / 2
             dy = (slide_h - rect.height * scale) / 2
             # OCR-only text already appears as pixels in scanned pages.
-            has_visible_text = any(kind in {"fill-text", "stroke-text"} for kind, _ in page.get_bboxlog())
+            bboxlog = page.get_bboxlog()
+            has_visible_text = any(kind in {"fill-text", "stroke-text"} for kind, _ in bboxlog)
             lines = _text_lines(page) if has_visible_text else []
             slide = presentation.slides.add_slide(blank)
-            artwork = _render_graphics(pymupdf, page, lines)
+            images, original = _editable_images(pymupdf, page, bboxlog, bool(lines))
+            artwork = _render_graphics(pymupdf, page, lines, images)
             if source_dir is not None:
-                original = _render_page(pymupdf, page) if lines else artwork
+                if original is None:
+                    original = _render_page(pymupdf, page) if lines else artwork
                 (source_dir / f"s{page.number + 1:02d}.png").write_bytes(original)
             picture = slide.shapes.add_picture(
                 io.BytesIO(artwork),
@@ -357,7 +512,17 @@ def convert_pdf_to_pptx(
                 Emu(int(rect.width * scale)),
                 Emu(int(rect.height * scale)),
             )
-            picture.name = "PDF artwork" if lines else "PDF scanned page"
+            picture.name = "PDF artwork" if lines or images else "PDF scanned page"
+            for index, image in enumerate(images, 1):
+                box = image.display_rect
+                picture = slide.shapes.add_picture(
+                    io.BytesIO(image.blob),
+                    Emu(int(dx + box.x0 * scale)),
+                    Emu(int(dy + box.y0 * scale)),
+                    Emu(int(box.width * scale)),
+                    Emu(int(box.height * scale)),
+                )
+                picture.name = f"PDF image {index}"
             # The editable table already supplies text for its own cells.
             table_boxes = _add_pdf_tables(slide, page, scale, dx, dy) if lines else []
             for line in lines:
