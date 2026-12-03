@@ -98,6 +98,12 @@ def test_forbidden_program_tokens_are_rejected() -> None:
     validate_program_static("function render(input) { return {version:'ppt-ai.view.1',nodes:[],interactions:[]}; }")
 
 
+def test_static_validation_distinguishes_callback_from_function_constructor() -> None:
+    validate_program_static("function render(input) { return [input.x].map(function(x){ return x*x; }); }")
+    with pytest.raises(GeneratedViewError, match="Function"):
+        validate_program_static("function render(input) { return new Function ('return 1'); }")
+
+
 def test_generated_artifact_is_disabled_by_default_and_valid_when_enabled(monkeypatch) -> None:
     _extraction, _plan, bundle = helpers.bundle_for(helpers.integral_snapshot())
     branch = SimpleNamespace(canonical_values=dict(bundle.seed_values))

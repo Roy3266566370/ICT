@@ -98,6 +98,8 @@ def post_with_retry(client: Cloud, path: str, payload: Any | None = None, *, att
         last = response
         if response.status_code not in (429, 502, 503, 504):
             return response, round(time.monotonic() - started, 3)
+        if attempt == attempts:
+            break
         wait = 45
         try:
             data = response.json().get("data") or {}
@@ -105,8 +107,7 @@ def post_with_retry(client: Cloud, path: str, payload: Any | None = None, *, att
         except ValueError:
             pass
         log(f"    {path} 返回 {response.status_code}，{wait}s 后重试（{attempt}/{attempts}）")
-        if attempt < attempts:
-            time.sleep(min(max(wait, 15), 120))
+        time.sleep(min(max(wait, 15), 120))
     return last, round(time.monotonic() - started, 3)
 
 

@@ -29,6 +29,8 @@ WORK_DIR = SCRIPT_DIR / ".work"
 CORE_DECKS = ["S01", "S02", "S03", "S05", "S06", "S09", "S15", "S19", "B01", "B03"]
 INTERACTION_DECKS = ["S01", "S02", "S03", "S19", "B01"]
 REVIEW_PAGES = {"S02": 7, "S15": 7, "S19": 14, "B01": 10}
+CHART_REVIEW = {"S19": [(14, "XY_SCATTER", None), (27, "PIE", None)],
+                "B01": [(20, "BUBBLE", "n_6")]}
 
 LOGS: list[str] = []
 
@@ -103,6 +105,27 @@ def wait_ready(page: Page, timeout: int = 60000) -> None:
 def page_url(base: str, material_id: str, page_no: int, mode: str = "work") -> str:
     suffix = f"&mode=edit" if mode == "edit" else ""
     return f"{base}/materials/{material_id}/work?page={page_no}{suffix}"
+
+
+def chart_editor_check(page: Page, base: str, material_id: str, page_no: int,
+                       kind: str, node_id: str | None) -> dict[str, Any]:
+    result: dict[str, Any] = {"page_no": page_no, "chart_type": kind, "ok": False}
+    try:
+        if not open_editor_with_retry(page, page_url(base, material_id, page_no, "edit")):
+            raise ValueError("编辑页加载失败")
+        selector = '[data-scene-page] [data-node-type="chart"]'
+        chart = page.locator(selector + (f'[data-node-id="{node_id}"]' if node_id else "")).first
+        chart.click(timeout=5000)
+        chart_type = page.get_by_role("combobox", name="图表类型")
+        if not chart_type.count():
+            chart.dblclick(timeout=5000)
+        label = "图表系列 1 第 1 行" if kind == "PIE" else "图表系列 1 第 1 点 X"
+        field = page.get_by_role("spinbutton", name=label)
+        field.focus(timeout=5000)
+        result["ok"] = chart_type.input_value(timeout=5000) == kind and field.evaluate("el => el === document.activeElement")
+    except Exception as exc:  # Keep evidence for the other chart cases.
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    return result
 
 
 def deck_pages(results: dict[str, Any]) -> dict[str, list[int]]:
@@ -474,14 +497,6 @@ def main() -> int:
                     record["editor_loaded"] = True
                     record["editor_shot"] = screenshot(page, f"{deck_id}_p{core_page}_editor")
                     record["edit_checks"] = edit_checks(page, deck_id)
-                    if deck_id == "S19":
-                        chart = page.locator('[data-scene-page] [data-node-type="chart"]').first
-                        if chart.count():
-                            chart.click()
-                            field = page.get_by_role("spinbutton", name="图表系列 1 第 1 点 X")
-                            if field.count():
-                                field.focus()
-                                record["chart_editor_ok"] = field.evaluate("el => el === document.activeElement")
                     if toggle_compare(page):
                         record["compare_ok"] = True
                         record["compare_shot"] = screenshot(page, f"{deck_id}_p{core_page}_compare")
@@ -524,6 +539,9 @@ def main() -> int:
                     page.keyboard.press("Escape")
                     page.wait_for_timeout(600)
                     record["present_ok"] = True
+                if deck_id in CHART_REVIEW:
+                    record["chart_editor"] = [chart_editor_check(page, base, material_id, *case)
+                                              for case in CHART_REVIEW[deck_id]]
             except Exception as exc:  # noqa: BLE001
                 record["error"] = f"{type(exc).__name__}: {exc}"
             finally:

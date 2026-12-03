@@ -222,28 +222,13 @@ def stage2_section(results: dict[str, Any]) -> str:
     lines.extend(["### 5.3 参数提取忠实度抽查（参数标签是否出现在本页文本）", ""])
     lines.append("| 编号 | 页 | 参数数 | 标签命中 | 说明 |")
     lines.append("|---|---:|---:|---:|---|")
-    grounding_notes = {
-        ("S01", 7): "矩阵元素 a-d/探针；页内有 A=[4 3;2 3] 与 det/trace，属于半通用矩阵实验",
-        ("S01", 8): "同上；页内主题为迹与行列式",
-        ("S03", 4): "步长 h、迭代次数 k 与本页欧拉公式一致",
-        ("S03", 7): "步长 h、迭代次数 k 与本页隐式欧拉一致",
-        ("S05", 2): "δ(t) 的幅度参数，与原页 F(ω)=1 一致",
-        ("S05", 3): "a、ω 与原页因果指数信号公式一致",
-        ("S06", 16): "极点阶数 m，与原页 f(z)=g(z)/(z−z₀)^m 一致",
-        ("S06", 60): "k、x0 与原页 f'(x0)=0.8kx0 一致",
-        ("S09", 4): "弹簧/摩擦参数，与原页 F=ma 受力页一致",
-        ("S09", 8): "斜面/摩擦参数，与原页滚球受力一致",
-        ("S15", 7): "状态机速度/输入，与原页时序状态图一致（定性）",
-        ("S19", 30): "混合信号参数，与原页盲源分离示意一致",
-        ("B01", 10): "票价、燃油价格等 3 个财务参数均在本页出现",
-        ("B03", 15): "预算、人员参数与本页财政图表一致",
-    }
     for deck in decks:
         for exp in deck.get("experiments", []):
             if not exp.get("ok"):
                 continue
             quality = exp.get("param_quality") or {}
-            note = grounding_notes.get((deck["id"], int(exp.get("page_no") or 0)), "参数标签未逐字命中，需人工核对")
+            hits = [row["label"].replace("|", "/") for row in quality.get("rows", []) if row.get("in_page_text")]
+            note = "、".join(hits) or "未逐字命中"
             lines.append(
                 f"| {deck['id']} | {exp.get('page_no')} | {quality.get('params', 0)} | {quality.get('label_hits', 0)} | {note} |"
             )
@@ -387,12 +372,15 @@ def main() -> int:
     )
     browser_server = sum(len((deck.get("monitor") or {}).get("server_errors") or []) for deck in browser_runs)
     deployment = results.get("deployment") or {}
+    rendered_ok = sum(1 for deck in summary["parsed"] if (deck.get("renders") or {}).get("page_match")
+                      and (checks := deck.get("render_checks") or {}).get("pages_checked") == deck.get("expected_pages")
+                      and not checks.get("failures") and not checks.get("zero_bytes_pages"))
 
     gates = [
-        ("25 份上传与渲染成功率", f"{len(summary['parsed'])}/25", "25/25", len(summary["parsed"]) == 25 and summary["page_match_rate"] == 1),
+        ("25 份上传与渲染成功率", f"{rendered_ok}/25", "25/25", rendered_ok == 25),
         ("页数完整还原率", f"{summary['total_rendered']}/907", "907/907", summary["total_rendered"] == summary["total_original"] == 907 and summary["page_match_rate"] == 1),
-        ("组合图形原生展开率", f"{summary['group_source'] - summary['group_residual']}/{summary['group_source']}（{pct(summary['group_rate'])}）", "≥ 95%", (summary["group_rate"] or 0) >= 0.95),
-        ("原生图表与表格留存率", f"图表 {summary['chart_kept']}/40，表格 {summary['table_kept']}/58", "40/40、58/58", summary["chart_kept"] == 40 and summary["table_kept"] == 58),
+        ("组合图形原生展开率", f"{summary['group_source'] - summary['group_residual']}/{summary['group_source']}（{pct(summary['group_rate'])}）", "855 组中展开 ≥ 95%", summary["group_source"] == 855 and (summary["group_rate"] or 0) >= 0.95),
+        ("原生图表与表格留存率", f"图表 {summary['chart_kept']}/40，表格 {summary['table_kept']}/58", "40/40、58/58", summary["chart_kept"] == summary["chart_source"] == 40 and summary["table_kept"] == summary["table_source"] == 58),
         ("导出闭环成功率", f"PPTX {summary['pptx_match']}/25，工程包 {summary['package_ok']}/25，离线 {summary['offline_ok']}/5，分享 {summary['share_ok']}/5", "100%", summary["pptx_match"] == summary["package_ok"] == 25 and summary["offline_ok"] == summary["share_ok"] == 5),
         ("精选样本实验生成与验算", f"生成 {len(lab_ok)}/{len(labs)}（{pct(lab_rate)}），公式覆盖 {len(formula_decks)}/10，复验 {passed_points}/{len(check_rows)}，构图{'通过' if layout_ok else '待确认或未通过'}", "≥ 85%，覆盖 ≥ 9/10，验算 100%，构图通过", lab_rate >= .85 and len(formula_decks) >= 9 and 'S02' in formula_decks and bool(check_rows) and passed_points == len(check_rows) and layout_ok),
         ("浏览器与本页问答", f"浏览器 {len(browser_decks)}/10，console {browser_console}，异常响应 {browser_server}，本页问答 {qa_ok}/5", "10 份浏览器无错误，问答 5/5", len(browser_decks) == 10 and all(not item.get("error") and item.get("editor_loaded") for item in browser_decks) and browser_console == browser_server == 0 and qa_ok == 5),
@@ -410,7 +398,7 @@ def main() -> int:
     lines.append(
         f"本轮在云端公网 Linux/LibreOffice 生产环境，对真实公开课件执行上传、解析、渲染、"
         f"原生结构还原、页面准备、PPTX/工程包/离线 HTML/在线分享往返，并对 10 份核心样本执行 AI 实验生成、"
-        f"独立数值复核与真实浏览器视觉验收。**{len(summary['parsed'])}/{len(decks)} 份课件成功导入**，"
+                    f"独立数值复核与真实浏览器视觉验收。**{len(summary['parsed'])}/25 份课件成功导入**，"
         f"页数完整率 {pct(summary['page_match_rate'])}，PPTX 导出页数一致 {summary['pptx_match']}/{len(decks)}，"
         f"工程包往返 {summary['package_ok']}/{len(decks)}。"
     )
@@ -426,6 +414,8 @@ def main() -> int:
     lines.append(f"| 云端地址 | `{results.get('base_url')}` |")
     lines.append(f"| 部署版本 | `NATIVE_IMPORT_VERSION={deployment.get('native_import_version', '待核验')}`，前端 `{deployment.get('frontend', '待核验')}`，容器 {deployment.get('containers', '待核验')} |")
     lines.append(f"| 部署源码提交 | `{deployment.get('commit', '待核验')}` |")
+    if results.get("stage1_deployment"):
+        lines.append(f"| 阶段一结构与导出验收源码 | `{results['stage1_deployment'].get('commit')}`。之后仅更新 PageLab 的程序校验与诊断，导入器和前端哈希一致 |")
     lines.append("| 渲染引擎 | LibreOffice（`libreoffice-impress-nogui`），fidelity=high |")
     lines.append("| AI 能力 | 文本/视觉均走华为云 MaaS `deepseek-v4.1-flash-1017`；DCS Redis、OBS 已连通 |")
     lines.append("| 会话与鉴权 | 访客会话 + `X-CSRF-Token`；全部写接口按真实签名调用 |")
@@ -435,6 +425,12 @@ def main() -> int:
     lines.append("")
     lines.append("- 语料：`verify/real_decks/`，20 份理科（16 份原生 PPTX + 4 份高校学术 PDF）+ 5 份商业财政数据 PPTX；语言中文 13、英文 12；页数 7–75，体积 0.06–7.73 MB。")
     lines.append("- 阶段一：`run_eval.py` 严格串行（concurrency=1，逐份间隔 1.5s），每份执行上传→任务轮询→逐页渲染图校验→SceneDocument 结构分析→3 页准备度抽检→PPTX/工程包往返；5 份样本追加离线 HTML 与在线分享安全闭环。")
+    transition = (results.get("stage1") or {}).get("runner_transition") or {}
+    if transition.get("workstation_completed"):
+        completed = "、".join(transition["workstation_completed"])
+        lines.append(f"- 阶段一从工作站完成 {completed}，其余课件在云主机经同一公网地址串行接续。工程包传输时延与运行位置有关。")
+    if transition.get("production_bridge"):
+        lines.append("- 工程包公网回传超时后，阶段一剩余请求保留公网 URL 与 Host，连接同一生产 Nginx 容器进行验收。阶段二和阶段三从工作站经公网访问。")
     lines.append("- 阶段二：`run_deep_eval.py` 对 10 份核心样本调用 `ai-recommendations` 与 `ai-lab`，把实验 `program` 放到本地 Node `vm` 中以默认/扰动两组参数执行，读取 `metrics`，再用本地 Python 独立计算 `math_checks.formula` 并逐点比对误差；同时检查参数是否忠于本页文本、时间轴是否真实演化。")
     lines.append("- 阶段三：`run_browser_eval.py` 以 1440×900 真实 Chrome 访问云端，完成原稿对照、文本框单击、编辑保存持久化、公式编辑器、互动实验调参前后与演示翻页，并采集 console error 与 4xx/5xx。")
     lines.append("")

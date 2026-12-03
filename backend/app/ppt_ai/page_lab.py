@@ -1136,7 +1136,8 @@ def _enrich_recipe_with_llm(
 def _repair_feedback(error: str, program: str) -> str:
     if "包含禁止能力" in error:
         token = error.rsplit("：", 1)[-1]
-        line = next((i for i, text in enumerate(program.splitlines(), 1) if token.lower() in text.lower()), None)
+        pattern = r"\bFunction\b" if token == "Function(" else "(?i:" + re.escape(token) + ")"
+        line = next((i for i, text in enumerate(program.splitlines(), 1) if re.search(pattern, text)), None)
         location = f"（第 {line} 行）" if line else ""
         return f"{error}{location}。改用普通纯函数和显式算术，移除该调用。"
     if any(text in error for text in ("NaN", "Infinity", "非有限", "有限数值")):

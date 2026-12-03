@@ -73,7 +73,12 @@ def validate_program_static(program: str) -> None:
         raise GeneratedViewError("视图程序超过长度上限")
     lowered = program.lower()
     for token in FORBIDDEN_PROGRAM_TOKENS:
-        if token.lower() in lowered:
+        # JavaScript's lowercase function keyword is valid callback syntax.
+        if token == "Function(":
+            blocked = re.search(r"\bFunction\b", program) is not None
+        else:
+            blocked = token.lower() in lowered
+        if blocked:
             raise GeneratedViewError(f"视图程序包含禁止能力：{token}")
 
 
