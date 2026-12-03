@@ -291,6 +291,11 @@ def _detect_kind(text: str) -> str | None:
     low = text.lower()
     if re.search(r"银行家|安全序列|安全状态|安全性(?:检测|算法|检查)|banker|allocation|available", low):
         return "banker"
+    # “非抢占式短作业优先”里的“非抢占”是调度术语，不能据此判为死锁题。
+    if re.search(r"短作业|短进程|sjf|周转|到达时间|服务时间|先来先服务|时间片|轮转|高响应比|"
+                 r"响应比|hrrn|优先级调度|抢占式|非抢占式|fcfs|scheduling|turnaround", low) \
+            and not re.search(r"死锁|资源分配图|银行家|安全序列", low):
+        return "cpu_schedule"
     if re.search(r"死锁|资源分配图|必要条件|死锁预防|死锁检测|死锁解除|循环等待|占有并等待|非抢占", low):
         return "deadlock"
     if re.search(r"信号量|临界区|互斥锁|mutex|p\s*操作|v\s*操作|生产者|消费者|读者|写者|哲学家|同步与互斥", low, re.I):
@@ -441,7 +446,8 @@ def _coerce_processes(value: Any) -> list[dict[str, Any]] | None:
 
 _SCHED_PATTERNS = {
     "hrrn": r"高响应比|响应比|hrrn|highest\s+response",
-    "srtf": r"srtf|srt(?![a-z])|最短剩余|剩余时间最短|抢占式短作业|抢占式短进程|抢占式sjf|可抢占的短",
+    "srtf": r"srtf|srt(?![a-z])|最短剩余|剩余时间最短|(?<!非)抢占式短作业|(?<!非)抢占式短进程|"
+            r"(?<!非)抢占式sjf|(?<!非)可抢占的短",
     "rr": r"时间片|轮转|round[\s-]?robin|" + _word("rr"),
     "sjf": r"短作业|短进程|最短作业|最短进程|sjf|sjn|spn",
     "priority": r"优先级|优先权|priority",
@@ -1617,7 +1623,24 @@ _NESTED_MATRIX = r"(\[\s*\[[^\]]*\](?:\s*,\s*\[[^\]]*\])*\s*\])"
 
 def _labelled_matrix(text: str, key: str) -> list[list[float]] | None:
     match = re.search(rf"(?:{_BANKER_LABELS[key]})\s*(?:矩阵)?\s*(?:=|:|：|为|是)?\s*{_NESTED_MATRIX}", text, re.I)
-    return _coerce_matrix(match.group(1)) if match else None
+    if match:
+        return _coerce_matrix(match.group(1))
+    # “Max 分别为 (7,5,3),(3,2,2),...”这类用圆括号分行书写的矩阵。
+    paren = re.search(
+        rf"(?:{_BANKER_LABELS[key]})\s*(?:矩阵)?\s*(?:分别为|分别|如下|为|是|=|:|：)?\s*"
+        r"((?:[\(（]\s*[^\(\)（）]+\s*[\)）]\s*[,，、]?\s*)+)", text, re.I)
+    if not paren:
+        return None
+    rows = re.findall(r"[\(（]([^\(\)（）]*)[\)）]", paren.group(1))
+    matrix: list[list[float]] = []
+    for row in rows:
+        values = _numbers(row)
+        if not values:
+            return None
+        matrix.append(values)
+    if matrix and len({len(row) for row in matrix}) == 1:
+        return matrix
+    return None
 
 
 def _labelled_vector(text: str, key: str) -> list[float] | None:

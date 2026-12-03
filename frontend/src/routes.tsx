@@ -91,6 +91,12 @@ function LegacyPrepareRedirect(): ReactElement {
   return <Navigate to={`/materials/${encodeURIComponent(materialId)}/work`} replace />;
 }
 
+/** 兼容评测与旧文档里的短分享链接 `/w/<share_id>`。 */
+function LegacyWorkShareRedirect(): ReactElement {
+  const {shareId = ''} = useParams();
+  return <Navigate to={`/work-shares/${encodeURIComponent(shareId)}`} replace />;
+}
+
 export const routes: RouteObject[] = [
   {
     path: '/',
@@ -113,6 +119,7 @@ export const routes: RouteObject[] = [
       { path: 'living', element: <LivingPagesPage /> },
       { path: 'workshop', element: <WorkshopPage /> },
       { path: 'work-shares/:shareId', element: <WorkSharePage /> },
+      { path: 'w/:shareId', element: <LegacyWorkShareRedirect /> },
       { path: 'materials/:materialId/prepare', element: <LegacyPrepareRedirect /> },
       { path: 'materials/:materialId/work', element: <MaterialDeckPage /> },
       { path: 'materials/:materialId/edit', element: <LegacyEditRedirect /> },

@@ -318,8 +318,16 @@ def _parse_cpi(text: str) -> float | None:
 
 
 def _parse_instruction_count(text: str) -> float | None:
+    power = re.search(
+        r"(?<![×xX*0-9.])([0-9]+(?:\.[0-9]+)?)\s*(?:\^|\*\*)\s*(\d+)\s*(?:条)?指令", text)
+    if power:
+        return float(power.group(1)) ** int(power.group(2))
+    power_cn = re.search(
+        r"(?<![×xX*0-9.])([0-9]+(?:\.[0-9]+)?)\s*的\s*(\d+)\s*次方\s*(?:条)?指令", text)
+    if power_cn:
+        return float(power_cn.group(1)) ** int(power_cn.group(2))
     scientific = re.search(
-        r"(?:指令数量|指令条数|指令数|指令|执行)\s*(?:为|是|约|共|=|:|：)?\s*"
+        r"(?:(?:指令数量|指令条数|指令数|指令|执行)\s*(?:为|是|约|共|=|:|：)?\s*)?"
         r"([0-9]+(?:\.[0-9]+)?)\s*[×xX*]\s*10\s*\^?\s*(\d+)\s*(?:条指令)?", text)
     if scientific:
         return float(scientific.group(1)) * (10 ** int(scientific.group(2)))
@@ -446,23 +454,30 @@ def _eval_speedup(text: str) -> dict[str, Any]:
     times = [(_num(v), u) for v, u in re.findall(
         r"(?:执行时间|运行时间|耗时)\s*(?:为|是|约|=|:|：)?\s*([0-9]+(?:\.[0-9]+)?)\s*(ps|ns|us|μs|ms|s)",
         text, re.I)]
+    instruction_count = _parse_instruction_count(text)
+    t1: float | None = None
+    t2: float | None = None
     if len(times) >= 2:
         t1 = _scale(str(times[0][0]), times[0][1])
         t2 = _scale(str(times[1][0]), times[1][1])
         ratio = t1 / t2
         basis = "基准执行时间 / 改进后执行时间"
     else:
+        # “主频为 2GHz … 提升至 2.5GHz”“平均 CPI 为 2.5 … 降为 2.0”等改进前后对照。
         freqs = [_scale(v, u) for v, u in re.findall(
-            r"(?:主频|时钟频率|频率)(?:\s*[12]\s*[=:：]\s*)?\s*(?:为|是|约|=|:|：)?\s*([0-9]+(?:\.[0-9]+)?)\s*(GHz|MHz|kHz|Hz)",
+            r"(?:主频|时钟频率|频率)[^\d]{0,14}(\d+(?:\.\d+)?)\s*(GHz|MHz|kHz|Hz)",
             text, re.I)]
         cpis = [float(v) for v in re.findall(
-            r"CPI(?:\s*[12]\s*[=:：]\s*)?\s*(?:为|是|约|=|:|：)?\s*([0-9]+(?:\.[0-9]+)?)", text, re.I)]
+            r"CPI[^\d]{0,14}(\d+(?:\.\d+)?)", text, re.I)]
         if len(freqs) < 2:
             raise ValueError("性能比较需要两台机器的主频/执行时间；请给出两组条件")
         cpi_a = cpis[0] if cpis else 1.0
         cpi_b = cpis[1] if len(cpis) > 1 else cpi_a
         ratio = (cpi_a / freqs[0]) / (cpi_b / freqs[1])
         basis = "T₁/T₂ = (CPI₁/f₁)/(CPI₂/f₂)"
+        if instruction_count:
+            t1 = instruction_count * cpi_a / freqs[0]
+            t2 = instruction_count * cpi_b / freqs[1]
     if ratio <= 0:
         raise ValueError("时间或频率数据不合法，无法计算加速比")
     improvement = (ratio - 1) * 100
@@ -474,6 +489,11 @@ def _eval_speedup(text: str) -> dict[str, Any]:
                {"性能提升(%)": fmt(improvement)}, 3),
     ]
     answer = f"第二方案相对第一方案的加速比 = {fmt(ratio)}；性能提升 {fmt(improvement)}%"
+    if t1 is not None and t2 is not None:
+        frames.insert(0, _frame(0, "改进前后执行时间",
+                                f"改进前 T₁ = {fmt(t1)} s，改进后 T₂ = {fmt(t2)} s。",
+                                {"改进前(s)": fmt(t1), "改进后(s)": fmt(t2)}, 1))
+        answer = f"改进前 CPU 执行时间 {fmt(t1)} s，改进后 {fmt(t2)} s；{answer}"
     checks = [_check("ratio", "加速比口径", ratio >= 1, "加速比大于 1 表示第二方案更快；小于 1 表示更慢。")]
     notes = ["加速比 = 基准时间 / 改进后时间；若题目方向相反，请交换两组条件的顺序。"]
     return _ok("performance", answer, frames, PSEUDOCODES["performance"], checks, notes,
@@ -1712,6 +1732,12 @@ def _eval_cache(text: str) -> dict[str, Any]:
                    answer_value=amat)
 
     if cache_size is None or block_size is None or address_bits is None:
+        asks_fields = bool(re.search(
+            r"(?:标记|tag|组号|index|块内|offset)[^。；\n]{0,24}(?:多少位|几位|占多少|位数)|"
+            r"(?:多少位|几位|占多少位)[^。；\n]{0,16}(?:标记|tag|组号|index|块内|offset)",
+            text, re.I))
+        if asks_fields and re.search(r"Cache|缓存", text, re.I):
+            raise ValueError("求标记/组号/块内地址位宽需要同时给出 Cache 容量（或行数）与相联度，题目缺少这些条件")
         if re.search(r"直接映射|全相联|组相联|Cache|缓存", text, re.I):
             frames = [
                 _frame(1, "直接映射", "主存块只能放到唯一 Cache 行：行号 = 主存块号 mod Cache 行数；"

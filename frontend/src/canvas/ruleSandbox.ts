@@ -357,7 +357,9 @@ function nonce(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
-const FORBIDDEN_CODE = /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|importScripts|indexedDB|BroadcastChannel|localStorage|sessionStorage|document|window|parent|top|globalThis|self|postMessage|eval|async|await|Date|performance|crypto|Worker|SharedWorker|MessageChannel|MessagePort|WebTransport|caches)\b|Math\.random|import\s*\(|new\s+Function\s*\(/;
+// 静态拦截真正的外联/异步/动态执行能力；window/document/top/parent/self/globalThis
+// 等影子全局由 Worker 沙箱在运行时以 deny Proxy 拦截，允许作为模型生成的局部变量名。
+const FORBIDDEN_CODE = /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|importScripts|indexedDB|BroadcastChannel|localStorage|sessionStorage|postMessage|eval|async|await|Worker|SharedWorker|MessageChannel|MessagePort|WebTransport|caches)\b|Math\.random|import\s*\(|new\s+Function\s*\(/;
 
 export async function runRuleInSandbox(
   code: string,

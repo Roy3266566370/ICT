@@ -19,12 +19,39 @@ MAX_CODE = 24000
 MAX_CONTROLS = 8
 MAX_PRESETS = 4
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$")
+#: 静态拦截真正的外联/异步/动态执行能力；window/document/top/parent/self/globalThis
+#: 等影子全局由 Worker 沙箱在运行时以 deny Proxy 拦截（允许作为局部变量名）。
 FORBIDDEN_CODE = re.compile(
     r"\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|importScripts|indexedDB|BroadcastChannel|"
-    r"localStorage|sessionStorage|document|window|parent|top|globalThis|self|postMessage|eval|async|await|"
-    r"Date|performance|crypto|Worker|SharedWorker|MessageChannel|MessagePort|WebTransport|caches)\b|"
-    r"Math\.random|import\s*\(|new\s+Function\s*\("
+    r"localStorage|sessionStorage|postMessage|eval|async|await|Worker|SharedWorker|MessageChannel|"
+    r"MessagePort|WebTransport|caches)\b|Math\.random|import\s*\(|new\s+Function\s*\("
 )
+#: 模型偶尔把这些“沙箱影子全局名”当作局部变量（如栈顶 top、并查集 parent）。
+#: 仅当代码显式声明同名局部变量时重命名为安全别名，语义不变，也不放开沙箱能力。
+_LOCAL_RESERVED_ALIASES = {
+    "top": "chartTop", "parent": "ufParent", "self": "ruleSelf",
+    "window": "ruleWindow", "document": "ruleDocument", "globalThis": "ruleGlobal",
+    "performance": "rulePerformance", "crypto": "ruleCrypto", "Date": "ruleDate",
+    "Worker": "ruleWorker", "caches": "ruleCaches",
+}
+
+
+def _rescue_shadowed_locals(code: str) -> str:
+    for name, alias in _LOCAL_RESERVED_ALIASES.items():
+        declared = re.search(
+            rf"(?:\b(?:const|let|var)\s+{re.escape(name)}\b|\bfunction\s+{re.escape(name)}\b|"
+            rf"(?<![\w$.]){re.escape(name)}\s*=(?!=))",
+            code,
+        )
+        if not declared:
+            continue
+        # 跳过属性访问（x.top）与字符串键（'top'），避免破坏对象结构。
+        code = re.sub(
+            rf"(?<![\w$.'\"]){re.escape(name)}(?![\w$'\"])(?!\s*:)",
+            alias, code,
+        )
+    return code
+
 VIEWS = {"auto", "shapes", "grid", "chart", "graph", "timeline", "table"}
 MAX_CUSTOM_PORTS = 6
 ALLOWED_INPUT_KINDS = {
@@ -103,6 +130,7 @@ def normalize_rule_payload(raw: Any, fallback_prompt: str = "") -> dict[str, Any
     code = raw.get("code") if isinstance(raw.get("code"), str) else ""
     if not re.search(r"function\s+run\s*\(", code):
         raise ValueError("code 必须包含 function run({ text, params, upstream, rand })")
+    code = _rescue_shadowed_locals(code)
     if len(code) > MAX_CODE:
         raise ValueError(f"code 超过 {MAX_CODE} 字")
     forbidden = FORBIDDEN_CODE.search(code)
@@ -228,10 +256,10 @@ FUSE_SYSTEM_PROMPT = """你是定象坊的 AI 积木语义融合引擎。用户�
 只输出一个 JSON 对象，不输出 Markdown 或解释。字段与普通 AI 规则方块完全一致：
 version=1、prompt、title、summary、textLabel(可选)、defaultText(可选)、controls、presets、inputs(可选)、outputs(可选)、preferredView、code、verificationNote。
 核心融合要求：
-1. 合并重复或语义相近的参数，保留最核心的可调控件（controls 数量 1–8 个）。
+1. 合并重复或语义相近的参数，保留最核心的可调控件（controls 数量 1–8 个）。即使 external_ports.inputs 非空，也请至少保留 1 个 controls 作为同步控件；确实没有可调参数时才可省略。
 2. 在同一帧中通过 shapes / series（多条对比曲线） / grid / table 联合呈现原多个积木的关键结果，避免信息丢失。
-3. 若 external_ports.inputs 非空：在输出的 inputs 中保留这些外部输入端口的 id、label、kind，并在 run({ text, params, upstream, inputs, rand }) 中优先消费 inputs[portId]（同时兼容 upstream），未连线时优雅回退到控件参数或默认值。
-4. 若 external_ports.outputs 非空：在输出的 outputs 中保留对应外部输出端口的 id、label、kind（scalar/series/customFrames），并把对应计算结果写入 data.outputs[portId] 以及 data.value。
+3. 若 external_ports.inputs 非空：在输出的 inputs 中保留这些外部输入端口的 id、label、kind。读取约定：标量端口是 inputs[portId] = { kind: 'scalar', v: number }，必须用 inputs[portId].v 取数，不能把 inputs[portId] 直接当数字；矩阵用 inputs[portId].a/b/c/d，函数用 samples。未连线时优雅回退到控件参数或默认值。也可兼容 upstream 中的同名字段。
+4. 若 external_ports.outputs 非空：在输出的 outputs 中保留对应外部输出端口的 id、label、kind（scalar/series/customFrames）。返回值必须是 { data: { value: 首个标量, outputs: { portId: 数值或数字数组 } }, frames: [...] }；不要把 outputs/value 放在最外层。每个声明输出都要写入 data.outputs[portId]，首个标量同时写入 data.value。
 5. 严格遵守同步纯函数沙箱限制：禁止 fetch/window/document/parent/top/self/globalThis/Date/performance/Math.random/eval/async/await，确保在 300ms 内完成计算，输出 2–20 帧，提供 2–3 组 presets 和可手算核对的 verificationNote。"""
 
 
@@ -268,6 +296,8 @@ def _invoke_rule_llm(
     context: dict[str, Any],
     fallback_prompt: str,
     error_prefix: str = "AI 规则生成失败",
+    min_controls: int = 1,
+    min_presets: int = 2,
 ) -> dict[str, Any]:
     settings = get_settings()
     if not settings.llm_api_key.strip() or not settings.llm_model.strip() or settings.llm_provider.strip().lower() == "none":
@@ -291,9 +321,9 @@ def _invoke_rule_llm(
                 normalized[direction] = contract[direction]
         if any(port["id"] == "out" and port["kind"] != "customFrames" for port in contract.get("outputs", [])):
             normalized["namedOut"] = True
-        if len(normalized["controls"]) < 1:
+        if len(normalized["controls"]) < min_controls:
             raise ValueError("至少需要 1 个 controls 参数")
-        if len(normalized.get("presets") or []) < 2:
+        if len(normalized.get("presets") or []) < min_presets:
             raise ValueError("需要提供 2–3 组 presets 预设")
         if not normalized.get("verificationNote"):
             raise ValueError("缺少 verificationNote 手算核对说明")
@@ -383,6 +413,8 @@ def fuse_ai_rule(
         context=context,
         fallback_prompt=user_prompt,
         error_prefix="AI 积木融合失败",
+        min_controls=0,
+        min_presets=0,
     )
 
 

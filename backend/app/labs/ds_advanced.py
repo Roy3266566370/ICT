@@ -74,7 +74,8 @@ def _neighbors(edges: list[Any], nodes: list[str], directed: bool) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 _BSEQ = re.compile(
-    r"(先序|前序|中序|后序|后根|层序|层次)序?列?\s*(?:为|是|[:：])?\s*([A-Za-z0-9][\s,，、A-Za-z0-9]*)")
+    r"(先序|前序|中序|后序|后根|层序|层次)(?:遍历)?序?列?\s*(?:为|是|[:：])?\s*"
+    r"([A-Za-z0-9][\s,，、A-Za-z0-9]*)")
 
 
 def _parse_bseq(raw: str) -> list[str]:
@@ -234,11 +235,12 @@ def eval_btree(model: Mapping[str, Any]) -> dict[str, Any]:
         seq = orders[order_kind](tree)
         answer_order = [str(v) for v in seq]
         height, leaves = _bheight(tree), _bleaves(tree)
+        order_label = {"pre": "先序", "in": "中序", "post": "后序", "level": "层序"}[order_kind]
         frames.append(_frame(len(frames) + 1, "遍历结果",
-                             f"{order_kind}遍历序列：{_fmt(seq)}；树高 {height}，叶子 {leaves} 个。",
-                             {order_kind: _fmt(seq), "树高": str(height), "叶子数": str(leaves)}, 3,
+                             f"{order_label}遍历序列：{_fmt(seq)}；树高 {height}，叶子 {leaves} 个。",
+                             {order_label: _fmt(seq), "树高": str(height), "叶子数": str(leaves)}, 3,
                              visual=_tree_visual(tree)))
-        answer_bits.append(f"{order_kind}遍历序列：{_fmt(seq)}")
+        answer_bits.append(f"{order_label}遍历序列：{_fmt(seq)}")
         answer_bits.append(f"树高 {height}，叶子结点 {leaves} 个")
         notes.append("还原依据：先序/层序定根，中序分左右子树，递归重建；序列一致性已校验。")
     else:

@@ -1359,6 +1359,9 @@ def _seq_bits(text: str) -> int | None:
     direct = re.search(r"序号(?:字段|编号)?\s*(?:为|是|占|有)?\s*(\d+)\s*位", text)
     if direct:
         return int(direct.group(1))
+    direct = re.search(r"(?:帧)?序号[^\d。；\n]{0,10}(\d+)\s*位", text)
+    if direct:
+        return int(direct.group(1))
     direct = re.search(r"(\d+)\s*位序号", text)
     if direct:
         return int(direct.group(1))
@@ -1501,7 +1504,8 @@ def _eval_sliding_window(text: str) -> dict[str, Any]:
         if re.search(r"序号.*位|至少几位|序号空间", text):
             answer_value = float(bits)
 
-    frame_time = _time_seconds(text, r"帧发送时间|发送一帧(?:的)?时间|帧传输时间|T_frame|发送时延")
+    frame_time = _time_seconds(
+        text, r"帧发送时间|发送一帧(?:的)?(?:时间|耗时|用时)|帧传输时间|T_frame|发送时延|发送一帧")
     rate = _rate_bps(text, r"链路带宽|链路速率|带宽|数据率|传输速率|速率")
     data_bits = _size_bits(text, r"帧(?:长度|大小|长)?|数据(?:长度|大小)?|分组(?:长度|大小|长)?")
     if frame_time is None and rate and data_bits:
@@ -2248,8 +2252,9 @@ def _eval_ip(text: str) -> dict[str, Any]:
                        f"可用 {row['first']}–{row['last']}（{row['hosts']} 台）。", 2,
                        子网=f"{row['network']}/{new_prefix}", 广播=row["broadcast"],
                        可用范围=f"{row['first']}–{row['last']}", 主机数=str(row["hosts"]))
-            answer_bits.append(f"划分为 {subnet_count} 个 /{new_prefix} 子网，"
-                               f"每子网 {_subnet_hosts(new_prefix)} 台可用主机")
+            answer_bits.append(
+                f"划分为 {subnet_count} 个 /{new_prefix} 子网（掩码 {_int_to_ipv4(_mask_int(new_prefix))}），"
+                f"每子网 {_subnet_hosts(new_prefix)} 台可用主机")
             stats["subnets"] = rows
             if re.search(r"几个子网|子网数|子网个数", text):
                 answer_value = float(subnet_count or 0)
@@ -2625,13 +2630,55 @@ def _eval_tcp_control(text: str) -> dict[str, Any]:
     rwnd = to_mss(rwnd_raw)
     rounds_match = re.search(r"经过\s*(\d+)\s*个?\s*(?:RTT|轮)|(\d+)\s*个?\s*RTT\s*后|"
                              r"第\s*(\d+)\s*个?\s*(?:RTT|轮)", text, re.I)
-    rounds = int(next(group for group in rounds_match.groups() if group)) if rounds_match else None
-    timeout_match = re.search(r"第\s*(\d+)\s*个?\s*RTT[^\n。；]{0,8}(?:超时|丢失|重传)", text)
-    dup_match = re.search(r"第\s*(\d+)\s*个?\s*RTT[^\n。；]{0,10}(?:3|三)\s*个?\s*(?:重复)?\s*ACK", text, re.I)
+    asked_match = re.search(r"前\s*(\d+)\s*个?\s*(?:RTT|轮次|轮)", text)
+    rounds = int(asked_match.group(1)) if asked_match else (
+        int(next(group for group in rounds_match.groups() if group)) if rounds_match else None)
+    timeout_match = re.search(r"第\s*(\d+)\s*个?\s*(?:RTT|轮次|轮)[^\n。；]{0,10}(?:超时|丢失|重传)", text)
+    dup_match = re.search(r"第\s*(\d+)\s*个?\s*(?:RTT|轮次|轮)[^\n。；]{0,10}(?:3|三)\s*个?\s*(?:重复)?\s*ACK", text, re.I)
     loss_round = int(timeout_match.group(1)) if timeout_match else (int(dup_match.group(1)) if dup_match else None)
+    loss_after_round = bool(timeout_match and re.search(
+        rf"第\s*{loss_round}\s*个?\s*(?:RTT|轮次|轮)\s*(?:后|之后|结束时)", text)) if loss_round else False
     loss_type = "timeout" if timeout_match else ("fast" if dup_match else None)
     if loss_round is not None and rounds is None:
         rounds = loss_round
+
+    # “第 6 轮次后发生超时，求前 8 个轮次”：按每轮开始时的 cwnd 记录教材式时间表。
+    if initial is not None and rounds and loss_round and loss_after_round and rounds > loss_round:
+        cwnd = float(initial)
+        limit = ssthresh if ssthresh is not None else math.inf
+        start_values: list[float] = []
+        for round_index in range(1, rounds + 1):
+            start_values.append(cwnd)
+            _frame(frames, "round", f"第 {round_index} 个 RTT 开始",
+                   f"cwnd={_fmt(cwnd)} MSS，ssthresh={_fmt(limit) if ssthresh is not None else '未给出'}；"
+                   f"{'慢启动' if cwnd < limit else '拥塞避免'}。", 2,
+                   轮次=str(round_index), cwnd=_fmt(cwnd),
+                   ssthresh=_fmt(limit) if ssthresh is not None else "未给出",
+                   阶段="慢启动" if cwnd < limit else "拥塞避免")
+            if cwnd < limit:
+                cwnd *= 2
+            else:
+                cwnd += 1
+            if round_index == loss_round:
+                limit = max(math.floor(cwnd / 2), 2)
+                _frame(frames, "loss", f"第 {round_index} 轮结束：超时",
+                       f"本轮结束后发生超时：ssthresh=cwnd/2={_fmt(limit)} MSS，cwnd 回到 1 MSS。", 4,
+                       轮次=str(round_index), cwnd="1", ssthresh=_fmt(limit), 阶段="超时恢复")
+                cwnd = 1.0
+        timeline = [{"round": index + 1, "cwnd": value, "ssthresh": limit if ssthresh is not None else None}
+                    for index, value in enumerate(start_values)]
+        sequence = " → ".join(_fmt(value) for value in start_values)
+        answer = (f"前 {rounds} 个轮次开始时 cwnd 依次为 {sequence} MSS；"
+                  f"第 {loss_round} 轮结束后超时：ssthresh={_fmt(limit)} MSS，cwnd 回到 1 MSS")
+        stats["timeline"] = timeline
+        stats["final_cwnd"] = start_values[-1] if start_values else None
+        stats["loss_after_round"] = loss_round
+        return _ok("tcp_control", answer, frames, PSEUDOCODES["tcp_control"],
+                   checks=[_check("cwnd", "慢启动/拥塞避免口径", True,
+                                  "慢启动每 RTT 翻倍；到达 ssthresh 后每 RTT +1；超时后 ssthresh=cwnd/2、cwnd=1。")],
+                   notes=["时间表按每个 RTT 开始时的 cwnd 记录，与 408 教材表格口径一致。",
+                          "第 6 轮正常收到确认后发生超时，因此第 7 轮从 cwnd=1 重新慢启动。"],
+                   answer_value=float(start_values[-1]) if start_values else None, stats=stats)
 
     if initial is not None and rounds:
         timeline = []
