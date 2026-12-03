@@ -429,7 +429,7 @@ def test_compose_topology_rejects_orphan_slider_and_empty_view():
 
     with pytest.raises(ValueError, match="没有任何出线"):
         check({"add_nodes": [{"ref": "s", "type": "slider"}], "wires": []})
-    with pytest.raises(ValueError, match="没有可接标量的输入口"):
+    with pytest.raises(ValueError, match="没有可接标量的输入口|没有任何出线"):
         check({
             "add_nodes": [{"ref": "s", "type": "slider"}, {"ref": "m", "type": "energyMeter"}],
             "wires": [{"from": "s", "fromPort": "out", "to": "m", "toPort": "in"}],
@@ -531,3 +531,141 @@ def test_compose_previous_plan_keeps_forged_refs_eligible(monkeypatch):
     )
     assert len(calls) == 2
     assert any(node.get("rule_spec") for node in plan["add_nodes"])
+
+
+def test_compose_additive_increment_merges_previous_plan_when_model_omits_it(monkeypatch):
+    assert ai_rule.ADDITIVE_PROMPT_RE.search("再新增一个独立视图")
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    calls = []
+    omitted = {
+        "model_refs": ["view"],
+        "add_nodes": [{"ref": "view", "type": "energyMeter"}],
+        "wires": [{"from": "old", "fromPort": "out", "to": "view", "toPort": "in"}],
+    }
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        calls.append(context)
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{"name": "能量表", "requirement": "显示机械能", "catalog_type": "energyMeter"}],
+                "support_types": ["springOsc"],
+            })
+        else:
+            with pytest.raises(ValueError, match="增量修改"):
+                kwargs["validator"](omitted)
+            kwargs["validator"](omitted)
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    plan = ai_rule.compose_workshop_canvas(
+        "在这个实验上再接一个能量表视图",
+        mode="compose",
+        catalog=[
+            {"type": "springOsc", "badge": "源"},
+            {"type": "energyMeter", "badge": "视图"},
+            {"type": "trailView", "badge": "视图"},
+        ],
+        existing_nodes=[],
+        existing_wires=[],
+        previous_plan={
+            "title": "旧实验", "summary": "",
+            "add_nodes": [
+                {"ref": "old", "type": "springOsc"},
+                {"ref": "oldView", "type": "trailView"},
+            ],
+            "wires": [{"from": "old", "fromPort": "out", "to": "oldView", "toPort": "in"}],
+        },
+    )
+    refs = {node["ref"] for node in plan["add_nodes"]}
+    assert {"old", "oldView", "view"} <= refs
+    assert any(wire["from"] == "old" and wire["to"] == "oldView" for wire in plan["wires"])
+    assert any(wire["to"] == "view" for wire in plan["wires"])
+
+
+def test_compose_topology_repairs_orphan_slider_on_final_attempt():
+    port_map = {
+        "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+        "springOsc": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "body"}]},
+        "universalStageView": {"badge": "视图", "inputs": [{"id": "in", "kind": ""}], "outputs": []},
+    }
+    plan = {
+        "add_nodes": [
+            {"ref": "orphan", "type": "slider"},
+            {"ref": "osc", "type": "springOsc"},
+            {"ref": "view", "type": "universalStageView"},
+        ],
+        "wires": [{"from": "osc", "fromPort": "out", "to": "view", "toPort": "in"}],
+    }
+    ai_rule._check_compose_topology(plan, port_map, [], "compose", repair_orphans=True)
+    assert [node["ref"] for node in plan["add_nodes"]] == ["osc", "view"]
+
+
+def test_compose_incremental_skips_strict_model_binding(monkeypatch):
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    calls = []
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        calls.append(context)
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{"name": "指标读数视图", "requirement": "显示阻尼比与机械能数值", "catalog_type": None}],
+                "support_types": ["slider", "universalStageView"],
+            })
+        else:
+            kwargs["validator"]({
+                "model_refs": [],
+                "add_nodes": [
+                    {"ref": "slider", "type": "slider", "params": {"v": 0.1, "min": 0, "max": 1, "step": 0.01}},
+                    {"ref": "stage", "type": "universalStageView"},
+                ],
+                "wires": [{"from": "slider", "fromPort": "out", "to": "stage", "toPort": "in"}],
+            })
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    plan = ai_rule.compose_workshop_canvas(
+        "再新增一个中文指标读数视图",
+        mode="compose",
+        catalog=[
+            {"type": "slider", "badge": "源"},
+            {"type": "universalStageView", "badge": "视图", "inputs": [{"id": "in", "label": "输入"}]},
+        ],
+        existing_nodes=[],
+        existing_wires=[],
+        previous_plan={"title": "旧方案", "summary": "", "add_nodes": [{"ref": "slider", "type": "slider"}], "wires": []},
+    )
+    assert {node["ref"] for node in plan["add_nodes"]} == {"slider", "stage"}
+
+
+def test_compose_topology_reconciles_builtin_ports_and_drops_incompatible_wires():
+    port_map = {
+        "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+        "springOsc": {"badge": "源", "inputs": [{"id": "t", "kind": "scalar"}], "outputs": [{"id": "out", "kind": "body"}]},
+        "universalStageView": {"badge": "视图", "inputs": [{"id": "in", "kind": "scalar|series|customFrames"}], "outputs": []},
+        "trailView": {"badge": "视图", "inputs": [{"id": "in", "kind": "body"}], "outputs": []},
+    }
+    plan = {
+        "add_nodes": [
+            {"ref": "stage", "type": "universalStageView"},
+            {"ref": "s1", "type": "slider"},
+            {"ref": "s2", "type": "slider"},
+            {"ref": "osc", "type": "springOsc"},
+            {"ref": "trail", "type": "trailView"},
+        ],
+        "wires": [
+            {"from": "s1", "fromPort": "out", "to": "osc", "toPort": "amplitude"},
+            {"from": "s2", "fromPort": "out", "to": "osc", "toPort": "damping"},
+            {"from": "osc", "fromPort": "out", "to": "stage", "toPort": "in"},
+            {"from": "osc", "fromPort": "out", "to": "trail", "toPort": "in"},
+        ],
+    }
+    with pytest.raises(ValueError, match="没有接入任何数据|没有任何出线"):
+        ai_rule._check_compose_topology(plan, port_map, [], "compose")
+    assert {"from": "s1", "fromPort": "out", "to": "osc", "toPort": "t"} in plan["wires"]
+    assert {"from": "osc", "fromPort": "out", "to": "trail", "toPort": "in"} in plan["wires"]
+    assert not any(wire["to"] == "stage" for wire in plan["wires"])
+    assert not any(wire["from"] == "s2" for wire in plan["wires"])

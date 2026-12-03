@@ -97,6 +97,28 @@ test('aiCompose: 自动搭整套实验、过滤不兼容连线并按拓扑层级
   assert.ok(nRotor!.x - nSlider!.x <= 360);
 });
 
+test('aiCompose: 目录声明的多类型输入按并集接受连线', () => {
+  const defs: Partial<Record<NodeType, NodeDef>> = {
+    ...MOCK_DEFS,
+    universalStageView: {
+      title: '通用舞台', badge: '视图', width: 400,
+      inputs: [{ id: 'in', label: '实验量', kind: 'scalar|series|customFrames' as PortSpec['kind'] }],
+      Body: () => null as never,
+    },
+  };
+  const plan: AiComposePlan = {
+    title: '并集端口',
+    summary: '标量应能进入通用舞台',
+    add_nodes: [{ ref: 's', type: 'slider' }, { ref: 'v', type: 'universalStageView' }],
+    wires: [{ from: 's', fromPort: 'out', to: 'v', toPort: 'in' }],
+  };
+  const applied = applyComposePlan({ version: 1, title: '空白画布', zoom: 1, nodes: [], wires: [], strokes: [] },
+    plan, defs, (node, dir) => (dir === 'in' ? defs[node.type]?.inputs : defs[node.type]?.outputs) ?? [],
+    createNode);
+  assert.equal(applied.addedWireCount, 1);
+  assert.equal(applied.skippedWireCount, 0);
+});
+
 test('aiCompose: 不兼容连线逐条给出结构化过滤原因', () => {
   const plan: AiComposePlan = {
     title: '过滤原因',

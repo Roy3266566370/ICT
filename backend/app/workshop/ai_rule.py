@@ -877,6 +877,41 @@ def _normalize_compose_rule_spec(raw: Any) -> dict[str, Any] | None:
 
 MAX_COMPOSE_ADD_NODES = 10
 MAX_COMPOSE_WIRES = 24
+ADDITIVE_PROMPT_RE = re.compile(r"再接|再加|再新增|新增|新加|增加|添加|补上|补一个|追加|额外|还要|同时接")
+
+
+def _merge_previous_plan(raw: dict[str, Any], previous_plan: dict[str, Any]) -> dict[str, Any]:
+    """增量修改兜底：把 previous_plan 中未出现在新方案里的积木与连线补回，避免模型误删既有实验。"""
+    merged = dict(raw)
+    raw_nodes = merged.get("add_nodes")
+    nodes = [node for node in raw_nodes if isinstance(node, dict)] if isinstance(raw_nodes, list) else []
+    existing_refs = {node.get("ref") for node in nodes if isinstance(node.get("ref"), str)}
+    previous_nodes = previous_plan.get("add_nodes")
+    if isinstance(previous_nodes, list):
+        for node in previous_nodes:
+            if not isinstance(node, dict):
+                continue
+            ref = node.get("ref")
+            if isinstance(ref, str) and ref and ref not in existing_refs:
+                nodes.append(node)
+                existing_refs.add(ref)
+    merged["add_nodes"] = nodes
+
+    raw_wires = merged.get("wires")
+    wires = [wire for wire in raw_wires if isinstance(wire, dict)] if isinstance(raw_wires, list) else []
+    seen_targets = {(wire.get("to"), wire.get("toPort")) for wire in wires}
+    previous_wires = previous_plan.get("wires")
+    if isinstance(previous_wires, list):
+        for wire in previous_wires:
+            if not isinstance(wire, dict):
+                continue
+            target = (wire.get("to"), wire.get("toPort"))
+            if target in seen_targets:
+                continue
+            wires.append(wire)
+            seen_targets.add(target)
+    merged["wires"] = wires
+    return merged
 
 VIEW_NODE_TYPES = {
     "universalStageView", "functionPlot", "trailView", "energyMeter", "fieldView", "squareView",
@@ -899,8 +934,11 @@ def _catalog_port_map(catalog: list[dict[str, Any]]) -> dict[str, dict[str, Any]
             continue
         entry: dict[str, Any] = {"badge": _text(item.get("badge"), 20)}
         for direction in ("inputs", "outputs"):
+            raw_ports = item.get(direction)
+            if not isinstance(raw_ports, list):
+                continue  # 未提供端口信息时视为未知，连线协调保持原样
             ports: list[dict[str, str]] = []
-            for port in item.get(direction) or []:
+            for port in raw_ports:
                 if not isinstance(port, dict):
                     continue
                 pid = _text(port.get("id"), 40)
@@ -920,8 +958,12 @@ def _check_compose_topology(
     port_map: dict[str, dict[str, Any]],
     existing_nodes: list[dict[str, Any]],
     mode: str,
+    repair_orphans: bool = False,
 ) -> None:
-    """计划产出后的三条拓扑自检：无悬空滑杆、无空视图、至少一个可调入口。"""
+    """计划产出后的三条拓扑自检：无悬空滑杆、无空视图、至少一个可调入口。
+
+    ``repair_orphans`` 用于最后一次重试兜底：直接剔除无出线的悬空滑杆，避免整套编排失败。
+    """
     existing_by_id = {
         node_id: item for item in existing_nodes
         if isinstance(item, dict) and (node_id := _text(item.get("id"), 48))
@@ -929,26 +971,66 @@ def _check_compose_topology(
     specs = {node["ref"]: node["rule_spec"] for node in plan["add_nodes"] if "rule_spec" in node}
     added_types = {node["ref"]: node["type"] for node in plan["add_nodes"]}
 
-    def input_ports_of(ref: str) -> list[dict[str, Any]] | None:
-        if ref in specs:
+    def ports_of(ref: str, direction: str) -> list[dict[str, Any]] | None:
+        if direction == "inputs" and ref in specs:
             return specs[ref].get("inputs") or []
+        if direction == "outputs" and ref in specs:
+            return specs[ref].get("outputs") or []
         node_type = added_types.get(ref)
         if node_type and node_type in port_map:
-            return port_map[node_type].get("inputs") or []
+            return port_map[node_type][direction] if direction in port_map[node_type] else None
         if ref in port_map:
-            return port_map[ref].get("inputs") or []
+            return port_map[ref][direction] if direction in port_map[ref] else None
         existing = existing_by_id.get(ref)
         if existing is not None:
-            raw_ports = existing.get("inputs")
+            raw_ports = existing.get(direction)
             return [port for port in raw_ports if isinstance(port, dict)] if isinstance(raw_ports, list) else None
         return None
 
-    for node in plan["add_nodes"]:
+    def input_ports_of(ref: str) -> list[dict[str, Any]] | None:
+        return ports_of(ref, "inputs")
+
+    # 按前端相同的端口回退/类型并集规则协调连线，避免计划看起来接通、落盘时却被过滤。
+    reconciled: list[dict[str, str]] = []
+    seen_targets: set[tuple[str, str]] = set()
+    for wire in plan["wires"]:
+        outputs = ports_of(wire["from"], "outputs")
+        inputs = ports_of(wire["to"], "inputs")
+        if outputs is None or inputs is None:
+            reconciled.append(wire)
+            continue
+        out_port = next((port for port in outputs if port.get("id") == wire["fromPort"]), None)
+        if out_port is None:
+            out_port = outputs[0] if outputs else None
+            if out_port is None:
+                continue
+            wire = {**wire, "fromPort": out_port["id"]}
+        out_kind = out_port.get("kind", "")
+        in_port = next((port for port in inputs if port.get("id") == wire["toPort"]), None)
+        if in_port is None:
+            in_port = next((port for port in inputs
+                            if not out_kind or _accepts_kind(port.get("kind", ""), out_kind)), None)
+            if in_port is None:
+                continue
+            wire = {**wire, "toPort": in_port["id"]}
+        if out_kind and not _accepts_kind(in_port.get("kind", ""), out_kind):
+            continue
+        target = (wire["to"], wire["toPort"])
+        if target in seen_targets:
+            continue
+        seen_targets.add(target)
+        reconciled.append(wire)
+    plan["wires"] = reconciled
+
+    for node in list(plan["add_nodes"]):
         ref, node_type = node["ref"], node["type"]
         label = node.get("label") or specs.get(ref, {}).get("title") or node_type
         outgoing = [wire for wire in plan["wires"] if wire["from"] == ref]
         incoming = [wire for wire in plan["wires"] if wire["to"] == ref]
         if node_type == "slider":
+            if not outgoing and repair_orphans:
+                plan["add_nodes"] = [item for item in plan["add_nodes"] if item["ref"] != ref]
+                continue
             if not outgoing:
                 raise ValueError(f"滑杆「{label}」没有任何出线，请把它连到支持标量输入的积木，或移除这个悬空滑杆")
             accepted = False
@@ -1159,6 +1241,10 @@ def compose_workshop_canvas(
     previous_forged_refs = {
         ref for node in previous_nodes if isinstance((ref := node.get("ref")), str) and "rule_spec" in node
     }
+    previous_refs = {
+        ref for node in previous_nodes if isinstance((ref := node.get("ref")), str) and ref
+    }
+    plan_attempts = 0
 
     def send(url: str, *, headers: dict[str, str], json_body: dict[str, Any]):
         remaining = float(settings.llm_timeout_s) - (time.monotonic() - stage_started)
@@ -1192,10 +1278,24 @@ def compose_workshop_canvas(
         models[:] = matches
 
     def validate_plan(data: dict[str, Any]) -> None:
-        nonlocal normalized
+        nonlocal normalized, plan_attempts
+        plan_attempts += 1
+        merged_previous = False
+        if previous_plan and previous_refs and ADDITIVE_PROMPT_RE.search(prompt):
+            raw_nodes = data.get("add_nodes")
+            model_refs = {
+                node.get("ref") for node in raw_nodes if isinstance(node, dict) and isinstance(node.get("ref"), str)
+            } if isinstance(raw_nodes, list) else set()
+            if previous_refs - model_refs:
+                if plan_attempts < 2:
+                    raise ValueError("这是增量修改，必须保留 previous_plan 中未被要求删除的积木并输出完整方案")
+                data = _merge_previous_plan(data, previous_plan)
+                merged_previous = True
         plan = normalize_compose_plan(data, allowed_types=selected_types, existing_ids=existing_ids,
                                      allow_forge=allow_forge)
-        if models:
+        # 增量修改基于已校验的 previous_plan，不再用新的模型识别结果强制重造核心；
+        # 端口/拓扑/连线校验仍继续生效。
+        if models and not previous_plan:
             refs = data.get("model_refs")
             if not isinstance(refs, list) or len(refs) != len(models) or not all(isinstance(ref, str) for ref in refs):
                 raise ValueError("model_refs 必须逐项指向 required_models 中的核心积木")
@@ -1204,6 +1304,8 @@ def compose_workshop_canvas(
             if len(forged_refs - previous_forged_refs) > context["forge_limit"]:
                 raise ValueError("每个缺失核心现造一块即可。由核心规则输出图表帧，连接通用舞台展示")
             eligible_ids = additions.keys() | selected_existing.keys()
+            if merged_previous:
+                eligible_ids |= existing_ids
             if any(wire["from"] not in eligible_ids or wire["to"] not in eligible_ids for wire in plan["wires"]):
                 raise ValueError("连线只能使用方案新增的积木或与本实验匹配的现有积木")
             bound_refs: set[str] = set()
@@ -1246,7 +1348,7 @@ def compose_workshop_canvas(
                     spec["prompt"] = f"{description}\n必须实现「{name}」：{model['requirement']}。\n用户原始要求：{prompt[:600]}"
             if not forged_refs.issubset(bound_refs | previous_forged_refs):
                 raise ValueError("每个现造积木必须对应 required_models 中缺失的核心模型")
-        _check_compose_topology(plan, port_map, existing_nodes, mode)
+        _check_compose_topology(plan, port_map, existing_nodes, mode, repair_orphans=plan_attempts >= 2)
         normalized = plan
 
     context = {

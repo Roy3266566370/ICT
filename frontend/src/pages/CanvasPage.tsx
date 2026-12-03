@@ -360,6 +360,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
   const [highlightIds, setHighlightIds] = useState<ReadonlySet<string>>(() => new Set());
   const [composeGuide, setComposeGuide] = useState<string | null>(null);
   const highlightTimer = useRef<number | null>(null);
+  const followFitTimers = useRef<number[]>([]);
   const [pendingAiWire, setPendingAiWire] = useState<RuleWireRequest | null>(null);
   const [pendingAiFuse, setPendingAiFuse] = useState<RuleFuseRequest | null>(null);
   const inkResolve = useRef<((ok: boolean) => void) | null>(null);
@@ -754,6 +755,12 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     hist.current.lastPush = -Infinity;
     setMode('compose');
     setFitRequest((count) => count + 1);
+    // 视图卡片的帧内容会异步撑高节点，待布局稳定后再自适应两次，保证底部工具条不压节点。
+    for (const timer of followFitTimers.current) window.clearTimeout(timer);
+    followFitTimers.current = [600, 1400].map((delay) => window.setTimeout(
+      () => setFitRequest((count) => count + 1),
+      delay,
+    ));
     setCustomBlockNotice(message);
     if (addedIds.length) {
       setHighlightIds(new Set(addedIds));
@@ -770,6 +777,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
 
   useEffect(() => () => {
     if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+    for (const timer of followFitTimers.current) window.clearTimeout(timer);
   }, []);
 
   const fitExperimentZoom = useCallback((zoom: number) => {

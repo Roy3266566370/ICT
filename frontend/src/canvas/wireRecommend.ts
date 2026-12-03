@@ -27,7 +27,9 @@ export function compatiblePorts(
       && upstream.stage.id === downstream.stage.inputs?.[index];
   }
   if (!outKind) return true;
-  return input.kind ? input.kind === outKind : (input.accepts?.includes(outKind) ?? true);
+  // 编排目录把多类型输入编码为 'scalar|series|customFrames'，需按并集匹配。
+  const accepted = input.kind ? String(input.kind).split('|') : input.accepts;
+  return accepted ? accepted.includes(outKind) : true;
 }
 
 const categories: Partial<Record<NodeDef['badge'], WireRecommendation['category']>> = {
