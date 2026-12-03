@@ -305,7 +305,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     try { localStorage.setItem(DOCK_KEY, hidden ? '1' : '0'); } catch { /* 隐私模式静默失败 */ }
   };
   const paletteButton = useRef<HTMLButtonElement>(null);
-  const [activeMode, setMode] = useState<'instrument' | 'compose' | 'cockpit'>(() =>
+  const [activeMode, setMode] = useState<'instrument' | 'compose'>(() =>
     doc.panel && !isCalculusSandboxKind(templateParam) && !isDeepPanoramaTemplateKind(templateParam ?? '') ? 'instrument' : 'compose');
   useEffect(() => { if (paletteOpen) paletteSearch.current?.focus(); }, [paletteOpen]);
   const closePalette = () => {
@@ -1178,7 +1178,6 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
         </div>
         <div className={styles.modes} role="group" aria-label="画布模式">
           <button type="button" aria-pressed={activeMode === 'compose'} onClick={() => setMode('compose')}><span aria-hidden="true">▦ </span>编辑态</button>
-          <button type="button" aria-pressed={activeMode === 'cockpit'} onClick={() => { setMode('cockpit'); setPaletteOpen(false); setEncapsulating(false); }}><span aria-hidden="true">🎛 </span>驾驶舱态</button>
           <button type="button" aria-pressed={activeMode === 'instrument'} onClick={() => { setMode('instrument'); setPaletteOpen(false); setEncapsulating(false); }}><span aria-hidden="true">◉ </span>交互仪器态</button>
         </div>
         <div className={styles.actions}>

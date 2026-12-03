@@ -15,7 +15,12 @@ import { SciencePipelineScene } from './SciencePipelineScene.tsx';
 import { FunctionSourceControls } from './CalculusNodes.tsx';
 import { MatrixSvg, RealImagePanel, CsvDatasetPanel } from './NodeInspector.tsx';
 import { NODE_DEFS, type NodeBodyProps } from './nodes.tsx';
-import { instrumentViewItem, isInstrumentObserver, planInstrumentStage, visibleInstrumentOutputs } from './instrumentLayout.ts';
+import { defaultInstrumentViewMode, filterDisplayViews, instrumentViewItem, isInstrumentObserver,
+  nextInstrumentViewMode, planInstrumentStage, visibleInstrumentOutputs,
+  type InstrumentViewAction, type InstrumentViewMode, type SimClockControl } from './instrumentLayout.ts';
+import { discoverInstrumentParams } from './instrumentParams.ts';
+import { inferCockpitWeight, planCockpitLayout } from './cockpitLayout.ts';
+import { updateSubNodeParams } from './compositeUtils.ts';
 import { parseAiRulePayload } from './aiRuleBlock.ts';
 import { findWorkshopTemplate, workshopCategory, workshopFormula } from './templateCatalog.ts';
 import type { WorkshopPluginPreset } from '../document/types.ts';
@@ -40,6 +45,11 @@ interface StageProps {
   workshopEmbed?: WorkshopEmbedOptions;
   audienceParams?: CanvasPanelParam[];
   onPreset?: (preset: WorkshopPluginPreset) => void;
+  onUpdateParam?: (nodeId: string, patch: Record<string, number>) => void;
+  onUpdateCompositeSub?: (compId: string, sub: NonNullable<CanvasNode['sub']>) => void;
+  simClock?: SimClockControl;
+  /** 由原「驾驶舱态」路由进来时透传的默认总览偏好 */
+  defaultViewMode?: InstrumentViewMode;
 }
 
 const processStages: Record<string, readonly [string, string?]> = {
@@ -74,13 +84,14 @@ const science = (value: PortValue | null | undefined) =>
 
 const noObservers = new Set<string>();
 
-function Body({ props, inCard = false, wiredOutputs = noObservers }: {
+function Body({ props, inCard = false, wiredOutputs = noObservers, displayContext = 'instrument' }: {
   props: NodeBodyProps;
   inCard?: boolean;
   wiredOutputs?: ReadonlySet<string>;
+  displayContext?: NodeBodyProps['displayContext'];
 }) {
   const View = NODE_DEFS[props.node.type].Body;
-  return <View {...props} inCard={inCard} displayContext="instrument" wiredOutputs={wiredOutputs} />;
+  return <View {...props} inCard={inCard} displayContext={displayContext} wiredOutputs={wiredOutputs} />;
 }
 
 function upstreamNodes(doc: CanvasDoc, view: CanvasNode | undefined) {
@@ -659,9 +670,10 @@ function Observation({ storageKey }: { storageKey: string }) {
 }
 
 export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel, slideInstrument, onCompose, getBodyProps, nodeTitle,
-  cursors, setCursor, pipelineScope, presentationKey, workshopEmbed, audienceParams, onPreset }: StageProps) {
+  cursors, setCursor, pipelineScope, presentationKey, workshopEmbed, audienceParams, onPreset,
+  onUpdateParam, onUpdateCompositeSub, simClock, defaultViewMode }: StageProps) {
   const [activeId, setActiveId] = useState<string>();
-  const [compareOpen, setCompareOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<InstrumentViewMode>('focus');
   const [compareId, setCompareId] = useState<string>();
   const [focusedMiniId, setFocusedMiniId] = useState<string>();
   const [showPin, setShowPin] = useState(false);
@@ -674,16 +686,33 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
   const [slideChart, setSlideChart] = useState<'main' | 'detail' | 'history'>('main');
   const nodes = useMemo(() => new Map(doc.nodes.map((node) => [node.id, node])), [doc.nodes]);
   const pinned = doc.panel?.view_node_ids ?? [];
+  const unpinnedCandidates = doc.nodes.filter((node) => node.type !== 'textNote' && node.type !== 'latexNote');
   const views = pinned.length > 0 ? pinned.flatMap((id) => nodes.get(id) ?? [])
-    : doc.nodes.filter((node) => node.type !== 'textNote' && node.type !== 'latexNote');
+    : filterDisplayViews(unpinnedCandidates, (type) => NODE_DEFS[type]?.badge);
+  const compareOpen = viewMode === 'compare';
+  const displayMode = workshopEmbed?.display_mode;
+  const embeddedCompact = slideInstrument || displayMode === 'compact' || displayMode === 'stage_only';
+  const canOverview = !embeddedCompact && views.length >= 2;
+  const autoViewMode = defaultInstrumentViewMode({ slideInstrument, displayMode, viewCount: views.length, preference: defaultViewMode });
   const viewKey = JSON.stringify(views.map(({ id }) => id));
+  const applyViewAction = (action: InstrumentViewAction) => setViewMode((mode) => nextInstrumentViewMode(mode, action, canOverview));
   useEffect(() => {
     setActiveId(undefined);
     setFocusedMiniId(undefined);
     setCompareId(undefined);
-    setCompareOpen(false);
     setShowPin(false);
-  }, [doc.title, templateKind, viewKey]);
+    setViewMode(canOverview ? autoViewMode : 'focus');
+  }, [doc.title, templateKind, viewKey, autoViewMode, canOverview]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as Element | null;
+      if (target?.closest?.('input,textarea,select,[contenteditable="true"],[role="dialog"]')) return;
+      setViewMode((mode) => nextInstrumentViewMode(mode, { type: 'escape' }, canOverview));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canOverview]);
   const selectedView = views.find(({ id }) => id === activeId) ?? views[0];
   const selectedProps = selectedView && getBodyProps(selectedView);
   const customValue = selectedView?.type === 'aiRuleBlock' ? selectedProps?.self
@@ -751,8 +780,6 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
   const deep = !showPin && selectedView && selectedView.type !== 'aiRuleBlock' && !target && !customInput
     && deepProcess({ ancestors, getBodyProps, cursors, setCursor, scope: pipelineScope });
   const process = deep || (stageOutput && { ...stageOutput, key: timelineKey, last: rawLast, label: '帧' }) || customProcess;
-  const displayMode = workshopEmbed?.display_mode;
-  const embeddedCompact = slideInstrument || displayMode === 'compact' || displayMode === 'stage_only';
   const viewProps = new Map<string, NodeBodyProps>();
   if (selectedView && selectedProps) viewProps.set(selectedView.id, selectedProps);
   const bodyFor = (node: CanvasNode) => {
@@ -864,16 +891,96 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
   const hasMinis = miniCards.length > 0;
   const StageEl = slideInstrument ? 'div' : 'main';
   const ViewLayout = viewLayout ? 'div' : Fragment;
+  // —— 交互仪器态 · 多图总览（Bento 同屏，复用 cockpitLayout 引擎）——
+  const showOverview = canOverview && viewMode === 'overview';
+  const overviewObserverIds = observers(views);
+  const overviewCards = showOverview ? views.map((node) => {
+    const def = NODE_DEFS[node.type]!;
+    const cardProps = bodyFor(node);
+    const wiredOutputs = visibleInstrumentOutputs(node.id, doc.wires, overviewObserverIds);
+    const chart = node.type === 'aiRuleBlock' && parseAiRulePayload(node.payload)?.preferredView === 'chart';
+    return { id: node.id, node, type: node.type, def, props: { ...cardProps, wiredOutputs },
+      weight: inferCockpitWeight(node, { values: cardProps.values, wiredOutputs }, def), chart };
+  }) : [];
+  const overviewCardsById = new Map(overviewCards.map((card) => [card.id, card]));
+  const overviewLayout = planCockpitLayout(
+    overviewCards.map(({ id, weight, type, chart }) => ({ id, weight, type, chart })), doc.panel?.cockpit_layout);
+  const overviewLayoutClass = {
+    single: styles.ovGridSingle,
+    'hero-stack': styles.ovBentoHeroStack,
+    pair: styles.ovBentoPair,
+    'bento-3': overviewLayout.variant === 'left-hero' ? styles.ovBentoThreeLeftHero
+      : overviewLayout.variant === 'wide-bottom' ? styles.ovBentoThreeWideBottom : styles.ovBentoThreeCols,
+    quad: overviewLayout.variant === 'wide-top' ? styles.ovBentoQuadStrip : styles.ovBentoQuad,
+    grid: '',
+  }[overviewLayout.mode];
+  const zoomToView = (id: string) => {
+    setActiveId(id);
+    setShowPin(false);
+    setCompareId(undefined);
+    applyViewAction({ type: 'zoom' });
+  };
+  const renderOverviewCard = (id: string, slotClass = '') => {
+    const card = overviewCardsById.get(id);
+    if (!card) return null;
+    const title = nodeTitle(card.node);
+    const weightClass = card.weight === 'hero' ? styles.ovCardHero : card.weight === 'compact' ? styles.ovCardCompact : '';
+    return <article key={id} className={`${styles.ovCard} ${weightClass} ${slotClass}`}
+      data-overview-card={card.node.type} data-cockpit-chart={card.chart || undefined}>
+      <header className={styles.ovHead} onDoubleClick={() => zoomToView(id)}>
+        <h3 title={title}>{title}</h3>
+        <span className={styles.ovBadge}>{card.def.badge}</span>
+        <button type="button" className={styles.ovZoomBtn} aria-label={`放大 ${title}`} onClick={() => zoomToView(id)}>⤢ 放大</button>
+      </header>
+      <div className={styles.ovBody}>
+        <Body props={card.props} inCard displayContext="cockpit" wiredOutputs={card.props.wiredOutputs} />
+      </div>
+    </article>;
+  };
+  // —— 精密控制舱：自动收编未钉选的滑杆 / 复合外露参数 / 延迟寄存器 + 总览态 AI 规则块控件 ——
+  const autoParams = !audienceParams
+    ? discoverInstrumentParams({ doc, exposed: doc.panel?.exposed_params ?? [], nodeTitle })
+      .filter((item) => item.kind === 'node' ? Boolean(onUpdateParam) : Boolean(onUpdateCompositeSub))
+    : [];
+  const overviewRuleBlocks: Array<{ node: CanvasNode; payload: NonNullable<ReturnType<typeof parseAiRulePayload>>; props: NodeBodyProps }> =
+    showOverview && !audienceParams
+      ? doc.nodes.filter((node) => node.type === 'aiRuleBlock' && node.id !== customBlock?.id)
+        .map((node) => ({ node, payload: parseAiRulePayload(node.payload), props: bodyFor(node) }))
+        .filter((item): item is { node: CanvasNode; payload: NonNullable<ReturnType<typeof parseAiRulePayload>>; props: NodeBodyProps } => Boolean(item.payload))
+      : [];
   return <div className={styles.workspace} data-instrument-stage data-slide-instrument={slideInstrument || undefined}
     data-display-mode={displayMode} data-transparent-bg={workshopEmbed?.transparent_bg || undefined}
     data-hide-border={workshopEmbed?.hide_border || undefined} data-instrument-theme={workshopEmbed?.theme ?? 'auto'}
     data-restricted-parameters={audienceParams !== undefined || undefined}
     data-no-public-parameters={audienceParams?.length === 0 || undefined}
     data-business-instrument={target?.kind === 'businessData' || undefined}
-    data-has-minis={hasMinis || undefined} data-instrument-layout={plan.mode}>
+    data-has-minis={hasMinis || undefined} data-instrument-layout={plan.mode}
+    data-instrument-view-mode={viewMode} data-overview={showOverview || undefined}>
     <StageEl className={styles.stage}>
       <div className={styles.scroll}>
-        {main ? <ViewLayout {...(viewLayout ? {
+        {showOverview ? <>
+          <header className={styles.overviewHead}>
+            <div className={styles.overviewTitle}>
+              <h1>{doc.panel?.title || doc.title || '交互仪器总览'}</h1>
+              <span className={styles.overviewCount}>
+                {pinned.length > 0 ? `已钉选 ${views.length} 个视图` : `自动展示 ${views.length} 个视图`}
+              </span>
+            </div>
+            <div className={styles.viewModeSeg} role="group" aria-label="视图模式切换">
+              <button type="button" aria-pressed onClick={() => applyViewAction({ type: 'select-mode', mode: 'overview' })}>多图总览</button>
+              <button type="button" aria-pressed={false}
+                onClick={() => applyViewAction({ type: 'select-mode', mode: 'focus' })}>单图专注</button>
+              {canCompare && <button type="button" aria-pressed={false}
+                onClick={() => applyViewAction({ type: 'select-mode', mode: 'compare' })}>双图对照</button>}
+            </div>
+          </header>
+          <div className={`${styles.ovGrid} ${overviewLayoutClass}`} data-overview-layout={overviewLayout.mode}>
+            {overviewLayout.hero && overviewLayout.stack ? <>
+              {renderOverviewCard(overviewLayout.hero, styles.ovHeroSlot)}
+              <div className={styles.ovSideStack}>{overviewLayout.stack.map((id) => renderOverviewCard(id))}</div>
+            </> : overviewLayout.slots.map((id) => renderOverviewCard(id))}
+          </div>
+        </> : main ? <ViewLayout {...(viewLayout ? {
           className: focusedMini ? `${styles.viewLayout} ${styles.splitStage}` : styles.viewLayout,
           'data-focused-view': focusedMini || undefined,
         } : {})}>
@@ -889,6 +996,8 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
               </div>
               {formula && !slideInstrument && <p className={styles.plateFormula} data-stage-enrichment>{formula}</p>}
               <div className={styles.headerActions}>
+                {canOverview && <button type="button" className={styles.backOverviewBtn}
+                  onClick={() => applyViewAction({ type: 'return-overview' })}>← 返回总览</button>}
                 {slideProcess ? <select aria-label="沙盘图表" value={slideChart}
                   onChange={(e) => setSlideChart(e.currentTarget.value as typeof slideChart)}>
                   <option value="main">主视图</option>
@@ -896,7 +1005,7 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
                   <option value="history">{slideProcess.historyTitle}</option>
                 </select> : canShowPin && <button type="button" aria-pressed={showPin} onClick={() => setShowPin((show) => !show)}>{showPin ? '过程视图' : '钉选结果'}</button>}
                 {canCompare && <button type="button" className={styles.compareBtn} aria-pressed={compareOpen}
-                  onClick={() => setCompareOpen((open) => !open)}>
+                  onClick={() => applyViewAction({ type: 'select-mode', mode: compareOpen ? 'focus' : 'compare' })}>
                   {compareOpen ? '单图聚焦' : '双图对照'}
                 </button>}
                 {focusedMini && <button type="button" className={styles.compareBtn} onClick={() => setFocusedMiniId(undefined)}>
@@ -968,12 +1077,12 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
           {onCompose && <button type="button" onClick={onCompose}>打开积木编排态</button>}
         </section>}
       </div>
-      <Timeline key={process?.key} last={process?.last ?? 0} position={current} label={process?.label ?? '帧'}
+      {!showOverview && <Timeline key={process?.key} last={process?.last ?? 0} position={current} label={process?.label ?? '帧'}
         display={process?.display} duration={Math.max(2400, Math.min(9000, (process?.last ?? 0) * 85))}
         tickOffset={target?.kind === 'businessData' && kind !== 'biz-cpm' ? 1 : 0}
         pauseSignal={presetCursor?.sequence}
         presentationKey={presentationKey} processKey={process?.key}
-        onPosition={(value) => { if (process) setCursor(process.key, value); }} />
+        onPosition={(value) => { if (process) setCursor(process.key, value); }} />}
     </StageEl>
 
     {displayMode === 'stage_only' && (exposed.length > 0 || hasFunctionControls) && <button className={styles.drawerToggle}
@@ -982,6 +1091,16 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
     </button>}
     <aside id={drawerId} className={styles.pod} aria-label="精密控制舱" data-drawer-open={drawerOpen || undefined}
       hidden={displayMode === 'stage_only' && !drawerOpen}>
+      {simClock && (simClock.hasDelayRegister || simClock.tick > 0) && <section className={styles.simClockBar} data-stage-enrichment aria-label="全局仿真时钟">
+        <div className={styles.simClockRow}><span>全局仿真步进</span><b className={styles.simClockTick}>t = {simClock.tick}</b></div>
+        <div className={styles.simClockBtns}>
+          <button type="button" aria-pressed={simClock.playing} onClick={simClock.onTogglePlay}>
+            {simClock.playing ? '⏸ 暂停' : '▶ 播放'}
+          </button>
+          <button type="button" onClick={simClock.onStep}>⏭ 单步 +1</button>
+          <button type="button" onClick={simClock.onReset}>↺ 重置 t = 0</button>
+        </div>
+      </section>}
       <section>
         <h2>精密控制舱</h2>
         {functionProps && <FunctionSourceControls key={functionProps.node.id} {...functionProps}
@@ -1078,6 +1197,55 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
           kind={businessKind} units={units} onChange={sourceProps?.onText} sourceText={source.text}
           onParams={sourceProps?.onParams} authoring={canAuthor} />}
       </section>}
+      {autoParams.length > 0 && <section data-stage-enrichment><h3>画布参数（自动发现）</h3>
+        {autoParams.map((item) => {
+          if (item.kind === 'node' && item.nodeId === source?.id
+            && sourceDef?.controls?.some((control) => control.key === item.paramKey)) return null;
+          return <label key={item.key} className={styles.parameter}>
+            <span>{item.label}</span><output>{format(item.value)}</output>
+            <input type="range" className={styles.range} aria-label={item.label} min={item.min} max={item.max} step={item.step}
+              value={Math.max(item.min, Math.min(item.max, item.value))} style={fill((item.value - item.min) / (item.max - item.min))}
+              disabled={!canEditParameters} onChange={(event) => {
+                const value = event.currentTarget.valueAsNumber;
+                if (item.kind === 'node') onUpdateParam?.(item.nodeId, { [item.paramKey]: value });
+                else onUpdateCompositeSub?.(item.compId, updateSubNodeParams(item.sub, item.innerId, { [item.paramKey]: value }));
+              }} />
+            <span className={styles.rangeEnds} aria-hidden="true"><span>{format(item.min)}</span><span>{format(item.max)}</span></span>
+          </label>;
+        })}
+      </section>}
+      {overviewRuleBlocks.map(({ node, payload, props: blockProps }) => <section key={node.id} data-stage-enrichment>
+        <h3>{nodeTitle(node) === payload.title ? payload.title : `${nodeTitle(node)} · ${payload.title}`}</h3>
+        {payload.presets?.length ? <div className={styles.presets} role="group" aria-label={`${payload.title} 情景预设`}>
+          {payload.presets.map((preset) => <button key={preset.label} type="button"
+            disabled={payload.presetSource ? !blockProps.onRulePreset : !blockProps.onParams}
+            onClick={() => {
+              if (blockProps.onRulePreset) blockProps.onRulePreset(preset);
+              else {
+                blockProps.onParams?.(preset.params);
+                if (preset.text !== undefined) blockProps.onText?.(preset.text);
+              }
+            }}>{preset.label}</button>)}
+        </div> : null}
+        {payload.controls.map((control) => {
+          if (exposed.some((param) => param.node_id === node.id && param.param_key === control.key)) return null;
+          if (blockProps.values.in?.kind === 'scalar' && typeof payload.presetSource === 'object'
+            && payload.presetSource.param === control.key) return null;
+          if (blockProps.values.aux?.kind === 'scalar' && typeof payload.presetSource === 'object'
+            && payload.presetSource.auxiliaryParam === control.key) return null;
+          const value = node.params[control.key] ?? control.value;
+          return <label key={control.key} className={styles.parameter}>
+            <span>{control.label}</span><output>{format(value)}</output>
+            {control.options ? <select value={value} disabled={!blockProps.onParams}
+              onChange={(event) => blockProps.onParams?.({ [control.key]: Number(event.currentTarget.value) })}>
+              {control.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select> : <input className={styles.range} type="range" aria-label={control.label}
+              min={control.min ?? 0} max={control.max ?? 1} step={control.step ?? 0.01} value={value}
+              disabled={!blockProps.onParams}
+              onChange={(event) => blockProps.onParams?.({ [control.key]: event.currentTarget.valueAsNumber })} />}
+          </label>;
+        })}
+      </section>)}
       {!readOnly && !audienceParams && inputAncestors.some((node) => node.type === 'pixelGridSource' || node.type === 'dataset2dSource') && <details className={styles.inputDetails} data-stage-enrichment>
         <summary>编辑实验输入</summary>
         {inputAncestors.flatMap((node) => {

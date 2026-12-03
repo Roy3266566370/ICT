@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { instrumentViewItem, planInstrumentStage, visibleInstrumentOutputs, type InstrumentViewItem } from './instrumentLayout.ts';
+import { defaultInstrumentViewMode, filterDisplayViews, instrumentViewItem, isDisplayViewNode, nextInstrumentViewMode,
+  planInstrumentStage, visibleInstrumentOutputs, type InstrumentViewItem } from './instrumentLayout.ts';
 import type { CanvasNode, Wire } from './types.ts';
 
 const item = (type: CanvasNode['type'], badge: InstrumentViewItem['badge'] = '视图'): InstrumentViewItem =>
@@ -93,4 +94,63 @@ test('hero 视图优先于核心积木；全是纯源节点时才兜底回退到
   assert.equal(planInstrumentStage(onlyInputs).primaryId, clock.id);
   assert.equal(planInstrumentStage([slider, clock]).primaryId, slider.id);
   assert.equal(planInstrumentStage([]).primaryId, '');
+});
+
+// ===== 驾驶舱态融合：视图集合筛选 / 默认总览 / 总览↔放大迁移 =====
+
+const badges: Record<string, string> = {
+  slider: '源', ticker: '源', clock: '源', delayRegister: '源', number: '源', textNote: '文', latexNote: '文',
+  springOsc: '源', trailView: '视图', energyMeter: '视图', universalStageView: '视图', matrixHeatmapView: '视图',
+  aiRuleBlock: '实验', composite: '实验', functionSource: '源',
+};
+const node = (id: string, type: string) => ({ id, type, x: 0, y: 0, params: {} }) as unknown as CanvasNode;
+const badgeOf = (type: CanvasNode['type']) => badges[type];
+
+test('未钉选画布自动过滤纯输入/控制源，仅保留展示类积木', () => {
+  const canvas = [
+    node('clock1', 'ticker'), node('zeta', 'slider'), node('spring', 'springOsc'),
+    node('trail', 'trailView'), node('energy', 'energyMeter'), node('stage', 'universalStageView'),
+    node('note', 'textNote'), node('fx', 'functionSource'),
+  ];
+  const views = filterDisplayViews(canvas, badgeOf);
+  assert.deepEqual(views.map(({ id }) => id), ['spring', 'trail', 'energy', 'stage']);
+  assert.ok(!views.some((view) => view.type === 'slider' || view.type === 'ticker'));
+});
+
+test('画布没有任何展示类积木时，兜底回退到全部非便签节点', () => {
+  const canvas = [node('a', 'slider'), node('b', 'textNote'), node('c', 'delayRegister')];
+  assert.deepEqual(filterDisplayViews(canvas, badgeOf).map(({ id }) => id), ['a', 'c']);
+});
+
+test('isDisplayViewNode 覆盖白名单：视图/实验徽标、AI 规则块、复合积木与核心仿真', () => {
+  for (const type of ['matrixHeatmapView', 'aiRuleBlock', 'composite', 'springOsc', 'pendulum', 'projectile', 'universalStageView'])
+    assert.ok(isDisplayViewNode({ type } as CanvasNode, badgeOf), type);
+  for (const type of ['slider', 'ticker', 'clock', 'delayRegister', 'number', 'textNote', 'latexNote'])
+    assert.ok(!isDisplayViewNode({ type } as CanvasNode, badgeOf), type);
+});
+
+test('多视图默认多图总览；单视图与嵌入式 PPT（slideInstrument/compact/stage_only）保持单图专注', () => {
+  assert.equal(defaultInstrumentViewMode({ viewCount: 4 }), 'overview');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 2 }), 'overview');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 1 }), 'focus');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 0 }), 'focus');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 4, slideInstrument: true }), 'focus');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 4, displayMode: 'compact' }), 'focus');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 4, displayMode: 'stage_only' }), 'focus');
+  // 驾驶舱态路由偏好透传，但不放宽嵌入式约束
+  assert.equal(defaultInstrumentViewMode({ viewCount: 3, preference: 'overview' }), 'overview');
+  assert.equal(defaultInstrumentViewMode({ viewCount: 3, displayMode: 'stage_only', preference: 'overview' }), 'focus');
+});
+
+test('总览点击放大进入 focus；返回按钮或 Esc 从 focus/compare 回到 overview', () => {
+  assert.equal(nextInstrumentViewMode('overview', { type: 'zoom' }, true), 'focus');
+  assert.equal(nextInstrumentViewMode('focus', { type: 'return-overview' }, true), 'overview');
+  assert.equal(nextInstrumentViewMode('compare', { type: 'escape' }, true), 'overview');
+  assert.equal(nextInstrumentViewMode('focus', { type: 'escape' }, true), 'overview');
+  assert.equal(nextInstrumentViewMode('overview', { type: 'escape' }, true), 'overview');
+  // 单视图 / 嵌入式画布没有总览可用：放大与 Esc 均不改变或回到 focus
+  assert.equal(nextInstrumentViewMode('overview', { type: 'zoom' }, false), 'overview');
+  assert.equal(nextInstrumentViewMode('focus', { type: 'escape' }, false), 'focus');
+  assert.equal(nextInstrumentViewMode('focus', { type: 'return-overview' }, false), 'focus');
+  assert.equal(nextInstrumentViewMode('focus', { type: 'select-mode', mode: 'compare' }, true), 'compare');
 });

@@ -52,7 +52,7 @@ import {
   wouldExceedDepthLimit,
 } from './compositeUtils.ts';
 import { summarizeCompositeBlock } from '@/api/workshopAi';
-import { CockpitStage, type SimClockControl } from './CockpitStage.tsx';
+import type { SimClockControl } from './instrumentLayout.ts';
 import { PHYS_TYPES, physCycle, type PhysNodeType } from './physics.ts';
 import {
   COMPACT_CARD_WIDTH,
@@ -1620,20 +1620,14 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
   const ruleRunners = Array.from(aiRuleInputs(ctx), ({ node, values }) =>
     <AiRuleLive key={node.id} node={node} values={values} onLive={(outputs) => publishLive(node, outputs)} />);
   const viewportPoint = () => ({ x: (vpRef.current?.clientWidth ?? 0) / 2, y: (vpRef.current?.clientHeight ?? 0) / 2 });
-  if (mode === 'instrument') return <>{ruleRunners}<InstrumentStage
+  // 原「驾驶舱态」已与交互仪器态融合：mode='cockpit' 向下兼容路由到 InstrumentStage（默认多图总览）。
+  if (mode === 'instrument' || mode === 'cockpit') return <>{ruleRunners}<InstrumentStage
     key={templateKind ?? workId}
     doc={doc} templateKind={templateKind} readOnly={readOnly} interactivePanel={interactivePanel} slideInstrument={slideInstrument} onCompose={onCompose}
     getBodyProps={(node) => makeBodyProps(node, ctx)} nodeTitle={nodeTitle}
     cursors={pipelineCursors} setCursor={setCursor} pipelineScope={pipelineWork} presentationKey={presentationKey}
     workshopEmbed={workshopEmbed} audienceParams={audienceParams}
     onPreset={readOnly ? undefined : onPreviewPreset ?? (preset => setDoc(current => applyPresetToDoc(current, preset, audienceKeys || undefined)))}
-  /></>;
-
-  if (mode === 'cockpit') return <>{ruleRunners}<CockpitStage
-    doc={doc}
-    readOnly={readOnly}
-    getBodyProps={(node) => makeBodyProps(node, ctx)}
-    nodeTitle={nodeTitle}
     onUpdateParam={(nodeId, patch) => setDoc((d) => ({
       ...d,
       nodes: d.nodes.map((n) => (n.id === nodeId ? { ...n, params: { ...n.params, ...patch } } : n)),
@@ -1642,8 +1636,8 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
       ...d,
       nodes: d.nodes.map((n) => (n.id === compId ? { ...n, sub: nextSub } : n)),
     }))}
-    onBackToEdit={onCompose}
     simClock={simClock}
+    defaultViewMode={mode === 'cockpit' ? 'overview' : undefined}
   /></>;
 
   const canvas = (
@@ -1857,10 +1851,10 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
                 <span className={`${styles.nbadge} ${def.badge === '源' ? '' : styles.nbadgeSink}`}>{def.badge}</span>
                 {composing && !readOnly && !isBoundaryPort && <div className={styles.pins}>
                   {!inSubCanvas && (
-                    <button type="button" aria-pressed={isPinned} aria-label="钉选到驾驶舱" title="钉选到驾驶舱视图" onClick={() => toggleView(n.id)}>📌</button>
+                    <button type="button" aria-pressed={isPinned} aria-label="钉选到仪器舞台" title="钉选到仪器舞台视图" onClick={() => toggleView(n.id)}>📌</button>
                   )}
                   {!inSubCanvas && Object.keys(n.params).length > 0 && <button type="button" aria-expanded={paramNodeId === n.id}
-                    aria-label="钉选全局参数" title="钉选全局参数到驾驶舱" data-pinned={exposed.length > 0 || undefined}
+                    aria-label="钉选全局参数" title="钉选全局参数到仪器控制舱" data-pinned={exposed.length > 0 || undefined}
                     onClick={() => setParamNodeId(paramNodeId === n.id ? null : n.id)}>◉</button>}
                   <button type="button" aria-label="检查模块" title="检查模块" onClick={() => setInspectNodeId(n.id)}>⌕</button>
                 </div>}
