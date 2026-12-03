@@ -1,7 +1,7 @@
 """手写墨迹圈选 → LaTeX / 受限表达式。
 
-只在本机调用可选的公式 OCR；识别失败或无法转成 f(x) 时明确返回 supported=False，
-不猜测、不伪造公式。墨迹由前端按画布坐标上传，这里重新栅格化后识别。
+在本机识别手写 LaTeX，并用单行 OCR 补充简单算式。墨迹由前端按画布坐标上传，
+这里重新栅格化后识别。
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from importlib.util import find_spec
 from ..settings import get_settings
 from .expr import parse_expression
 from .extract import _math_ocr
+from .ocr_backends import checkout_rapid_ocr
 
 MAX_STROKES = 60
 MAX_POINTS = 6000
@@ -370,6 +371,31 @@ def _ink2latex_recognize(strokes: Sequence[dict[str, Any]]) -> str | None:
         return None
 
 
+def _ocr_arithmetic_line(image: Any) -> str | None:
+    """Read a single, already-cropped arithmetic line without text detection."""
+    try:
+        import numpy as np
+
+        with checkout_rapid_ocr() as engine:
+            rows, _ = engine(np.asarray(image), use_det=False, use_cls=False, use_rec=True)
+        if not rows or len(rows) != 1:
+            return None
+        raw_text, confidence = rows[0]
+        if not 0.8 <= float(confidence) <= 1.0:
+            return None
+    except Exception:  # noqa: BLE001 - OCR is optional
+        return None
+
+    text = re.sub(r"\s+", "", raw_text.lower()).translate(str.maketrans("−×÷", "-*/"))
+    if not re.fullmatch(r"[0-9x+*/().-]{3,120}", text) or not re.search(r"[+*/-]", text[1:]):
+        return None
+    # Flattened superscripts can resemble an adjacent digit, as in OCR of x².
+    if re.search(r"x[0-9]|[0-9]x|\*\*", text):
+        return None
+    latex = text.replace("*", r"\cdot ")
+    return latex if latex_to_expression(latex) is not None else None
+
+
 def ink_to_formula(strokes: Sequence[dict[str, Any]]) -> dict[str, Any]:
     points = _collect_points(strokes)
     if points is None:
@@ -412,6 +438,9 @@ def ink_to_formula(strokes: Sequence[dict[str, Any]]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - 栅格化失败按不可识别处理
             return {"supported": False, "reason": "手写笔迹无法栅格化。"}
         latex = _math_ocr(image, loose=True)
+        if not latex or not _plausible_latex(latex):
+            recognition_method = "rapidocr_line"
+            latex = _ocr_arithmetic_line(image)
     if not latex or not _plausible_latex(latex):
         return {
             "supported": False,

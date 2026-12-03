@@ -199,6 +199,7 @@ if sync_backend:
     has_node = "grep -q 'COPY .* /usr/local/bin/node' deploy/Dockerfile.backend"
     has_contracts = "grep -q '^COPY contracts/ /contracts/' deploy/Dockerfile.backend"
     has_soffice = "grep -q 'libreoffice-impress' deploy/Dockerfile.backend"
+    has_libgl = "grep -qw 'libgl1' deploy/Dockerfile.backend"
     derived = "deploy/Dockerfile.backend.pagelab"
     # Flexus can reuse the verified official Linux binary when Docker Hub is unreachable.
     node_asset = "deploy/ict-node-v22.23.5-linux-x64"
@@ -207,29 +208,36 @@ if sync_backend:
         f"[ -f {node_asset} ] && "
         f"printf '%s  %s\n' {node_sha256} {node_asset} | sha256sum --check --status"
     )
-    lo_install_line = (
+    apt_install_prefix = (
         'RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then '
         'sed -i "s|http://deb.debian.org|https://repo.huaweicloud.com|g" /etc/apt/sources.list.d/debian.sources; '
         'fi && apt-get update && apt-get install -y --no-install-recommends '
-        'libreoffice-impress-nogui libreoffice-calc-nogui libreoffice-math-nogui '
+    )
+    lo_install_line = (
+        apt_install_prefix + 'libgl1 libreoffice-impress-nogui libreoffice-calc-nogui libreoffice-math-nogui '
         'fonts-wqy-zenhei fonts-wqy-microhei fonts-dejavu-core fonts-liberation fonts-opensymbol fontconfig '
         '&& fc-cache -f && rm -rf /var/lib/apt/lists/* && soffice --version'
     )
-    inject_lo = (
-        f"LO_INSTALL_LINE={shlex.quote(lo_install_line)} "
-        "awk '!done && (/^COPY[ \\t]+backend\\// || /^USER[ \\t]/) "
-        "{print ENVIRON[\"LO_INSTALL_LINE\"]; done=1} {print} END {if (!done) exit 1}' "
-        f"{derived}.tmp > {derived}.lo && mv {derived}.lo {derived}.tmp"
-    )
+    libgl_install_line = apt_install_prefix + 'libgl1 && rm -rf /var/lib/apt/lists/*'
+
+    def inject_apt_install(line: str) -> str:
+        return (
+            f"APT_INSTALL_LINE={shlex.quote(line)} "
+            "awk '!done && (/^COPY[ \\t]+backend\\// || /^USER[ \\t]/) "
+            "{print ENVIRON[\"APT_INSTALL_LINE\"]; done=1} {print} END {if (!done) exit 1}' "
+            f"{derived}.tmp > {derived}.apt && mv {derived}.apt {derived}.tmp"
+        )
+
     prepare_backend = (
-        f" && if {has_node} && {has_contracts} && {has_soffice}; then "
+        f" && if {has_node} && {has_contracts} && {has_soffice} && {has_libgl}; then "
         "export BACKEND_DOCKERFILE=deploy/Dockerfile.backend; "
         "else "
         f"if {has_node}; then cp deploy/Dockerfile.backend {derived}.tmp; "
         f"elif {has_verified_node}; then cp deploy/Dockerfile.backend {derived}.tmp"
         f" && printf '\nCOPY {node_asset} /usr/local/bin/node\n' >> {derived}.tmp; "
         f"else {node_stage} > {derived}.tmp; fi"
-        f" && {{ if ! {has_soffice}; then {inject_lo}; fi; }}"
+        f" && {{ if ! {has_soffice}; then {inject_apt_install(lo_install_line)}; "
+        f"elif ! {has_libgl}; then {inject_apt_install(libgl_install_line)}; fi; }}"
         f" && {{ if ! {has_contracts}; then printf '\nCOPY contracts/ /contracts/\n' >> {derived}.tmp; fi; }}"
         f" && mv {derived}.tmp {derived}"
         " && { if [ -f deploy/Dockerfile.backend.dockerignore ]; then "
@@ -241,11 +249,12 @@ if sync_backend:
 service_flags = "" if sync_backend else "--no-deps "
 remote_cmd = (
     f"set -e; {clean_frontend_cmd}tar -xzf - -C {remote_dir}"
+    f" && chmod -R a+rX {remote_dir}/backend {remote_dir}/contracts {remote_dir}/deploy"
     f" && cd {remote_dir}{prepare_backend}"
     f" && {compose} up -d --build --wait {service_flags}{service_arg}"
     + (f" && {compose} exec -T backend sh -c "
        "'test -r /contracts/ppt-ai/manifest.schema.json && node --permission -p process.version"
-       " && soffice --version"
+       " && soffice --version && python -c \"import cv2\""
        " && python -c \"from app.render import ENGINE_LIBREOFFICE, select_engine; c=select_engine(); print(c.as_dict()); assert c.engine==ENGINE_LIBREOFFICE\"'"
        if sync_backend else "")
     + f" && {compose} ps"

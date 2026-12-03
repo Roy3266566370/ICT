@@ -37,6 +37,7 @@ COPY --from=sandbox-runtime /usr/local/bin/node /usr/local/bin/node
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libstdc++6 \
+        libgl1 \
         libreoffice-impress-nogui \
         libreoffice-calc-nogui \
         libreoffice-math-nogui \
@@ -57,7 +58,8 @@ RUN groupadd --system app \
 
 # 依赖层单独缓存：只要 requirements.txt 不变就不会重复安装。
 COPY backend/requirements.txt /app/requirements.txt
-RUN python -m pip install --no-cache-dir -r /app/requirements.txt
+RUN python -m pip install --no-cache-dir -r /app/requirements.txt \
+    && python -c "import cv2"
 
 # 应用代码（tests / scripts 一并复制，便于在容器内跑 selftest.py）。
 COPY backend/ /app/

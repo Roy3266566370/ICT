@@ -122,6 +122,14 @@ def test_existing_settings_fields_unchanged() -> None:
     assert settings.max_limit == 50
 
 
+def test_compose_default_slide_limit_matches_settings_default() -> None:
+    """生产 compose 的缺省页数上限必须与 Settings 默认值一致（100 页）。"""
+
+    compose = (Path(__file__).resolve().parents[2] / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert 'MAX_SLIDE_PAGES: "${MAX_SLIDE_PAGES:-100}"' in compose
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

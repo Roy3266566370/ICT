@@ -12,6 +12,7 @@ import {SHAPE_CATALOG} from '@/document/shapeCatalog';
 import type {DeckTheme,SceneNode,ScenePage,NodePatch,NodeInteraction,SceneParagraph,TextStyle} from '@/document/types';
 import {DEFAULT_PAGE_TRANSITION_MS} from '@/document/pageTransitions';
 import {useReducedMotion} from '@/hooks/useMotionPreference';
+import {createUuid} from '@/utils/uuid';
 import type {ISpec} from '@/ispec/types';
 import {fitZoom,wheelZoom} from '@/components/ui/zoom';
 import {pageUrl} from '@/components/presentation/pageUrls';
@@ -39,7 +40,7 @@ interface Props {
 }
 interface Drag {kind:'move'|'resize'|'rotate';direction:string;startX:number;startY:number;nodes:SceneNode[];box:Box;preview:Record<string,Partial<SceneNode>>;editOnClickTextId?:string;moved?:boolean;}
 interface Drawing {start:{x:number;y:number};selection:string[];box:Box;clicked?:string}
-const identifier=()=>`u_${crypto.randomUUID().replaceAll('-','')}`;
+const identifier=()=>`u_${createUuid().replaceAll('-','')}`;
 const PAINTER_NOTICE='点击要应用格式的对象。按 Esc 退出格式刷。';
 const NODE_CLIPBOARD_TYPE='application/x-wanxiang-slide-nodes';
 const acceptsText=(node:SceneNode)=>node.type==='text'||node.type==='shape'&&!node.whole_group;

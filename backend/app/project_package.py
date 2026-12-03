@@ -31,7 +31,7 @@ from .settings import DATA_DIR, UPLOAD_DIR, get_settings
 from .schemas.common import iso_after, to_iso, utc_now
 
 PACKAGE_SCHEMA = "xsproj.1"
-MAX_PACKAGE_BYTES = 64 * 1024 * 1024
+MAX_PACKAGE_BYTES = 200 * 1024 * 1024
 # 上传体积不是解压后体积：压缩率极高的 zip 可以很小却解压出数十 GB，
 # 因此另有解压总量与条目数上限（与 upload_material 的 max_unzipped_bytes 一致）。
 MAX_PACKAGE_UNZIPPED_BYTES = 200 * 1024 * 1024
@@ -272,7 +272,7 @@ def import_project_archive(
     if not data:
         raise ProjectPackageError("工程包为空")
     if len(data) > MAX_PACKAGE_BYTES:
-        raise ProjectPackageError("工程包超过 64MB")
+        raise ProjectPackageError("工程包超过 200MB")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:

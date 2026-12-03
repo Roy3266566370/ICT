@@ -1,5 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getStroke } from 'perfect-freehand';
+import { createUuid } from '@/utils/uuid';
 import { editorIconPaths } from '../editor/EditorIcons';
 import { PresentationSyncContext, type InkFrame, type InkStroke } from './usePresentationSync';
 
@@ -145,7 +146,7 @@ export const PresentationAnnotator = memo(function PresentationAnnotator({
       else if (selected === 'laser') update(pageNo, {...frame, laser: [point[0], point[1]]}, true);
       else {
         update(pageNo, {...frame, active: {
-          id: crypto.randomUUID(), tool: selected, color, size, points: [point],
+          id: createUuid(), tool: selected, color, size, points: [point],
         }}, true);
       }
     };

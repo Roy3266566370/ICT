@@ -97,6 +97,14 @@ docker compose --env-file .env -f deploy/docker-compose.yml exec backend \
   可执行 `sudo chown -R 1000:1000 backend/data`，或改用 compose 命名卷（在 `volumes` 中用 `xiangsheng_data:/app/data` 并声明顶层 `volumes:`）。
   Windows / Docker Desktop 的绑定挂载通常不需要额外处理。
 
+### 手写公式模型
+
+将与 `backend/requirements.txt` 中 RapidLaTeXOCR 版本匹配的权重放在
+`backend/data/ocr-models/rapid-latex-ocr/`。目录包括 `encoder.onnx`、
+`decoder.onnx`、`image_resizer.onnx` 和 `tokenizer.json`。容器重建后会继续从
+数据挂载目录读取这些文件。开发机也可使用 RapidLaTeXOCR 已下载到 Python 包目录的权重。
+权重来源见 [RapidLaTeXOCR 安装说明](https://github.com/RapidAI/RapidLaTeXOCR#installation)。
+
 ## 7. 镜像内部结构
 
 ### frontend

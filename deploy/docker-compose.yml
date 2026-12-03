@@ -33,7 +33,7 @@ services:
       ALLOWED_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}"
       MAX_UPLOAD_BYTES: "${MAX_UPLOAD_BYTES:-73400320}"
       MAX_UNZIPPED_BYTES: "${MAX_UNZIPPED_BYTES:-209715200}"
-      MAX_SLIDE_PAGES: "${MAX_SLIDE_PAGES:-60}"
+      MAX_SLIDE_PAGES: "${MAX_SLIDE_PAGES:-100}"
       ENFORCE_CSRF: "${ENFORCE_CSRF:-true}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       # PPT AI 交互增强：默认开启本地确定性路径；专用视图试验默认关闭。
@@ -114,6 +114,8 @@ services:
     volumes:
       # SQLite 与上传原件持久化到宿主机；容器重建不丢数据。
       - ../backend/data:/app/data
+      # 契约与主题目录只读挂载：构建上下文可能忽略 contracts/，运行时必须可见。
+      - ../contracts:/contracts:ro
     expose:
       - "8000"
     healthcheck:

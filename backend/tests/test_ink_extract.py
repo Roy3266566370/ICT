@@ -1,7 +1,28 @@
 """手写圈选识别：栅格化、LaTeX 子集转换与拒绝路径。"""
 from __future__ import annotations
 
-from app.labs import ink
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+from app.labs import extract, ink
+
+
+def test_formula_ocr_uses_models_from_persistent_data(tmp_path, monkeypatch):
+    package = tmp_path / 'site-packages' / 'rapid_latex_ocr'
+    package.mkdir(parents=True)
+    (package / 'config.yaml').write_text('max_width: 672\n', encoding='utf-8')
+    monkeypatch.setattr(extract, 'find_spec', lambda name: SimpleNamespace(origin=str(package / '__init__.py')))
+    monkeypatch.setattr(extract, 'DATA_DIR', tmp_path / 'data', raising=False)
+    model_dir = tmp_path / 'data' / 'ocr-models' / 'rapid-latex-ocr'
+    model_dir.mkdir(parents=True)
+    for filename in ('image_resizer.onnx', 'encoder.onnx', 'decoder.onnx', 'tokenizer.json'):
+        (model_dir / filename).touch()
+
+    paths = extract._local_latex_paths()
+
+    assert paths['available'] is True
+    assert paths['encoder_path'] == model_dir / 'encoder.onnx'
+    assert paths['config_path'] == package / 'config.yaml'
 
 
 def test_ink_rasterizes_and_returns_latex_and_expression(monkeypatch):
@@ -26,6 +47,7 @@ def test_ink_rasterizes_and_returns_latex_and_expression(monkeypatch):
 
 def test_ink_rejects_unavailable_ocr_bad_coordinates_and_sparse_strokes(monkeypatch):
     monkeypatch.setattr(ink, "_math_ocr", lambda image, *, loose=False: None)
+    monkeypatch.setattr(ink, "checkout_rapid_ocr", lambda: nullcontext(lambda *args, **kwargs: (None, [])), raising=False)
     dense = [{"points": [[index * 6, (index % 4) * 5] for index in range(12)], "width": 2}]
     no_ocr = ink.ink_to_formula(dense)
     assert no_ocr["supported"] is False
@@ -37,6 +59,26 @@ def test_ink_rejects_unavailable_ocr_bad_coordinates_and_sparse_strokes(monkeypa
     sparse = ink.ink_to_formula([{"points": [[0, 0], [20, 20]], "width": 2}])
     assert sparse["supported"] is False
     assert "稀疏" in sparse["reason"]
+
+
+def test_ink_uses_single_line_ocr_only_for_reliable_arithmetic(monkeypatch):
+    lines = iter([['X+1', 0.85], ['X+1', 0.55], ['X2+1', 0.98], ['hello+1', 0.99]])
+    monkeypatch.setattr(ink, '_ink2latex_recognize', lambda strokes: None)
+    monkeypatch.setattr(ink, '_math_ocr', lambda image, *, loose=False: None)
+
+    def recognize(image, *, use_det, use_cls, use_rec):
+        assert not use_det and not use_cls and use_rec
+        return [next(lines)], []
+
+    monkeypatch.setattr(ink, 'checkout_rapid_ocr', lambda: nullcontext(recognize), raising=False)
+    strokes = [{"points": [[index * 6, (index % 4) * 5] for index in range(12)], "width": 3}]
+
+    result = ink.ink_to_formula(strokes)
+    assert result['supported'] is True
+    assert result['expression'].replace(' ', '') == 'x+1'
+    assert result['recognition_method'] == 'rapidocr_line'
+    for _ in range(3):
+        assert ink.ink_to_formula(strokes)['supported'] is False
 
 
 def test_symbol_only_ocr_hallucination_is_rejected(monkeypatch):

@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api, errorMessage, requestBinary, requestDownload } from '@/api/client';
 import type { SlideElement } from '@/api/types';
 import { useReducedMotion } from '@/hooks/useMotionPreference';
+import { createUuid } from '@/utils/uuid';
 import type { ISpec } from '@/ispec/types';
 import { useDeckValues } from './useDeckValues';
 import styles from './DeckPlayer.module.css';
@@ -475,7 +476,7 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
       setMessage('当前浏览器不支持双屏同步');
       return;
     }
-    const session = crypto.randomUUID();
+    const session = createUuid();
     const url = new URL(window.location.href);
     url.searchParams.set('presenter', session);
     url.searchParams.set('page', String(page.page_no));

@@ -22,7 +22,7 @@ from typing import Any, Iterable, Sequence
 
 from PIL import Image, ImageOps
 
-from ..settings import LABS_DIR, get_settings
+from ..settings import DATA_DIR, LABS_DIR, get_settings
 from .expr import normalize_function_notation
 from .ocr_backends import checkout_rapid_ocr, pix2text_ocr
 from .source_recovery import OCR_CONFIDENCE_THRESHOLD
@@ -56,7 +56,7 @@ _LATEX_MODEL_FILES = {
     'tokenizer_json': 'tokenizer.json',
 }
 
-#: 本地公式模型约 180MB；只使用已下载到包目录的权重，请求内不触发下载。
+#: 本地公式模型约 180MB，请求内不触发下载。
 _MATH_OCR_CUES = ("∫", "\\int", "\\frac", "dx", "dy", "dt", "\\sqrt")
 _LIMIT_CUE = re.compile(r"(?<![A-Za-z])lim(?![A-Za-z])|极限", re.I)
 
@@ -240,10 +240,13 @@ def _local_latex_paths() -> dict[str, Any]:
         return {'available': False}
     base = Path(origin).parent
     config = base / 'config.yaml'
-    paths = {key: base / 'models' / name for key, name in _LATEX_MODEL_FILES.items()}
-    if not config.is_file() or not all(path.is_file() for path in paths.values()):
+    if not config.is_file():
         return {'available': False}
-    return {'available': True, 'config_path': config, **paths}
+    for model_dir in (DATA_DIR / 'ocr-models' / 'rapid-latex-ocr', base / 'models'):
+        paths = {key: model_dir / name for key, name in _LATEX_MODEL_FILES.items()}
+        if all(path.is_file() for path in paths.values()):
+            return {'available': True, 'config_path': config, **paths}
+    return {'available': False}
 
 
 def _latex_ocr_engine() -> Any | None:

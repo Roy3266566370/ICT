@@ -154,7 +154,7 @@ powershell -ExecutionPolicy Bypass -File .\start-dev.ps1 -BackendOnly
 | 变量分类 | 关键配置项 | 说明 |
 | --- | --- | --- |
 | **会话与存储** | `SESSION_SECRET`<br>`DATABASE_URL`<br>`ALLOWED_ORIGINS` | 会话签名密钥、数据库连接串（默认 `sqlite:///./data/xiangsheng.db`）与跨域白名单 |
-| **上传与安全限制** | `MAX_UPLOAD_BYTES`<br>`MAX_SLIDE_PAGES`<br>`ENFORCE_CSRF` | 单文件大小上限（默认 70 MB）、单课件最大页数（默认 60 页）及写请求 CSRF 校验开关 |
+| **上传与安全限制** | `MAX_UPLOAD_BYTES`<br>`MAX_SLIDE_PAGES`<br>`ENFORCE_CSRF` | 单文件大小上限（默认 70 MB）、单课件最大页数（默认 100 页）及写请求 CSRF 校验开关 |
 | **文本识别 / 建模 LLM**<br>*(可选)* | `LLM_PROVIDER`<br>`LLM_BASE_URL`<br>`LLM_MODEL`<br>`LLM_API_KEY` | 用于复杂版面补识别与声明式建模；设为 `none` 或留空密钥时完全走本地确定性解析 |
 | **图示视觉转译模型**<br>*(可选)* | `LIVING_FIGURE_VISION_PROVIDER`<br>`LIVING_FIGURE_VISION_BASE_URL`<br>`LIVING_FIGURE_VISION_MODEL`<br>`LIVING_FIGURE_VISION_API_KEY` | 独立多模态配置，仅在用户主动对某张图片触发视觉矢量化/流程图转译时调用 |
 | **远程图层分离服务**<br>*(可选)* | `LAYER_EXPORT_SERVICE_URL`<br>`LAYER_EXPORT_SERVICE_TOKEN` | 当主后端运行在 Linux 容器或无 Office 环境时，可将 PPTX 图层分离委托给独立 Windows 节点 |

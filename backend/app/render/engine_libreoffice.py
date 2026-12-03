@@ -87,6 +87,9 @@ def _convert_to_pdf(soffice: str, source: Path, work_dir: Path, timeout_s: float
 
     profile = (work_dir / "profile").resolve()
     profile.mkdir(parents=True, exist_ok=True)
+    # 默认 PDF 导出会跳过隐藏页，导致原稿页数与渲染页数不一致并让后续页错位；
+    # ExportHiddenSlides 让隐藏页也参与渲染，页序与 PPTX 幻灯片序号严格一致。
+    pdf_filter = 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
     command = [
         soffice,
         f"-env:UserInstallation={profile.as_uri()}",
@@ -94,7 +97,7 @@ def _convert_to_pdf(soffice: str, source: Path, work_dir: Path, timeout_s: float
         "--norestore",
         "--invisible",
         "--convert-to",
-        "pdf",
+        pdf_filter,
         "--outdir",
         str(work_dir),
         str(source),

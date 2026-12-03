@@ -1095,12 +1095,12 @@ def import_project_package_endpoint(
     request: Request,
     ctx: WriteDep,
     db: DBDep,
-    file: UploadFile = File(..., description=".xsproj 工程包或万象导出的单文件 .html，<= 64MB"),
+    file: UploadFile = File(..., description=".xsproj 工程包或万象导出的单文件 .html，<= 200MB"),
 ) -> JSONResponse:
     # sync def：FastAPI 在线程池执行，解压与解析不再阻塞事件循环。
     data = file.file.read(MAX_PACKAGE_BYTES + 1)
     if len(data) > MAX_PACKAGE_BYTES:
-        raise limit_exceeded("导入文件超过 64MB")
+        raise limit_exceeded("导入文件超过 200MB")
     try:
         result = import_project_file(
             data,
