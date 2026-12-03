@@ -247,6 +247,8 @@ def stage2_section(results: dict[str, Any]) -> str:
     lines.append("")
     lines.append(f"通过 {sum(bool(record.get('ok')) for record in qa.values())}/5，平均响应 {num(sum(times) / len(times) if times else None)} 秒。")
     lines.append("")
+    lines.append("说明：S05 的术语命中聚焦答案必须覆盖的内容术语（冲激/常数谱/频率），题面本身已含 Fourier 字样，不作为答案的附加命中项。")
+    lines.append("")
     return "\n".join(lines)
 
 
