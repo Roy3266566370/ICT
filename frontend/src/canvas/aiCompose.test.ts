@@ -6,6 +6,7 @@ import {
   composeTopologyDepths, resolveNodeOverlaps, type AiComposePlan, type ComposePlanWire,
 } from './aiCompose.ts';
 import { aiRulePorts, defaultAiRulePayload, parseAiRulePayload, serializeAiRulePayload } from './aiRuleBlock.ts';
+import { attentionPanorama } from '../../e2e/fixtures/attentionPanorama.ts';
 import type { CustomBlockRecord } from './customBlocks.ts';
 import type { NodeDef } from './nodes.tsx';
 import type { CanvasDoc, CanvasNode, NodeType, PortSpec } from './types.ts';
@@ -305,4 +306,30 @@ test('composeTopologyDepths splits chains into distinct columns and keeps feedba
   assert.equal(depths.get('spring'), 1);
   assert.equal(depths.get('trail'), 2);
   assert.equal(depths.get('meter'), 2);
+});
+
+
+test('全景计划增量应用保留旧节点，新增节点按源、核心、舞台分列', () => {
+  const existing = { id: 'old', type: 'slider' as const, x: 80, y: 350, h: 250, params: { v: 1 } };
+  const plan = buildStarterExperimentForRule(attentionPanorama);
+  plan.add_nodes.push({ ref: 'note', type: 'textNote', text: '比较相同输入的两组注意力权重。' });
+  const defs: Partial<Record<NodeType, NodeDef>> = {
+    ...MOCK_DEFS, textNote: MOCK_DEFS.slider,
+    universalStageView: { ...MOCK_DEFS.fieldView!, inputs: [{ id: 'in', label: '帧', kind: 'customFrames' as const }] },
+  };
+  const applied = applyComposePlan({
+    version: 1, title: '已有画布', zoom: 1, nodes: [existing], wires: [], strokes: [],
+  }, plan, defs, (node, dir) => node.type === 'aiRuleBlock' ? aiRulePorts(parseAiRulePayload(node.payload)!, dir)
+    : (dir === 'in' ? defs[node.type]?.inputs : defs[node.type]?.outputs) ?? [], createNode,
+    { forgedPayloads: new Map([['rule', attentionPanorama]]) });
+  assert.equal(applied.doc.nodes[0], existing);
+  assert.equal(applied.addedWireCount, 4);
+  const [, core, scale, mask, heads, stage, note] = applied.doc.nodes;
+  assert.equal(note!.x, scale!.x);
+  assert.equal(scale!.x, mask!.x);
+  assert.equal(mask!.x, heads!.x);
+  assert.ok(note!.y < scale!.y && scale!.y < mask!.y && mask!.y < heads!.y);
+  assert.ok(core!.x > heads!.x && stage!.x > core!.x);
+  assert.ok(stage!.w! >= 520);
+  assert.ok(note!.y >= existing.y + existing.h);
 });

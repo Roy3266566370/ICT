@@ -668,14 +668,45 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
             page.get_by_role("button", name="交互仪器态", exact=True).click()
             stage = page.locator("[data-instrument-stage]")
             stage.wait_for()
-            visual = stage.locator("table tbody, svg[role=img], svg polyline, canvas").first
-            visual.wait_for(state="visible")
-            record["first_visual_s"] = round(time.monotonic() - started, 2)
+            record["compose_ok"] = bool(record.get("plan"))
+            # 分层记录：应用成功 / 首帧可绘制 / 数值联动。首帧优先于任何后续探针。
+            visual = stage.locator(
+                "[data-frame-panel], table tbody, svg[role=img], svg polyline, canvas").first
+            try:
+                visual.wait_for(state="visible", timeout=12000)
+                record["first_frame_usable"] = True
+                record["first_visual_s"] = round(time.monotonic() - started, 2)
+            except PlaywrightTimeout:
+                record["first_frame_usable"] = False
+                # 记录首帧诊断：舞台文字提示、面板数量，用于判断是空帧、清洗丢字段还是渲染问题。
+                stage_text = stage.inner_text(timeout=5000)[:400]
+                record["first_frame_diag"] = {
+                    "stage_text": stage_text,
+                    "panels": stage.locator("[data-frame-panel]:visible").count(),
+                    "has_status": stage.get_by_role("status").count(),
+                    # 舞台明确提示"无可绘制内容"说明帧结构被识别但为空/被清洗掉，属规则输出问题；
+                    # 完全无提示则更可能是舞台选帧或渲染异常。
+                    "reason": "empty_frame" if re.search("只有文字|没有可绘制|还没有可用帧", stage_text)
+                              else "render_or_selection",
+                }
+                raise
             record["panels"] = stage.locator("[data-frame-panel]:visible").count()
-            numbers = """el => [...el.querySelectorAll(
-                'table tbody td, svg polyline[points], svg path[d], svg text'
-            )].filter(n=>n.getClientRects().length).map(n=>n.getAttribute('points') || n.getAttribute('d') ||
-                (n.textContent.match(/^-?\\d+(?:\\.\\d+)?$/) ? n.textContent : null)).filter(Boolean).join('|')"""
+            # 数值读取同时覆盖复合面板（td title / polyline points）与内置积图（aria-label 权重文本）。
+            numbers = """el => {
+                const cells = [...el.querySelectorAll('table tbody td')]
+                  .filter(n=>n.getClientRects().length)
+                  .map(n=>n.getAttribute('title') ?? n.textContent).filter(Boolean);
+                const named = [...el.querySelectorAll('[aria-label]')]
+                  .filter(n=>n.getClientRects().length && /权重|概率|loss|熵|权重为/.test(n.getAttribute('aria-label')||''))
+                  .map(n=>n.getAttribute('aria-label'));
+                const lines = [...el.querySelectorAll('svg polyline[points], svg path[d], canvas')]
+                  .filter(n=>n.getClientRects().length)
+                  .map(n=>n.getAttribute('points') || n.getAttribute('d') || 'canvas');
+                const ticks = [...el.querySelectorAll('svg text')]
+                  .filter(n=>n.getClientRects().length)
+                  .map(n=>n.textContent);
+                return [cells.join('|'), named.join('|'), lines.join('|'), ticks.join('|')].join('||');
+            }"""
             probes = []
             for slider in stage.locator("input[type=range]:visible:not([disabled])").all()[:8]:
                 label = slider.get_attribute("aria-label") or ""
@@ -690,7 +721,9 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
                 slider.fill(current)
                 page.wait_for_timeout(200)
             record["probes"] = probes
-            record["ok"] = bool(record["applied"] and any(p["changed"] for p in probes) and not monitor.page_errors)
+            record["linkage_ok"] = bool(probes) and any(p["changed"] for p in probes)
+            record["ok"] = bool(record["applied"] and record["first_frame_usable"]
+                                and record["linkage_ok"] and not monitor.page_errors)
             record["first_pass"] = record["ok"] and sum(c["endpoint"] == "ai-rule-block" for c in record["calls"]) <= record["plan"]["types"].count("aiRuleBlock")
         except Exception as exc:  # noqa: BLE001
             record["error"] = str(exc)[:1800]
@@ -721,11 +754,27 @@ def run_panorama(base: str, cases: list[dict[str, Any]], phase: str, repeat: int
             future.result()
     records.sort(key=lambda record: (record["id"], record["trial"]))
     results = load_results()
+
+    def mean(values: list[bool]) -> float | None:
+        return round(sum(values) / len(values), 3) if values else None
+
+    # 分层指标：编排成功、应用成功、首帧可用、数值联动通过，各自单独统计，便于定位失败环节。
+    stages = {
+        key: {"rate": mean([bool(record.get(key)) for record in records]),
+              "pass": sum(bool(record.get(key)) for record in records),
+              "total": len(records)}
+        for key in ("compose_ok", "applied", "first_frame_usable", "linkage_ok", "ok")
+    }
+    successful = [record["first_visual_s"] for record in records if record.get("ok") and record.get("first_visual_s")]
     results.setdefault("panorama_runs", {})[phase] = {
         "base_url": base, "generated_at": now_iso(), "compose": records,
+        "stages": stages,
+        "success_elapsed_median_s": median(successful) if successful else None,
+        "success_elapsed_max_s": max(successful) if successful else None,
     }
     save_results(results)
-    print(f"{phase}: {sum(record['ok'] for record in records)}/{len(records)}", flush=True)
+    print(f"{phase}: ok {sum(record['ok'] for record in records)}/{len(records)} "
+          f"stages={ {key: value['rate'] for key, value in stages.items()} }", flush=True)
     return 0
 
 

@@ -36,6 +36,7 @@ export interface ComposeExistingNode {
   type: NodeType;
   title: string;
   summary?: string;
+  sliderParams?: Pick<Record<string, number>, 'v' | 'min' | 'max' | 'step'>;
   inputs: Array<{ id: string; kind?: string }>;
   outputs: Array<{ id: string; kind?: string }>;
 }
@@ -204,6 +205,9 @@ export function summarizeCanvasForCompose(
         id: n.id,
         type: n.type,
         title: rule?.title || title,
+        ...(n.type === 'slider' ? { sliderParams: {
+          v: n.params.v ?? 0.3, min: n.params.min ?? 0, max: n.params.max ?? 1, step: n.params.step ?? 0.005,
+        } } : {}),
         ...(rule?.summary ? { summary: rule.summary.slice(0, 120) } : {}),
         inputs: resolvePorts(n, 'in').map((p) => ({ id: p.id, kind: p.kind ?? p.accepts?.join('|') })),
         outputs: resolvePorts(n, 'out').map((p) => ({ id: p.id, ...(p.kind ? { kind: p.kind } : {}) })),
@@ -326,7 +330,7 @@ export function resolveNodeOverlaps(
  * 反馈环等无法再加深的边停留在源列，渲染层改走侧弧。
  */
 export function composeTopologyDepths(
-  refs: Iterable<string>, wires: readonly ComposePlanWire[],
+  refs: Iterable<string>, wires: readonly Pick<ComposePlanWire, 'from' | 'to'>[],
 ): Map<string, number> {
   const ids = [...refs];
   const known = new Set(ids);
@@ -479,16 +483,16 @@ export function applyComposePlan(
 
   // 对本次新增的节点按拓扑层级做从左到右自动排布（源→变换→视图）
   if (addedNodes.length > 0) {
-    const addedSet = new Set(addedNodes.map((n) => n.id));
-    const depth = new Map<string, number>();
-    for (const n of addedNodes) depth.set(n.id, 0);
-    for (let pass = 0; pass < addedNodes.length; pass += 1) {
-      for (const w of nextWires) {
-        if (addedSet.has(w.from) && addedSet.has(w.to)) {
-          const nextDepth = (depth.get(w.from) ?? 0) + 1;
-          if (nextDepth > (depth.get(w.to) ?? 0)) depth.set(w.to, nextDepth);
-        }
-      }
+    const depth = composeTopologyDepths(addedNodes.map((node) => node.id), nextWires);
+    const panelCoreIds = new Set(addedNodes.filter((node) =>
+      node.type === 'aiRuleBlock' && parseAiRulePayload(node.payload)?.preferredView === 'panels').map((node) => node.id));
+    const panelStageIds = new Set(nextWires.filter((wire) =>
+      panelCoreIds.has(wire.from) && nodesById.get(wire.to)?.type === 'universalStageView'
+        && resolvePorts(nodesById.get(wire.from)!, 'out').some((port) =>
+          port.id === (wire.fromPort ?? 'out') && port.kind === 'customFrames')).map((wire) => wire.to));
+    for (const node of addedNodes) {
+      if (panelCoreIds.has(node.id)) node.w = 520;
+      if (panelStageIds.has(node.id)) node.w = 560;
     }
     const columns = new Map<number, CanvasNode[]>();
     for (const n of addedNodes) {
@@ -503,6 +507,7 @@ export function applyComposePlan(
     const gapX = 56;
     const gapY = 24;
     const ordered = [...columns].sort(([a], [b]) => a - b);
+    if (panelCoreIds.size) columns.get(0)?.sort((a, b) => Number(b.type === 'textNote') - Number(a.type === 'textNote'));
     const colMetrics = ordered.map(([, list]) => ({
       width: Math.max(...list.map(widthOf)),
       height: list.reduce((sum, node) => sum + heightOf(node), 0) + Math.max(0, list.length - 1) * gapY,
@@ -541,7 +546,7 @@ export function buildStarterExperimentForRule(
   const core = 'rule';
   const add_nodes: ComposePlanNode[] = [{ ref: core, type: 'aiRuleBlock', params, text }];
   const wires: ComposePlanWire[] = [];
-  const scalarInputs = aiRulePorts(payload, 'in').filter((port) => port.kind === 'scalar').slice(0, 2);
+  const scalarInputs = aiRulePorts(payload, 'in').filter((port) => port.kind === 'scalar').slice(0, 4);
   scalarInputs.forEach((port, index) => {
     const control = payload.controls.find((item) => item.key === port.id);
     const v = params[port.id] ?? control?.value ?? 0.5;

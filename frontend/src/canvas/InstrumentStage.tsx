@@ -22,6 +22,7 @@ import { discoverInstrumentParams, isRuleControlDrivenByUpstreamSlider } from '.
 import { inferCockpitWeight, planCockpitLayout } from './cockpitLayout.ts';
 import { updateSubNodeParams } from './compositeUtils.ts';
 import { parseAiRulePayload } from './aiRuleBlock.ts';
+import { firstDrawableFrameIndex, frameDrawable } from './aiRuleVerify.ts';
 import { findWorkshopTemplate, workshopCategory, workshopFormula } from './templateCatalog.ts';
 import type { WorkshopPluginPreset } from '../document/types.ts';
 import type { WorkshopEmbedOptions } from './pluginPresets.ts';
@@ -686,7 +687,10 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
   const [slideChart, setSlideChart] = useState<'main' | 'detail' | 'history'>('main');
   const nodes = useMemo(() => new Map(doc.nodes.map((node) => [node.id, node])), [doc.nodes]);
   const pinned = doc.panel?.view_node_ids ?? [];
-  const unpinnedCandidates = doc.nodes.filter((node) => node.type !== 'textNote' && node.type !== 'latexNote');
+  const stageSources = new Set(doc.wires.filter((wire) => nodes.get(wire.to)?.type === 'universalStageView')
+    .map((wire) => wire.from));
+  const unpinnedCandidates = doc.nodes.filter((node) => node.type !== 'textNote' && node.type !== 'latexNote'
+    && !(node.type === 'aiRuleBlock' && stageSources.has(node.id) && parseAiRulePayload(node.payload)?.preferredView === 'panels'));
   const views = pinned.length > 0 ? pinned.flatMap((id) => nodes.get(id) ?? [])
     : filterDisplayViews(unpinnedCandidates, (type) => NODE_DEFS[type]?.badge);
   const compareOpen = viewMode === 'compare';
@@ -729,7 +733,8 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
   const customFrames = customInput?.result.frames ?? [];
   const customKey = 'custom:' + (selectedView?.id ?? doc.title);
   const customLast = Math.max(0, customFrames.length - 1);
-  const customPosition = Math.floor(Math.max(0, Math.min(customLast, cursors[customKey] ?? 0)));
+  const customPosition = Math.floor(Math.max(0, Math.min(customLast,
+    cursors[customKey] ?? firstDrawableFrameIndex(customFrames))));
   const customProcess = customInput ? {
     key: customKey,
     last: customLast,
@@ -737,7 +742,9 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
     main: customInput.error
       ? <p role="status">{customInput.error}</p>
       : customFrames[customPosition]
-        ? <PipelineFrameDetails frame={customFrames[customPosition]!} showTitle={false} showSummary={false} />
+        ? (frameDrawable(customFrames[customPosition]!)
+          ? <PipelineFrameDetails frame={customFrames[customPosition]!} showTitle={false} showSummary={false} />
+          : <p role="status">本帧只有文字说明，没有可绘制的曲线或图表。</p>)
         : <p role="status">通用舞台还没有可用帧。</p>,
     conclusion: customInput.error ?? customFrames[customPosition]?.summary ?? customPayload?.summary ?? 'AI 规则方块已运行。',
     rows: [] as Reading[],
@@ -1085,7 +1092,7 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
         onPosition={(value) => { if (process) setCursor(process.key, value); }} />}
     </StageEl>
 
-    {displayMode === 'stage_only' && (exposed.length > 0 || hasFunctionControls) && <button className={styles.drawerToggle}
+    {displayMode === 'stage_only' && (exposed.length > 0 || hasFunctionControls || (customPayload?.preferredView === 'panels' && autoParams.length > 0)) && <button className={styles.drawerToggle}
       type="button" aria-controls={drawerId} aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>
       {drawerOpen ? '关闭调参' : '⚙ 调参'}
     </button>}
@@ -1200,7 +1207,7 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
           kind={businessKind} units={units} onChange={sourceProps?.onText} sourceText={source.text}
           onParams={sourceProps?.onParams} authoring={canAuthor} />}
       </section>}
-      {autoParams.length > 0 && <section data-stage-enrichment><h3>画布参数（自动发现）</h3>
+      {autoParams.length > 0 && <section data-stage-enrichment={customPayload?.preferredView === 'panels' ? undefined : true}><h3>画布参数（自动发现）</h3>
         {autoParams.map((item) => {
           if (item.kind === 'node' && item.nodeId === source?.id
             && sourceDef?.controls?.some((control) => control.key === item.paramKey)) return null;

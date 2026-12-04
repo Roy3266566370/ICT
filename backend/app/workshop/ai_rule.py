@@ -53,7 +53,7 @@ def _rescue_shadowed_locals(code: str) -> str:
         )
     return code
 
-VIEWS = {"auto", "shapes", "grid", "chart", "graph", "timeline", "table"}
+VIEWS = {"auto", "shapes", "grid", "chart", "graph", "timeline", "table", "panels"}
 MAX_CUSTOM_PORTS = 6
 ALLOWED_INPUT_KINDS = {
     "scalar", "series", "matrix2", "body", "function", "function2d", "vectorFunction2d",
@@ -273,7 +273,10 @@ SYSTEM_PROMPT = """你是定象坊的 AI 规则方块生成器。只输出一个
    - graph: { nodes:[{id,label,x,y,active?,selected?,color?}], edges:[{from,to,label?,active?,selected?,dashed?,color?}] }，坐标按 0–100；其中 active 表示当前正在考察的节点/边（橙色），selected 表示已选入生成树或最终路径的累计节点/边（翠绿色），dashed 表示成环/舍弃边（虚线）。对于最小生成树、最短路、搜索路径类流程，每一步都要累计标记所有已选边 selected:true，并在最后一帧集中高亮完整路径/生成树；series: [{label,values:number[]}]；timeline: [{label,segments:[{label,start,end}]}]；columns 与 rows 用于表格。
 4. controls 为 1–6 个参数，每项含 key、label、value；数值型可带 min/max/step，离散型带 options。
 5. presets 为 2–3 组教学情景，每项必须含 label（不要用 name），params 的 key 必须来自 controls；可带 text。
-6. preferredView 只能是 auto/shapes/grid/chart/graph/timeline/table。
+6. preferredView 只能是 auto/shapes/grid/chart/graph/timeline/table/panels。明确要求同源 A/B 或机制探究时可选 panels，至少一帧含两块可渲染面板，实时对照允许只返回一帧。
+   - frames[i].panels: [{title, subtitle?, footerMetric?, tone?, connectorToNext?, grid 或 series}]。tone 为 neutral/warm/cool/accent，热图额外支持 warm/cool 色板。图注用帧的 caption。
+   - 每帧最多 3 块；每块热图最多 16×16，折线最多 6 条、每条最多 200 点；整次执行的面板和图注预算 256 KiB。title/subtitle/footerMetric/connectorToNext/caption 分别限 48/64/48/24/160 字符。
+   - A/B 从同一组输入和单位出发，改变的实验条件要写清楚。滑杆必须改变面板真实数值。不要用动态标题或文案代替计算。
 7. verificationNote 写一条可手算核对的具体算例。
 8. 只做确定性计算。随机模拟使用 rand()，可提供整数 seed 控件。禁止 Math.random、当前时间或外部数据。
 9. upstream_hints 提供参考数据的端口、类型和字段。当它非空时优先读取 upstream[0] 或 inputs.<portId>，按 kind 及字段计算，并在未连线或数据暂不可用时回退到示例或参数。把核心有限标量写入 data.value，供下游数值端口使用。
@@ -309,6 +312,31 @@ RETRY_DEGRADE_PROMPT = """这是第 3 次尝试且前两次均失败。请立即
 
 #: 每个视图类型一份精炼标杆 Few-shot；生成时只注入与需求最匹配的 1 份，控制 token 开销。
 VIEW_FEW_SHOTS: dict[str, dict[str, Any]] = {
+    "panels": {
+        "version": 1,
+        "prompt": "用同一非负输入比较平方与立方",
+        "title": "平方与立方对照",
+        "summary": "用同一组采样点展示两种幂次的结果。",
+        "preferredView": "panels",
+        "controls": [{"key": "x", "label": "最大输入", "value": 2, "min": 1, "max": 3, "step": 0.5}],
+        "presets": [{"label": "单位输入", "params": {"x": 1}}, {"label": "较大输入", "params": {"x": 2}}],
+        "inputs": [{"id": "x", "label": "最大输入", "kind": "scalar"}],
+        "outputs": [{"id": "comparison", "label": "幂次对照", "kind": "customFrames"}],
+        "verificationNote": "x=2 时末点分别为 4 和 8。",
+        "code": """function run({ inputs, params }) {
+  const x = inputs.x?.v ?? params.x ?? 2;
+  const samples = [0, x / 2, x];
+  const square = samples.map(v => v * v);
+  const cube = samples.map(v => v * v * v);
+  return { data: { outputs: { comparison: true } }, frames: [{
+    title: '幂次对照', caption: '两组横轴均为 0、x/2、x，结果无量纲。',
+    panels: [
+      { title: 'A · 平方', tone: 'warm', series: [{ label: '平方', values: square }] },
+      { title: 'B · 立方', tone: 'cool', series: [{ label: '立方', values: cube }] }
+    ]
+  }] };
+}""",
+    },
     "shapes": {
         "prompt": "演示阻尼振子的位移、速度与回复力",
         "title": "阻尼振子受力演示",
@@ -544,6 +572,7 @@ VIEW_FEW_SHOTS: dict[str, dict[str, Any]] = {
 }
 
 FEW_SHOT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "panels": ("对照面板", "复合面板"),
     "shapes": ("力", "运动", "几何", "弹簧", "振子", "碰撞", "电路", "矢量", "轨迹", "摆", "抛体", "受力", "示意"),
     "grid": ("热", "扩散", "卷积", "迷宫", "动态规划", "生命游戏", "网格", "矩阵填充"),
     "chart": ("曲线", "函数", "响应", "分布", "概率", "密度", "滴定", "学习率", "损失", "敏感", "拟合", "增长", "容量"),
@@ -583,13 +612,95 @@ COMPOSITE_SUMMARY_PROMPT = """你是定象坊的模块命名助手。根据给�
 COMPOSE_MODEL_PROMPT = """你负责识别用户要求的实验模型，并查找实际可用的实现。只输出 JSON 对象：
 {"models":[{"name":"用户要的模型","requirement":"必须实现的机制、参数或边界条件","catalog_type":null,"existing_id":null}],"support_types":["辅助积木的精确 type"]}
 逐一列出请求中的核心模型或计算机制。catalog_type 只能填目录中确实实现该机制的精确 type，existing_id 只能填现有画布中确实实现该机制的积木 id。两者最多选一个；优先使用用户明确指定的已有积木，否则优先使用匹配的内置、再使用个人积木。只知道学科相近、标题相似、端口兼容，或缺少机制依据时，两个字段都填 null。用户要求现造时也填 null。不可把未知机制映射为常见实验。
-辅助类型只选请求确实需要的输入、观测或变换工具，不把不匹配的核心加进来。图表、动画和读数属于模型的输出要求，应写进该模型的 requirement，不能单独列为缺失核心。耦合方程和同一模型的多条曲线也只列为一个核心。"""
+辅助类型只选请求确实需要的输入、观测或变换工具，不把不匹配的核心加进来。图表、动画和读数属于模型的输出要求，应写进该模型的 requirement，不能单独列为缺失核心。耦合方程和同一模型的多条曲线也只列为一个核心。对照实验若两组共享输入、目标及单位，将两种分支的计算要求写在一个核心的 requirement 中。只有实际能同时完成两组所需计算的已有积木才匹配。
+挑选内置积木时逐项核对 supports 与 wired_controls：需求里点到但该块不支持或不给对应命名输入口的机制（例如要求独立调头数、因果掩码，而该块只能调 dₖ），必须视为不匹配，catalog_type 置为 null 后现造。不要因为标题含同名机制就复用。"""
 
 
 COMPOSE_SUPPORT_TYPES = {
     "slider", "ticker", "universalStageView", "functionSource", "functionPlot", "matrixSource",
     "trailView", "energyMeter", "fieldView", "squareView", "textNote", "latexNote",
 }
+
+#: 内置积木实际支持的机制与可连线控件。选型阶段据此判断需求能否由某个内置块完整承担：
+#: 只有当需求里点名的每一项机制都落在该块的 ``mechanisms`` 且所需控制项都能通过命名输入口连线时，
+#: 才允许把它锁定为必需核心；否则必须走现造核心路径，避免"名字相近但算不出要求结果"的错配。
+BUILTIN_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "attentionAB": {
+        "mechanisms": {"scaled_attention_ab"},
+        "controls": {"dk"},  # 只提供维度 dₖ 标量输入，无法独立调头数或因果掩码
+        "summary": "缩放前后注意力热图 A/B；唯一标量输入是 dₖ",
+    },
+    "optimizerArena": {
+        "mechanisms": {"optimizer_compare"},
+        "controls": {"steps"},  # 仅步数一个标量输入，地形/起点/学习率都取内部默认
+        "summary": "四种优化器地形赛跑；唯一标量输入是步数",
+    },
+    "studyOptim": {
+        "mechanisms": {"optimizer_compare"},
+        "controls": {"terrain", "initial_x", "initial_y", "lr", "steps"},
+        "summary": "优化器更新轨迹；地形/起点/学习率/步数五路标量输入",
+    },
+}
+
+#: 需求关键词 → 所需机制。命中多个关键词即要求该核心同时满足全部机制。
+_MECHANISM_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("scaled_attention_ab", ("缩放", "缩放点积", "scaled", "除以", "√dk", "√dₖ", "dₖ", "dk")),
+    ("head_split", ("多头", "头数", "注意力头", "head")),
+    ("causal_mask", ("因果", "掩码", "mask", "masked")),
+    ("optimizer_compare", ("优化器", "梯度下降", "动量", "momentum", "sgd", "adam")),
+)
+
+#: 需求关键词 → 所需可连线控件。内置块要有对应命名输入口才能被外部滑杆驱动。
+_CONTROL_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("lr", ("学习率", "learning rate", " lr", "步长")),
+    ("terrain", ("地形", "目标函数", "损失函数", "凸函数")),
+    ("initial_x", ("起点", "初始位置", "初值", "initial")),
+    ("initial_y", ("起点", "初始位置", "初值", "initial")),
+    ("steps", ("步数", "迭代次数", "epoch")),
+    ("dk", ("dₖ", "dk", "维度")),
+)
+
+
+def _required_mechanisms(text: str) -> set[str]:
+    lowered = (text or "").lower()
+    return {mechanism for mechanism, words in _MECHANISM_KEYWORDS
+            if any(word in lowered for word in words)}
+
+
+def _required_controls(text: str) -> set[str]:
+    lowered = (text or "").lower()
+    required = {control for control, words in _CONTROL_KEYWORDS
+                if any(word in lowered for word in words)}
+    # 只点名起点一处时，x/y 视为一组需要同时可调。
+    if "initial_x" in required:
+        required.add("initial_y")
+    return required
+
+
+def _capability_gap(model_type: str, text: str) -> tuple[set[str], set[str]]:
+    """某个内置块相对需求缺失的 (机制, 控件)；两者都为空表示它能完整承担。"""
+    capability = BUILTIN_CAPABILITIES.get(model_type)
+    if capability is None:
+        return set(), set()
+    return (_required_mechanisms(text) - capability["mechanisms"],
+            _required_controls(text) - capability["controls"])
+
+
+def _reject_incapable_builtin(model_type: str, text: str, *, target: str | None = None) -> None:
+    """把不满足需求的内置块拒为“必需核心”，迫使现造能完整承担的实现。"""
+    gap_mechanisms, gap_controls = _capability_gap(model_type, text)
+    if not gap_mechanisms and not gap_controls:
+        return
+    missing: list[str] = []
+    if gap_mechanisms:
+        missing.append(f"机制 {sorted(gap_mechanisms)}")
+    if gap_controls:
+        missing.append(f"可连线控件 {sorted(gap_controls)}")
+    label = target or model_type
+    raise ValueError(
+        f"内置积木 {label} 缺少所需{'、'.join(missing)}，不能完整承担该需求；"
+        "请改用 null 匹配，现造 aiRuleBlock 同时计算这些机制并连接独立控件"
+    )
 
 
 COMPOSE_SYSTEM_PROMPT = """你是定象坊的积木实验编排师。根据用户需求和提供的可用积木目录（catalog）以及画布现有积木（existing_nodes），规划要添加的积木与精确连线，使整套实验能够直接运行。
@@ -611,13 +722,15 @@ COMPOSE_SYSTEM_PROMPT = """你是定象坊的积木实验编排师。根据用�
 3. 严禁构成纯同步依赖环（除非环路经过 delayRegister 延迟寄存器）。
 4. mode="compose" 时：required_models 列出每个必需核心与匹配结果。指定 existing_id 时用该现有积木，指定 catalog_type 时使用该精确类型，两者皆空时必须现造实现 requirement 的 aiRuleBlock。model_refs 必须逐项指向这些核心积木。通用源和视图只能辅助核心，禁止替换用户指定的机制。
 5. mode="wire_existing" 时：优先把 existing_nodes 里尚未连线的积木按端口类型合理连接成完整实验；仅在确实缺少关键源或视图时才补充积木。
-6. forge_limit 大于 0 且目录缺少所需核心模型时，为每个缺失核心新增一块 aiRuleBlock，让它同时计算模型并输出所需的图表或动画帧。多条曲线需要同屏时，统一放进一个 customFrames 输出接通用舞台；通用舞台只有一个输入。每块必须有 rule_spec: {prompt, title, summary, preferredView, inputs, outputs, controls_hint}。preferredView 为 auto/shapes/grid/chart/graph/timeline/table。inputs/outputs 各最多 4 个 {id,label,kind}，id 为英文标识符，输出只允许 scalar/series/customFrames。连线精确使用声明的端口；现造块的标量输入应接独立 slider，输出要接类型兼容的观测块，例如 universalStageView。需由其他积木分别消费的曲线也可以作为独立输出。
+6. forge_limit 大于 0 且目录缺少所需核心模型时，为每个缺失核心新增一块 aiRuleBlock，让它同时计算模型并输出所需的图表或动画帧。多条曲线需要同屏时，统一放进一个 customFrames 输出接通用舞台；通用舞台只有一个输入。每块必须有 rule_spec: {prompt, title, summary, preferredView, inputs, outputs, controls_hint}。preferredView 为 auto/shapes/grid/chart/graph/timeline/table/panels。inputs/outputs 各最多 4 个 {id,label,kind}，id 为英文标识符，输出只允许 scalar/series/customFrames。连线精确使用声明的端口；现造块的标量输入应接独立 slider，输出要接类型兼容的观测块，例如 universalStageView。需由其他积木分别消费的曲线也可以作为独立输出。
 7. wire_existing 中，先尝试直接兼容连线。若逻辑上应相连但类型不匹配，对每条需要桥接的连线可用 aiRuleBlock 转换，例如 matrix2/function 转 scalar/series；已有节点作为桥接两端。
 8. 若添加 functionSource，请在 text 中提供合法表达式（如 "sin(x)+0.5*x"）；若添加 slider，必须显式设置 params: { v, min, max, step }，v 落在量程内。
 9. 滑杆量程规范：step 必须让用户能精细调节；遇到跨越多个数量级的物理/化学量（弱酸电离常数 Ka≈10^-5、信噪比、电容/电感），优先采用对数尺度参数（pKa、dB、μF/mH）并在 aiRuleBlock 计算时换算，禁止用 0~1 线性滑杆硬调极小区间。
 10. 所有下游指标展示/读数节点必须设置清晰的中文 title，包含指标名与单位（如「LTV 客户生命周期价值 ($)」「平衡常数 K」），禁止裸数字展示；每个视图/图表/指标块必须至少接入 1 条数据线。
 11. 拓扑自检：每个滑杆或输入源必须至少接出 1 条线，并接到真正支持该类型的命名输入口；若目标内置块没有对应输入口，改用声明了该命名输入口的 aiRuleBlock，或移除多余悬空滑杆。整套实验至少包含 1 个可调滑杆或带 controls 的交互积木。
-12. 当 previous_plan 非空时表示多轮增量修改：在保留其已可用积木与连线的基础上做增删改，未被要求删除的节点 ref 与连线尽量保持不变；输出完整的新方案（add_nodes 与 wires 都是全量），不要只返回差异。"""
+12. 当 previous_plan 非空时表示多轮增量修改：在保留其已可用积木与连线的基础上做增删改，未被要求删除的节点 ref 与连线尽量保持不变；输出完整的新方案（add_nodes 与 wires 都是全量），不要只返回差异。
+13. 对明确要求同源 A/B 对照或机制探究的需求，复用确实支持对照的核心。缺少核心时，可用文字便签说明探究目标，按需用独立 slider 接到一个 aiRuleBlock 的命名输入，设 preferredView=panels，把同帧对照图以 customFrames 输出接 universalStageView.in。例如对比梯度下降与动量时，在同一核心中用相同目标、初值、学习率和步数计算两条轨迹。单个正态密度曲线等简单需求保持轻量拓扑，按需使用已有曲线视图。
+14. 复用多输入内置模型（如 studyOptim）时，必须把它声明的每一个命名标量输入都接线：学习率等由外部滑杆驱动，地形、起点、步数等固定值也各自接一个默认参数滑杆，不能只接一路。确认下游视图拿到所需全部曲线（如轨迹视图同时接 SGD 与 Momentum），否则整块会返回空结果。若需要收敛曲线，再接实际损失序列。"""
 
 
 def _invoke_rule_llm(
@@ -724,7 +837,10 @@ def generate_ai_rule(
     if attempt >= 1 and context["last_error"]:
         system_prompt = f"{SYSTEM_PROMPT}\n{RETRY_REPAIR_PROMPT}"
     if attempt >= 2:
-        system_prompt = f"{system_prompt}\n{RETRY_DEGRADE_PROMPT}"
+        retry = ("保留 panels 与原有端口契约，简化为一帧、两块对照面板，"
+                 "减少采样点并确保输入能改变数值。" if (clean_contract or {}).get("preferredView") == "panels"
+                 else RETRY_DEGRADE_PROMPT)
+        system_prompt = f"{system_prompt}\n{retry}"
     return _invoke_rule_llm(
         system_prompt=system_prompt,
         context=context,
@@ -953,6 +1069,32 @@ def _accepts_kind(declared: str, kind: str) -> bool:
     return not declared or kind in declared.split("|")
 
 
+#: 内置多输入模型在其全部命名标量口都接线后才会求值；只接一部分会静默返回空结果。
+#: 这里给出每类模型必须“逐口接线”的输入，缺失时在应用前拦下，而不是让画布空转。
+MANDATORY_WIRED_INPUTS: dict[str, tuple[str, ...]] = {
+    "studyOptim": ("地形", "起点 x", "起点 y", "学习率", "步数"),
+    "studyTrajectory": ("SGD", "Momentum"),
+}
+
+
+def _check_mandatory_inputs(plan: dict[str, Any], port_map: dict[str, dict[str, Any]]) -> None:
+    added_types = {node["ref"]: node["type"] for node in plan["add_nodes"]}
+    targets = {(wire["to"], wire["toPort"]) for wire in plan["wires"]}
+    for ref, node_type in added_types.items():
+        required = MANDATORY_WIRED_INPUTS.get(node_type)
+        if not required:
+            continue
+        declared = {port["id"] for port in (port_map.get(node_type, {}).get("inputs") or [])}
+        missing = [port for port in required if (not declared or port in declared) and (ref, port) not in targets]
+        if missing:
+            label = next((node.get("label") for node in plan["add_nodes"]
+                          if node["ref"] == ref and node.get("label")), node_type)
+            raise ValueError(
+                f"「{label}」({node_type}) 缺少必需输入：{'、'.join(missing)}；"
+                "这些标量口必须逐一接线（固定值可用默认参数滑杆），否则整块不会求值"
+            )
+
+
 def _check_compose_topology(
     plan: dict[str, Any],
     port_map: dict[str, dict[str, Any]],
@@ -1052,6 +1194,8 @@ def _check_compose_topology(
         badge = port_map.get(node_type, {}).get("badge", "")
         if (badge == "视图" or node_type in VIEW_NODE_TYPES) and not incoming:
             raise ValueError(f"视图积木「{label}」没有接入任何数据，请连接数据源或移除这个空视图")
+
+    _check_mandatory_inputs(plan, port_map)
 
     if mode != "compose":
         return
@@ -1165,6 +1309,12 @@ def _model_selection_catalog_entry(item: dict[str, Any]) -> dict[str, Any]:
     purpose = item.get("purpose") or item.get("summary")
     if purpose:
         entry["purpose"] = _text(purpose, 300 if is_custom else 90)
+    node_type = _text(item.get("type"), 80)
+    capability = BUILTIN_CAPABILITIES.get(node_type)
+    if capability is not None and not is_custom:
+        entry["supports"] = sorted(capability["mechanisms"])
+        entry["wired_controls"] = sorted(capability["controls"])
+        entry["capability_note"] = capability["summary"]
     if is_custom:
         entry["source"] = "custom"
     for port_dir in ("inputs", "outputs"):
@@ -1268,6 +1418,12 @@ def compose_workshop_canvas(
             node_id = _text(raw.get("existing_id"), 48)
             if (kind and kind not in allowed_types) or (node_id and node_id not in existing_ids) or (kind and node_id):
                 raise ValueError(f"「{name}」的匹配必须是实际目录类型或现有积木 id；没有匹配时填 null")
+            if kind:
+                _reject_incapable_builtin(kind, f"{name} {requirement}")
+            elif node_id:
+                existing_type = next((_text(item.get("type"), 80) for item in existing_nodes
+                                      if isinstance(item, dict) and _text(item.get("id"), 48) == node_id), "")
+                _reject_incapable_builtin(existing_type, f"{name} {requirement}", target=node_id)
             matches.append({"name": name, "requirement": requirement, "catalog_type": kind, "existing_id": node_id})
         support = data.get("support_types")
         selected_types.clear()

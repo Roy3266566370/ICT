@@ -9,7 +9,7 @@ import { defaultAiRuleParams, type AiRuleBlockPayload } from './aiRuleBlock.ts';
 import type { RuleControlSpec } from './types.ts';
 import { ruleAuxiliaryOutputs } from './aiRulePorts.ts';
 import { findNonFinitePath, runRuleInSandbox } from './ruleSandbox.ts';
-import type { PipelineResult } from './lab408PipelineTypes.ts';
+import type { PipelineFrame, PipelineResult } from './lab408PipelineTypes.ts';
 
 export const VIEW_LABELS: Record<AiRuleBlockPayload['preferredView'], string> = {
   auto: '自动图画',
@@ -19,6 +19,7 @@ export const VIEW_LABELS: Record<AiRuleBlockPayload['preferredView'], string> = 
   graph: '节点图',
   timeline: '时间轴',
   table: '数据表',
+  panels: '对照面板',
 };
 
 export type RuleRunInput = { text: string; params: Record<string, number>; upstream: Record<string, unknown>[]; inputs: Record<string, unknown> };
@@ -33,7 +34,7 @@ export interface VerifyRuleOptions {
   run?: RuleCheckRunner;
 }
 
-function probeForControl(control: RuleControlSpec, current: number): number | null {
+export function probeForControl(control: RuleControlSpec, current: number): number | null {
   const inRange = (value: number) => (control.min === undefined || value >= control.min)
     && (control.max === undefined || value <= control.max);
   if (control.options?.length) {
@@ -80,14 +81,42 @@ export function humanizeRuleError(raw: string): string {
   return `${prefix}${text.length > 160 ? `${text.slice(0, 160)}…` : text}`;
 }
 
+export function drawablePanelCount(frame: PipelineFrame): number {
+  return frame.panels?.filter((panel) =>
+    panel.grid?.cells.some((row) => row.length > 0) || panel.series?.some((line) => line.values.length >= 2)).length ?? 0;
+}
+
+/** 一帧是否能立即画出曲线、热图、图形、节点或表格；只有标题/摘要/单点不算可绘制。 */
+export function frameDrawable(frame: PipelineFrame): boolean {
+  if (frame.panels?.length) return drawablePanelCount(frame) > 0;
+  if (frame.grid?.cells.some((row) => row.length > 0)) return true;
+  if (frame.series?.some((line) => line.values.length >= 2)) return true;
+  if (frame.shapes?.items.length) return true;
+  if (frame.graph?.nodes.length) return true;
+  if (frame.timeline?.length) return true;
+  return Boolean(frame.rows?.some((row) => row.length));
+}
+
+/** 舞台默认游标：跳到第一张有内容可画的帧，避免一进入就停在空白首帧。 */
+export function firstDrawableFrameIndex(frames: readonly PipelineFrame[]): number {
+  const index = frames.findIndex(frameDrawable);
+  return index < 0 ? 0 : index;
+}
+
 export function assertFrameQuality(payload: AiRuleBlockPayload, result: PipelineResult): void {
   const frames = result.frames;
   if (!frames.length) throw new Error('规则至少需要返回 1 帧数据');
   const first = frames[0]!;
+  const view = payload.preferredView;
   const identical = frames.length >= 2
     && frames.every((frame) => frame.title === first.title && (frame.summary ?? '') === (first.summary ?? ''));
-  if (identical) throw new Error('所有帧的标题与摘要完全相同，动画没有真实演化；请让每帧展示不同阶段与实时数值');
-  const view = payload.preferredView;
+  if (identical && view !== 'panels') throw new Error('所有帧的标题与摘要完全相同，动画没有真实演化；请让每帧展示不同阶段与实时数值');
+  if (view === 'panels' && !frames.some((frame) => drawablePanelCount(frame) >= 2)) {
+    throw new Error('panels 主视图至少需要一帧包含两个有效对照面板');
+  }
+  if (view === 'chart' && !(first.series?.some((line) => line.values.length >= 2))) {
+    throw new Error('chart 首帧没有可绘制曲线：首帧不能只有标题、摘要或单个数据点，请直接输出至少 2 个点的曲线');
+  }
   const animated = view === 'shapes' || view === 'grid' || view === 'graph' || view === 'timeline';
   if (animated && frames.length < 8) {
     throw new Error(`「${VIEW_LABELS[view]}」动画至少需要 8 帧来展示演化过程（当前只有 ${frames.length} 帧）`);
@@ -133,6 +162,12 @@ function verifyOutputs(payload: AiRuleBlockPayload, result: PipelineResult): voi
   }
 }
 
+export function ruleOutputSignature(payload: AiRuleBlockPayload, result: PipelineResult): string {
+  if (payload.preferredView !== 'panels') return JSON.stringify([result.data, result.frames]);
+  return JSON.stringify(result.frames.map((frame) => frame.panels?.map((panel) =>
+    panel.grid?.cells ?? panel.series?.map((line) => line.values))));
+}
+
 export async function verifyAiRulePayload(
   payload: AiRuleBlockPayload,
   params?: Record<string, number>,
@@ -147,7 +182,7 @@ export async function verifyAiRulePayload(
   const run: RuleCheckRunner = options.run ?? runRuleInSandbox;
   const effectiveText = text ?? payload.defaultText ?? '';
   const base = { ...defaultAiRuleParams(payload), ...(params ?? {}) };
-  const signatureOf = (result: PipelineResult): string => JSON.stringify([result.data, result.frames]);
+  const signatureOf = (result: PipelineResult): string => ruleOutputSignature(payload, result);
 
   const execute = async (runText: string, samples: Record<string, number>): Promise<PipelineResult> => {
     const { result } = await run(payload.code, { text: runText, params: samples, upstream, inputs }, { strictFinite: true });

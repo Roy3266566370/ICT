@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
+import { attentionPanorama } from '../../e2e/fixtures/attentionPanorama.ts';
+import { parseAiRulePayload, serializeAiRulePayload } from './aiRuleBlock.ts';
 import { findNonFinitePath, RuleSandboxError, runRuleInSandbox, sanitizePipelineResult, RULE_WORKER_SOURCE } from './ruleSandbox.ts';
 
 function resultOf(frames: number, rows = 1, nodes = 1): unknown {
@@ -236,4 +238,96 @@ test('稀疏热图保留原坐标，空单元以零填充', () => {
   const [frame] = sanitizePipelineResult({ frames: [{ grid: { cells, activeCell: [1, 2] } }] }).frames;
   assert.deepEqual(frame?.grid?.cells, [[], [0, 0, 7]]);
   assert.deepEqual(frame?.grid?.activeCell, [1, 2]);
+});
+
+test('复合面板清洗保留有效热图和曲线，限制尺寸与文案', () => {
+  const line = { label: '轨迹', values: Array(230).fill(1) };
+  const { frames: [frame] } = sanitizePipelineResult({ frames: [{
+    caption: '图'.repeat(170),
+    panels: [
+      { title: '空', grid: { cells: [[]] } },
+      { title: 'A'.repeat(50), tone: 'injected', extra: true, grid: { cells: Array(20).fill(Array(20).fill(1)), palette: 'unsafe' }, series: [line] },
+      { title: 'B', grid: { cells: [] }, series: Array(8).fill(line) },
+      { title: '截断', series: [line] },
+    ],
+  }] });
+  assert.equal(frame!.caption!.length, 160);
+  assert.equal(frame!.panels!.length, 2);
+  const [a, b] = frame!.panels!;
+  assert.ok(a?.grid && b?.series);
+  assert.equal(a.title.length, 48);
+  assert.equal(a.tone, undefined);
+  assert.equal(Object.hasOwn(a, 'extra'), false);
+  assert.equal(a.series, undefined);
+  assert.equal(a.grid.palette, 'heat');
+  assert.equal(a.grid.cells.length, 16);
+  assert.equal(a.grid.cells[0]!.length, 16);
+  assert.equal(b.series.length, 6);
+  assert.equal(b.series[0]!.values.length, 200);
+});
+
+test('跨帧复合面板预算在清洗前检查', () => {
+  const frame = { caption: '图'.repeat(2000) };
+  assert.throws(() => sanitizePipelineResult({ frames: Array(60).fill(frame) }),
+    (error) => error instanceof RuleSandboxError && error.code === 'output' && /frames\[\d+\].caption/.test(error.message));
+});
+
+function postThroughWorker(source: string, data: unknown, postMessage: (reply: unknown) => void) {
+  const self = { postMessage } as { postMessage: typeof postMessage; onmessage: (event: { data: unknown }) => void };
+  runInNewContext(source, { self });
+  self.onmessage({ data });
+}
+
+test('Worker 在回传前定位复合面板 NaN 和跨帧超限', () => {
+  for (const [code, path] of [
+    ['function run() { return { frames: [{ panels: [{ grid: { cells: [[NaN]] } }] }] }; }', 'frames[0].panels[0].grid.cells[0][0]'],
+    ['function run() { return { frames: Array(60).fill({ caption: "图".repeat(2000) }) }; }', '.caption'],
+  ] as const) {
+    let response: { type: string; message: string; output?: unknown } | undefined;
+    postThroughWorker(RULE_WORKER_SOURCE, { type: 'run', code, input: { params: {} }, strictFinite: true },
+      (reply) => { response = reply as typeof response; });
+    assert.equal(response?.type, 'outputError');
+    assert.ok(response?.message.includes(path));
+    assert.equal(response?.output, undefined);
+  }
+});
+
+test('Transformer 固定样板经载荷往返和 Worker 验证 A/B 权重与上游掩码', async () => {
+  const payload = parseAiRulePayload(serializeAiRulePayload(attentionPanorama));
+  assert.equal(payload?.preferredView, 'panels');
+  const weights = async (scale: number, mask: number, heads = 1) => {
+    const { result } = await runRuleInSandbox(payload!.code, {
+      text: '', params: { scale: 1, mask: 0, heads: 1 },
+      upstream: [], inputs: { scale: { v: scale }, mask: { v: mask }, heads: { v: heads } },
+    }, {
+      strictFinite: true,
+      workerFactory(source) {
+        return {
+          onmessage: null, onerror: null, terminate() {},
+          postMessage(data) {
+            postThroughWorker(source, data, (reply) => this.onmessage?.({ data: structuredClone(reply) } as MessageEvent));
+          },
+        };
+      },
+    });
+    return result.frames[0]!.panels!.map((panel) => panel.grid!.cells);
+  };
+  const [a, b] = await weights(1, 0);
+  assert.ok(Math.abs(a![0]![0]! - 0.7310586) <= 1e-6);
+  assert.ok(Math.abs(b![0]![0]! - 0.6697615) <= 1e-6);
+  const [scaledA, scaledB] = await weights(2, 0);
+  assert.deepEqual(scaledA, a);
+  assert.notDeepEqual(scaledB, b);
+  for (const [first, second] of await weights(1, 1)) {
+    assert.equal(first![1], 0);
+    for (const row of [first!, second!]) assert.ok(Math.abs(row.reduce((sum, v) => sum + v, 0) - 1) <= 1e-6);
+  }
+  // 头数从 1 调到 2 必须真实改变面板数值，不能只改标题或文案。
+  const [headOneA, headOneB] = await weights(1, 0, 1);
+  const [headTwoA, headTwoB] = await weights(1, 0, 2);
+  assert.notDeepEqual(headTwoA, headOneA);
+  assert.notDeepEqual(headTwoB, headOneB);
+  for (const row of [...headTwoA!, ...headTwoB!]) {
+    assert.ok(Math.abs(row.reduce((sum, v) => sum + v, 0) - 1) <= 1e-6);
+  }
 });

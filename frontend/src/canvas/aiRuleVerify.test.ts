@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { humanizeRuleError, verifyAiRulePayload, type RuleCheckRunner } from './aiRuleVerify.ts';
+import { humanizeRuleError, verifyAiRulePayload, frameDrawable, firstDrawableFrameIndex, type RuleCheckRunner } from './aiRuleVerify.ts';
 import type { AiRuleBlockPayload } from './aiRuleBlock.ts';
 import type { PipelineFrame, PipelineResult } from './lab408PipelineTypes.ts';
 
@@ -102,4 +102,51 @@ test('humanizeRuleError 翻译常见报错并提取行号', () => {
   assert.match(humanizeRuleError('计算超时（可能存在死循环）'), /300ms/);
   assert.match(humanizeRuleError('data.outputs 缺少有效的「price」'), /输出端口/);
   assert.match(humanizeRuleError('输出包含非有限数值（NaN/Infinity）：frames[2].series'), /非有限数值/);
+});
+
+
+test('对照面板要求两张可用图，参数改动必须传到图中数值', async () => {  const payload = makePayload({ preferredView: 'panels',
+    controls: [{ key: 'rate', label: '速率', value: 1, min: 1, max: 2, step: 1 }] });
+  const panel = { title: '对照', series: [{ label: 'y', values: [1, 2] }] };
+  const invalid = runnerOf(() => ({ data: {}, frames: [{ title: '单图', panels: [panel] }] }));
+  assert.match(await verifyAiRulePayload(payload, undefined, '', [], {}, { run: invalid }), /两个有效对照面板/);
+  const cosmetic = runnerOf(({ params }) => ({
+    data: { rate: params.rate }, frames: [{ title: String(params.rate), panels: [panel, { ...panel, title: String(params.rate) }] }],
+  }));
+  assert.match(await verifyAiRulePayload(payload, undefined, '', [], {}, { run: cosmetic }), /输出无任何变化/);
+  const numeric = runnerOf(({ params }) => ({ data: {}, frames: [{
+    title: '对照', panels: [panel, { ...panel, series: [{ label: 'y', values: [1, params.rate!] }] }],
+  }] }));
+  assert.equal(await verifyAiRulePayload(payload, undefined, '', [], {}, { run: numeric }), '');
+});
+
+test('chart 首帧只有标题摘要或单点被判为不可绘制', async () => {
+  const payload = makePayload({ preferredView: 'chart' });
+  const blankFirst = runnerOf(() => ({
+    data: {},
+    frames: [
+      { title: '初始化', summary: '暂无数据' },
+      { title: '收敛', summary: '曲线', series: [{ label: 'loss', values: [1, 0.8, 0.6] }] },
+    ],
+  }));
+  assert.match(await verifyAiRulePayload(payload, undefined, '', [], {}, { run: blankFirst }), /首帧没有可绘制曲线/);
+  const singlePoint = runnerOf(() => ({ data: {}, frames: [seriesFrame('单点', [1])] }));
+  assert.match(await verifyAiRulePayload(payload, undefined, '', [], {}, { run: singlePoint }), /首帧没有可绘制曲线/);
+  const realFirst = runnerOf(() => ({ data: {}, frames: [seriesFrame('曲线', [1, 0.8, 0.6])] }));
+  assert.equal(await verifyAiRulePayload(payload, undefined, '', [], {}, { run: realFirst }), '');
+});
+
+test('frameDrawable 与 firstDrawableFrameIndex 跳过空白和单点帧', () => {
+  const frames: PipelineFrame[] = [
+    { title: '标题' },
+    { title: '单点', series: [{ label: 'y', values: [3] }] },
+    { title: '可画', series: [{ label: 'y', values: [1, 2] }] },
+    { title: '热图', grid: { cells: [[1, 2], [3, 4]] } },
+  ];
+  assert.equal(frameDrawable(frames[0]!), false);
+  assert.equal(frameDrawable(frames[1]!), false);
+  assert.equal(frameDrawable(frames[2]!), true);
+  assert.equal(frameDrawable(frames[3]!), true);
+  assert.equal(firstDrawableFrameIndex(frames), 2);
+  assert.equal(firstDrawableFrameIndex([{ title: '空' }]), 0);
 });
