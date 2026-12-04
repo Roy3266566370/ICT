@@ -14,6 +14,7 @@ from ..ppt_ai.client import HttpxTransport
 from ..settings import get_settings
 from ..structured_llm import JsonObject, complete_json
 from . import person_boat
+from .compose_kernels import match_kernel
 
 AI_RULE_VERSION = 1
 MAX_CODE = 24000
@@ -984,11 +985,18 @@ def _normalize_compose_rule_spec(raw: Any) -> dict[str, Any] | None:
     contract = _clean_port_contract(raw)
     if not prompt or not title or "preferredView" not in contract:
         return None
-    return {
+    spec: dict[str, Any] = {
         **contract, "prompt": prompt, "title": title, "summary": _text(raw.get("summary"), 120),
         "inputs": contract.get("inputs", []),
         "outputs": contract.get("outputs") or [{"id": "out", "label": "核心数值", "kind": "scalar"}],
     }
+    # 已验收内核直接携带现成实现：前端据此做一次沙箱校验后落地，不再调用铸造模型。
+    if isinstance(raw.get("payload"), dict):
+        try:
+            spec["payload"] = normalize_rule_payload(raw["payload"], fallback_prompt=prompt)
+        except ValueError:
+            pass
+    return spec
 
 
 MAX_COMPOSE_ADD_NODES = 10
@@ -1447,12 +1455,16 @@ def normalize_compose_plan(
     if not add_nodes and not wires:
         raise ValueError("编排结果既未添加有效积木也未生成有效连线")
 
-    return {
+    result = {
         "title": _text(raw.get("title"), 48) or "AI 编排实验",
         "summary": _text(raw.get("summary"), 200) or "已按需求自动组合并连接积木。",
         "add_nodes": add_nodes,
         "wires": wires,
     }
+    via = _text(raw.get("via"), 20)
+    if via:
+        result["via"] = via
+    return result
 
 
 def _model_selection_catalog_entry(item: dict[str, Any]) -> dict[str, Any]:
@@ -1528,6 +1540,22 @@ def compose_workshop_canvas(
             ],
             "wires": [{"from": model_ref, "fromPort": "out", "to": stage_ref, "toPort": "in"}],
         }, allowed_types=allowed_types, existing_ids=existing_ids)
+
+    # 已验收内核命中：直接实例化现成实现与接线，跳过选型/编排/铸造三次模型调用。
+    if mode == "compose" and allow_forge and "universalStageView" in allowed_types and not existing_nodes:
+        kernel = match_kernel(prompt, existing_ids)
+        if kernel is not None:
+            kernel_plan, _kernel_id = kernel
+            kernel_types = {node["type"] for node in kernel_plan["add_nodes"]}
+            try:
+                plan = normalize_compose_plan(
+                    kernel_plan, allowed_types=allowed_types | kernel_types,
+                    existing_ids=existing_ids, allow_forge=allow_forge)
+                # 同一套拓扑/必需输入校验，保证内核实例化出的实验可直接运行。
+                _check_compose_topology(plan, port_map, existing_nodes, mode, repair_orphans=True)
+                return plan
+            except ValueError:
+                pass  # 内核未通过新校验时回落到常规流程，不影响原有能力
 
     settings = get_settings()
     if not settings.llm_api_key.strip() or not settings.llm_model.strip() or settings.llm_provider.strip().lower() == "none":

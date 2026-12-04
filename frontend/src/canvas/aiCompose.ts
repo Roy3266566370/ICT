@@ -49,6 +49,8 @@ export interface ComposeRuleSpec {
   inputs: AiRuleInputPort[];
   outputs: AiRuleOutputPort[];
   controls_hint?: string[];
+  /** 已验收内核的现成实现：前端直接校验后落地，跳过铸造模型调用。 */
+  payload?: AiRuleBlockPayload;
 }
 
 export interface ComposePlanNode {

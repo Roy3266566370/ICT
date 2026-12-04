@@ -632,8 +632,14 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
             entry = {"endpoint": endpoint, "http": response.status, "error": body.get("error")}
             if endpoint == "ai-compose" and response.ok:
                 record["plan"] = {"types": [n["type"] for n in data.get("add_nodes", [])],
-                                  "wires": len(data.get("wires", []))}
+                                  "wires": len(data.get("wires", [])),
+                                  "via": data.get("via")}
             record["calls"].append(entry)
+            # 每条路径的模型调用计数：ai-compose 计划本身 1 次，每次 ai-rule-block 铸造 1 次。
+            record["model_calls"] = {
+                "compose": sum(c["endpoint"] == "ai-compose" for c in record["calls"]),
+                "forge": sum(c["endpoint"] == "ai-rule-block" for c in record["calls"]),
+            }
 
         page.on("response", track)
         try:
@@ -781,9 +787,20 @@ def run_panorama(base: str, cases: list[dict[str, Any]], phase: str, repeat: int
         for key in ("compose_ok", "applied", "first_frame_usable", "linkage_ok", "ok")
     }
     successful = [record["first_visual_s"] for record in records if record.get("ok") and record.get("first_visual_s")]
+    # 路径来源与模型调用：直接复用内核/内置应 0 次 compose+forge；现造或骨架会体现更多模型调用。
+    vias: dict[str, int] = {}
+    for record in records:
+        via = (record.get("plan") or {}).get("via") or ("forged" if (record.get("model_calls") or {}).get("forge") else "model")
+        vias[via] = vias.get(via, 0) + 1
+    model_calls = {
+        key: round(median([r.get("model_calls", {}).get(key, 0) for r in records]), 2) if records else 0
+        for key in ("compose", "forge")
+    }
     results.setdefault("panorama_runs", {})[phase] = {
         "base_url": base, "generated_at": now_iso(), "compose": records,
         "stages": stages,
+        "vias": vias,
+        "median_model_calls": model_calls,
         "success_elapsed_median_s": median(successful) if successful else None,
         "success_elapsed_max_s": max(successful) if successful else None,
     }

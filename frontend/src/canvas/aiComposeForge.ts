@@ -128,12 +128,6 @@ export async function verifyForgedNode(
   });
   if (standalone) return standalone;
   if (!variants.size) return '';
-  // 静态拦截「假参数」：已接线端口代码中从未读取，即使画面能画出来也不会随控件变化。
-  // 仅对真实沙箱执行，避免干扰注入 run 的单测。
-  if (!options.run) {
-    const unconsumed = findUnconsumedInput(payload, [...variants.keys()]);
-    if (unconsumed) return unconsumed;
-  }
   const run = options.run ?? runRuleInSandbox;
   const signature = async (portId: string | null, variant: 0 | 1): Promise<string> => {
     const { upstream, inputs } = buildUpstream(linked, variants, (id) => (id === portId ? variant : 0));
@@ -145,13 +139,35 @@ export async function verifyForgedNode(
     try {
       if (await signature(null, 0) === await signature(portId, 1)) {
         const label = payload.inputs?.find((item) => item.id === portId)?.label ?? portId;
-        return `输入端口「${label}」接入两组不同上游数据后输出完全不变，请在 code 中真实使用 inputs.${portId}`;
+        // 静态字符串检查只作诊断提示：解构读取 / inputs?.id 等合法写法无法被正则识别，
+        // 真正的硬门槛是上面两组不同上游样本的输出必须不同。
+        const hint = findUnconsumedInput(payload, [portId]);
+        return hint
+          ? `输入端口「${label}」接入两组不同上游数据后输出完全不变：${hint}`
+          : `输入端口「${label}」接入两组不同上游数据后输出完全不变，请在 code 中真实使用 inputs.${portId}`;
       }
     } catch (cause) {
       return errorMessage(cause);
     }
   }
   return '';
+}
+
+function sliderInputsOf(
+  plan: AiComposePlan, node: ComposePlanNode, options: ForgeOptions,
+): Map<string, RuleControlSpec> {
+  const sliderInputs = new Map<string, RuleControlSpec>();
+  for (const wire of plan.wires.filter((item) => item.to === node.ref)) {
+    const source = plan.add_nodes.find((item) => item.ref === wire.from);
+    const existing = options.existingNodes?.find((item) => item.id === wire.from);
+    const sliderParams = source?.type === 'slider' ? (source.params ?? {}) : existing?.sliderParams;
+    if (!sliderParams || wire.fromPort !== 'out') continue;
+    const { v = 0.3, min = 0, max = 1, step = 0.005 } = sliderParams;
+    sliderInputs.set(wire.toPort, {
+      key: wire.toPort, label: source?.label ?? existing?.title ?? wire.toPort, value: v, min, max, step,
+    });
+  }
+  return sliderInputs;
 }
 
 export async function forgeComposeRuleNodes(plan: AiComposePlan, options: ForgeOptions = {}) {
@@ -178,23 +194,36 @@ export async function forgeComposeRuleNodes(plan: AiComposePlan, options: ForgeO
       publish();
       return;
     }
+    // 已验收内核自带现成实现：跳过铸造模型，直接同款沙箱校验，命中即 ready。
+    if (spec.payload) {
+      const incomingPorts = plan.wires.filter((wire) => wire.to === node.ref).map((wire) => wire.toPort);
+      states[node.ref] = { ref: node.ref, title: spec.title, status: 'verifying', attempts: 0, payload: spec.payload };
+      publish();
+      try {
+        const failure = await verifyForgedNode(
+          { ...node, params: node.params ?? {} }, spec.payload, incomingPorts,
+          { run: options.run, sliderInputs: sliderInputsOf(plan, node, options) });
+        options.signal?.throwIfAborted();
+        if (failure) throw new Error(failure);
+        states[node.ref] = { ref: node.ref, title: spec.title, status: 'ready', attempts: 0, payload: spec.payload };
+        publish();
+        return;
+      } catch (cause) {
+        options.signal?.throwIfAborted();
+        // 内核校验失败时回落到正常铸造流程，保证可用性不劣于纯生成路径。
+        states[node.ref] = { ref: node.ref, title: spec.title, status: 'pending', attempts: 0 };
+        publish();
+      }
+    }
     const { prompt, title, summary, ...port_contract } = spec;
     const incoming = plan.wires.filter((wire) => wire.to === node.ref);
-    const sliderInputs = new Map<string, RuleControlSpec>();
+    const sliderInputs = sliderInputsOf(plan, node, options);
     const upstream_hints = incoming.slice(0, 8).map((wire) => {
       const source = plan.add_nodes.find((item) => item.ref === wire.from);
       const existing = options.existingNodes?.find((item) => item.id === wire.from);
       const kind = spec.inputs.find((port) => port.id === wire.toPort)?.kind ?? '通用数据';
       return `输入 ${wire.toPort} (${kind}) 来自「${source?.label ?? existing?.title ?? source?.type ?? wire.from}」的 ${wire.fromPort}`;
     });
-    for (const wire of incoming) {
-      const source = plan.add_nodes.find(item => item.ref === wire.from);
-      const existing = options.existingNodes?.find(item => item.id === wire.from);
-      const sliderParams = source?.type === 'slider' ? (source.params ?? {}) : existing?.sliderParams;
-      if (!sliderParams || wire.fromPort !== 'out') continue;
-      const { v = 0.3, min = 0, max = 1, step = 0.005 } = sliderParams;
-      sliderInputs.set(wire.toPort, { key: wire.toPort, label: source?.label ?? existing?.title ?? wire.toPort, value: v, min, max, step });
-    }
     let payload = states[node.ref]?.payload;
     let error = states[node.ref]?.error ?? '';
     for (let attempt = 0; attempt < 3; attempt += 1) {

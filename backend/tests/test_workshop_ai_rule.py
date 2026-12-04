@@ -755,10 +755,12 @@ def test_model_selection_rejects_builtin_without_required_mechanisms(monkeypatch
         })
 
     monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    # 画布已有节点时不走内核短路，确保测到的是“选型按能力拒绝不匹配内置块”这条路径。
     with pytest.raises(ai_rule.AiRuleUnavailable, match="attentionAB.*(机制|不能完整承担)|不能完整承担"):
         ai_rule.compose_workshop_canvas(
             "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
-            mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
+            mode="compose", catalog=catalog,
+            existing_nodes=[{"id": "old", "type": "attentionAB"}], existing_wires=[],
         )
     selection = {item["type"]: item for item in calls[0]["catalog"]}
     assert "attentionAB" in {key for key in selection}
@@ -904,3 +906,105 @@ def test_builtin_skeleton_wires_all_inputs_and_trajectory_view(monkeypatch):
     assert out_ports == {"SGD", "Momentum", "RMSProp", "Adam"}
     # 骨架已过必需输入校验，可直接应用。
     ai_rule._check_mandatory_inputs(plan, ai_rule._catalog_port_map(catalog))
+
+
+def _kernel_catalog():
+    return [
+        {"type": "aiRuleBlock", "title": "AI 规则", "badge": "创作", "inputs": [], "outputs": []},
+        {"type": "universalStageView", "title": "通用舞台", "badge": "视图",
+         "inputs": [{"id": "in", "label": "输入"}], "outputs": []},
+        {"type": "slider", "title": "滑杆", "badge": "源",
+         "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+        {"type": "textNote", "title": "便签", "badge": "注释", "inputs": [], "outputs": []},
+    ]
+
+
+def test_kernel_attention_panorama_skips_all_model_calls(monkeypatch):
+    # 命中已验收内核时不应触碰任何模型配置；数到模型调用即失败。
+    def boom(**kwargs):  # pragma: no cover - 被调用即测试失败
+        raise AssertionError("命中内核时不应调用模型")
+
+    monkeypatch.setattr(ai_rule, "complete_json", boom)
+    plan = ai_rule.compose_workshop_canvas(
+        "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
+        mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
+    )
+    core = next(node for node in plan["add_nodes"] if node["type"] == "aiRuleBlock")
+    payload = core["rule_spec"]["payload"]
+    assert payload["preferredView"] == "panels"
+    assert {port["id"] for port in payload["inputs"]} == {"scale", "heads", "mask"}
+    assert {control["key"] for control in payload["controls"]} == {"scale", "heads", "mask"}
+    wired = {(wire["to"], wire["toPort"]) for wire in plan["wires"] if wire["to"] == core["ref"]}
+    assert wired == {(core["ref"], "scale"), (core["ref"], "heads"), (core["ref"], "mask")}
+
+
+def test_kernel_tcp_panorama_skips_all_model_calls(monkeypatch):
+    monkeypatch.setattr(ai_rule, "complete_json",
+                        lambda **kwargs: (_ for _ in ()).throw(AssertionError("不应调用模型")))
+    plan = ai_rule.compose_workshop_canvas(
+        "做一个 TCP 慢启动与拥塞避免全景实验。对照两种丢包场景的窗口演化，可调整阈值。",
+        mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
+    )
+    core = next(node for node in plan["add_nodes"] if node["type"] == "aiRuleBlock")
+    payload = core["rule_spec"]["payload"]
+    assert {control["key"] for control in payload["controls"]} == {"ssthresh", "lossRtt"}
+    assert "cwnd" in payload["code"]
+
+
+def test_kernel_miss_falls_through_to_model(monkeypatch):
+    # 不相关描述不命中内核，应回到常规模型流程（这里直接让模型调用失败，验证确实走了模型）。
+    called = {"n": 0}
+
+    def fail(**kwargs):
+        called["n"] += 1
+        raise RuntimeError("模型被调用")
+
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: SimpleNamespace(
+        llm_api_key="test", llm_model="test", llm_provider="test",
+        llm_base_url="https://example.invalid/v1", llm_timeout_s=5))
+    monkeypatch.setattr(ai_rule, "complete_json", fail)
+    with pytest.raises(ai_rule.AiRuleUnavailable):
+        ai_rule.compose_workshop_canvas(
+            "搭建一个 RLC 串联交流电路谐振实验，可调节电阻、电感与电容。",
+            mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
+        )
+    assert called["n"] >= 1
+
+
+def test_kernel_optimizer_reuses_builtin_without_model_calls(monkeypatch):
+    monkeypatch.setattr(ai_rule, "complete_json",
+                        lambda **kwargs: (_ for _ in ()).throw(AssertionError("不应调用模型")))
+    catalog = _kernel_catalog() + [
+        {"type": "studyOptim", "title": "优化器更新轨迹", "badge": "变换",
+         "inputs": [{"id": n, "kind": "scalar"} for n in ("地形", "起点 x", "起点 y", "学习率", "步数")],
+         "outputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")]},
+        {"type": "studyTrajectory", "title": "四种优化器轨迹", "badge": "视图",
+         "inputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")],
+         "outputs": []},
+    ]
+    plan = ai_rule.compose_workshop_canvas(
+        "对比梯度下降与动量优化器。用相同目标、初值和步数，可调学习率。",
+        mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
+    )
+    types = [node["type"] for node in plan["add_nodes"]]
+    assert "studyOptim" in types and "studyTrajectory" in types
+    core_ref = next(node["ref"] for node in plan["add_nodes"] if node["type"] == "studyOptim")
+    assert {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core_ref} == {
+        "地形", "起点 x", "起点 y", "学习率", "步数"}
+
+
+def test_kernel_sliders_carry_real_ranges(monkeypatch):
+    # 回归：内核滑杆必须带真实 min/max/step，否则上游探针取样退化（如 heads 恒为 1）会误判联动失败。
+    monkeypatch.setattr(ai_rule, "complete_json", lambda **kwargs: None)
+    plan = ai_rule.compose_workshop_canvas(
+        "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
+        mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
+    )
+    sliders = {node["ref"]: node for node in plan["add_nodes"] if node["type"] == "slider"}
+    assert sliders
+    for node in sliders.values():
+        params = node.get("params") or {}
+        assert {"v", "min", "max", "step"} <= params.keys(), node
+    # 头数滑杆范围必须能真正取到 1 与 2 两组不同值。
+    heads = next(node for node in sliders.values() if node.get("label") == "注意力头数")
+    assert heads["params"]["min"] == 1 and heads["params"]["max"] == 2 and heads["params"]["step"] == 1

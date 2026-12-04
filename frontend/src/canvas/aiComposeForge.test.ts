@@ -211,3 +211,72 @@ test('静态检查：已接线但代码从不读取的滑杆被判为假参数',
   assert.match(failure ?? '', /从未读取 inputs\.ssthresh/);
   assert.match(failure ?? '', /阈值/);
 });
+
+test('已验收内核自带 payload：跳过铸造模型，直接校验为 ready', async () => {
+  const payload = makePayload();
+  const plan: AiComposePlan = {
+    title: '内核复用', summary: '',
+    add_nodes: [
+      { ref: 'slider', type: 'slider', params: { v: 0.2, min: 0, max: 1, step: 0.1 } },
+      { ref: 'r1', type: 'aiRuleBlock', params: {},
+        rule_spec: { ...node.rule_spec, payload } },
+    ],
+    wires: [{ from: 'slider', fromPort: 'out', to: 'r1', toPort: 'rate' }],
+  };
+  let generateCalls = 0;
+  const run: RuleCheckRunner = async (_code, input) => {
+    const upstream = input.inputs.rate as { v?: number } | undefined;
+    const rate = typeof upstream?.v === 'number' ? upstream.v : input.params.rate ?? 0.5;
+    return { result: respond(rate), elapsedMs: 1 };
+  };
+  const { states } = await forgeComposeRuleNodes(plan, {
+    generate: async () => { generateCalls += 1; return makePayload(); }, run,
+  });
+  assert.equal(states.r1?.status, 'ready', states.r1?.error);
+  assert.equal(generateCalls, 0, '命中内核时不应调用铸造模型');
+});
+
+test('内核 payload 校验失败时回落到正常铸造流程', async () => {
+  const badPayload = makePayload({ code: 'function run() { return { data: {}, frames: [] }; }' });
+  const plan: AiComposePlan = {
+    title: '内核回落', summary: '',
+    add_nodes: [
+      { ref: 'slider', type: 'slider', params: { v: 0.2, min: 0, max: 1, step: 0.1 } },
+      { ref: 'r1', type: 'aiRuleBlock', params: {},
+        rule_spec: { ...node.rule_spec, payload: badPayload } },
+    ],
+    wires: [{ from: 'slider', fromPort: 'out', to: 'r1', toPort: 'rate' }],
+  };
+  let generateCalls = 0;
+  const run: RuleCheckRunner = async (code, input) => {
+    if (code.includes('frames: []')) return { result: { data: {}, frames: [] }, elapsedMs: 1 };
+    const upstream = input.inputs.rate as { v?: number } | undefined;
+    const rate = typeof upstream?.v === 'number' ? upstream.v : input.params.rate ?? 0.5;
+    return { result: respond(rate), elapsedMs: 1 };
+  };
+  const { states } = await forgeComposeRuleNodes(plan, {
+    generate: async () => {
+      generateCalls += 1;
+      return makePayload({ code: 'function run() { return good(); }' });
+    }, run,
+  });
+  assert.equal(states.r1?.status, 'ready', states.r1?.error);
+  assert.ok(generateCalls >= 1, '内核失效时应回落调用铸造');
+});
+
+test('解构读取输入的规则通过，忽略输入的规则被拦截（动态硬门槛，不靠正则）', async () => {
+  // 解构/可选链等合法写法静态正则认不出，但只要真实消费上游数据、双样本输出不同，就应放行。
+  const destructured = makePayload({
+    code: 'function run({ inputs }) { const { rate } = inputs; return { data: {}, frames: [] }; }',
+  });
+  const runDestructured: RuleCheckRunner = async (_code, input) => {
+    const rate = (input.inputs.rate as { v?: number } | undefined)?.v ?? input.params.rate ?? 0.5;
+    return { result: respond(rate), elapsedMs: 1 };
+  };
+  assert.equal(await verifyForgedNode(node, destructured, ['rate'], { run: runDestructured }), '');
+  const ignored = makePayload({ code: 'function run() { return { data: {}, frames: [] }; }' });
+  const runIgnored: RuleCheckRunner = async () => ({ result: respond(0.5), elapsedMs: 1 });
+  const failure = await verifyForgedNode(node, ignored, ['rate'], { run: runIgnored });
+  // 忽略输入必然被拦；可能是独立 controls 扰动先拦，也可能是双样本比对拦，两种都说明“输入未被真实消费”。
+  assert.match(failure, /输出无任何变化|输出完全不变/);
+});
