@@ -855,3 +855,52 @@ def test_compose_falls_back_to_forged_skeleton_when_model_never_complies(monkeyp
     # 每个滑杆都连到对应的命名输入口。
     connected = {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core["ref"]}
     assert connected == {"scale", "heads", "mask"}
+
+
+def test_builtin_skeleton_wires_all_inputs_and_trajectory_view(monkeypatch):
+    # 选型正确锁定 studyOptim，但编排模型两次都不按要求接线；兜底骨架必须补齐五口输入并接轨迹视图。
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    calls = []
+
+    def fake_complete(**kwargs):
+        calls.append(json.loads(kwargs["messages"][1]["content"]))
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{
+                    "name": "优化器对照",
+                    "requirement": "对比梯度下降与动量，用相同目标、初值和步数，可调学习率",
+                    "catalog_type": "studyOptim",
+                }],
+                "support_types": ["slider", "studyTrajectory"],
+            })
+            return
+        raise ValueError("「优化器对照」(studyOptim) 缺少必需输入：地形、起点 x；这些标量口必须逐一接线")
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    catalog = [
+        {"type": "studyOptim", "title": "优化器更新轨迹", "badge": "变换",
+         "inputs": [{"id": n, "kind": "scalar"} for n in ("地形", "起点 x", "起点 y", "学习率", "步数")],
+         "outputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")]},
+        {"type": "studyTrajectory", "title": "四种优化器轨迹", "badge": "视图",
+         "inputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")],
+         "outputs": []},
+        {"type": "slider", "title": "滑杆", "badge": "源",
+         "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+    ]
+    plan = ai_rule.compose_workshop_canvas(
+        "对比梯度下降与动量优化器。用相同目标、初值和步数，可调学习率。",
+        mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
+    )
+    types = [node["type"] for node in plan["add_nodes"]]
+    assert "studyOptim" in types and "studyTrajectory" in types
+    core_ref = next(node["ref"] for node in plan["add_nodes"] if node["type"] == "studyOptim")
+    wired = {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core_ref}
+    assert wired == {"地形", "起点 x", "起点 y", "学习率", "步数"}
+    view_ref = next(node["ref"] for node in plan["add_nodes"] if node["type"] == "studyTrajectory")
+    out_ports = {(wire["fromPort"]) for wire in plan["wires"]
+                 if wire["from"] == core_ref and wire["to"] == view_ref}
+    assert out_ports == {"SGD", "Momentum", "RMSProp", "Adam"}
+    # 骨架已过必需输入校验，可直接应用。
+    ai_rule._check_mandatory_inputs(plan, ai_rule._catalog_port_map(catalog))

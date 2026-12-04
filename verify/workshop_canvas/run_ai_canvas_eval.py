@@ -707,19 +707,34 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
                   .map(n=>n.textContent);
                 return [cells.join('|'), named.join('|'), lines.join('|'), ticks.join('|')].join('||');
             }"""
+            # 参数联动常在演化后段才体现在曲线上（如 TCP 的 ssthresh 只改后续帧），
+            # 先把时间轴推到末帧再比较，避免在首帧误判"滑杆无变化"。
+            timeline = stage.locator('input[aria-label="时间轴位置"]')
+            if timeline.count():
+                try:
+                    timeline.first.press("End")
+                    page.wait_for_timeout(450)
+                except PlaywrightTimeout:
+                    pass
             probes = []
             for slider in stage.locator("input[type=range]:visible:not([disabled])").all()[:8]:
-                label = slider.get_attribute("aria-label") or ""
-                if re.search("播放|帧进度|时间轴|时间进度", label):
+                try:
+                    label = slider.get_attribute("aria-label") or ""
+                    if re.search("播放|帧进度|时间轴|时间进度", label):
+                        continue
+                    initial = stage.evaluate(numbers)
+                    current = slider.input_value()
+                    slider.press("End" if current != slider.get_attribute("max") else "Home")
+                    page.wait_for_timeout(450)
+                    changed = bool(initial and slider.input_value() != current and stage.evaluate(numbers) != initial)
+                    probes.append({"label": label, "changed": changed})
+                    slider.fill(current)
+                    page.wait_for_timeout(200)
+                except PlaywrightTimeout:
+                    # 滑杆在拖拽触发重渲染后可能被替换为新的元素句柄；跳过该控件而非判整单失败。
+                    probes.append({"label": slider.get_attribute("aria-label") or "", "changed": False,
+                                   "error": "slider_unstable"})
                     continue
-                initial = stage.evaluate(numbers)
-                current = slider.input_value()
-                slider.press("End" if current != slider.get_attribute("max") else "Home")
-                page.wait_for_timeout(450)
-                changed = bool(initial and slider.input_value() != current and stage.evaluate(numbers) != initial)
-                probes.append({"label": label, "changed": changed})
-                slider.fill(current)
-                page.wait_for_timeout(200)
             record["probes"] = probes
             record["linkage_ok"] = bool(probes) and any(p["changed"] for p in probes)
             record["ok"] = bool(record["applied"] and record["first_frame_usable"]

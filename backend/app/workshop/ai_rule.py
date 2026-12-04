@@ -1051,6 +1051,28 @@ BUILTIN_STAGE_SOURCE = {
     "attentionAB": "out", "optimizerArena": "out",
 }
 
+#: 内置多输入核心在骨架兜底时必须逐口接线的标量滑杆：(端口, 标签, 初值, 最小, 最大, 步长)。
+BUILTIN_INPUT_DEFAULTS: dict[str, tuple[tuple[str, str, float, float, float, float], ...]] = {
+    "studyOptim": (
+        ("地形", "地形（碗 / 鞍点 / 山谷）", 0, 0, 2, 1),
+        ("起点 x", "起点 x", -1.5, -5, 5, 0.05),
+        ("起点 y", "起点 y", 1.5, -5, 5, 0.05),
+        ("学习率", "学习率", 0.05, 0.001, 1, 0.001),
+        ("步数", "步数", 60, 0, 200, 1),
+    ),
+    "optimizerArena": (("in", "步数", 60, 0, 200, 1),),
+    "attentionAB": (("in", "dₖ", 16, 2, 64, 1),),
+}
+
+#: 内置核心在骨架兜底时使用的观测视图及需要逐口连线的输出端口。
+BUILTIN_SINK_VIEW: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
+    # 核心 → (视图类型, ((核心输出端口, 视图输入端口), ...))
+    "studyOptim": ("studyTrajectory", (("SGD", "SGD"), ("Momentum", "Momentum"),
+                                      ("RMSProp", "RMSProp"), ("Adam", "Adam"))),
+    "optimizerArena": ("universalStageView", (("out", "in"),)),
+    "attentionAB": ("universalStageView", (("out", "in"),)),
+}
+
 
 def _build_forge_skeleton(model: dict[str, str], ref: str, text: str) -> dict[str, Any]:
     """当模型拒绝/忘记现造必需核心时，确定性地补一个可运行的 aiRuleBlock 骨架。
@@ -1112,9 +1134,26 @@ def _forge_skeleton_plan(models: list[dict[str, str]], existing_ids: set[str], t
                 stage_ref += "_"
             used.update({ref, stage_ref})
             add_nodes.append({"ref": ref, "type": model["catalog_type"], "label": model["name"]})
-            add_nodes.append({"ref": stage_ref, "type": "universalStageView", "label": f"{model['name']} 展示"})
-            out_port = BUILTIN_STAGE_SOURCE.get(model["catalog_type"], "out")
-            wires.append({"from": ref, "fromPort": out_port, "to": stage_ref, "toPort": "in"})
+            # 内置多输入核心必须补齐标量输入口，并把全部输出接到观测视图，否则仪器态空转。
+            sink = BUILTIN_SINK_VIEW.get(model["catalog_type"])
+            if sink:
+                view_type, port_pairs = sink
+                add_nodes.append({"ref": stage_ref, "type": view_type, "label": f"{model['name']} 展示"})
+                for from_port, to_port in port_pairs:
+                    wires.append({"from": ref, "fromPort": from_port, "to": stage_ref, "toPort": to_port})
+            else:
+                add_nodes.append({"ref": stage_ref, "type": "universalStageView", "label": f"{model['name']} 展示"})
+                out_port = BUILTIN_STAGE_SOURCE.get(model["catalog_type"], "out")
+                wires.append({"from": ref, "fromPort": out_port, "to": stage_ref, "toPort": "in"})
+            for input_index, (key, label, value, lo, hi, step) in enumerate(
+                    BUILTIN_INPUT_DEFAULTS.get(model["catalog_type"], ())):
+                slider_ref = f"{ref}Src{input_index}"
+                while slider_ref in used:
+                    slider_ref += "_"
+                used.add(slider_ref)
+                add_nodes.append({"ref": slider_ref, "type": "slider", "label": label,
+                                  "params": {"v": value, "min": lo, "max": hi, "step": step}})
+                wires.append({"from": slider_ref, "fromPort": "out", "to": ref, "toPort": key})
             continue
         if not allow_forge:
             return None
@@ -1702,9 +1741,15 @@ def compose_workshop_canvas(
         if models and allow_forge and mode == "compose" and "Connection" not in kind and "Connect" not in kind:
             skeleton = _forge_skeleton_plan(models, existing_ids, prompt, allow_forge)
             if skeleton is not None:
+                # 骨架可能用到通用目录里没被选中的视图类型（如 studyTrajectory）；这些由后端生成，可信。
+                skeleton_types = {node["type"] for node in skeleton["add_nodes"]}
                 try:
-                    return normalize_compose_plan(skeleton, allowed_types=allowed_types | {"textNote"},
-                                                  existing_ids=existing_ids, allow_forge=allow_forge)
+                    plan = normalize_compose_plan(
+                        skeleton, allowed_types=allowed_types | skeleton_types,
+                        existing_ids=existing_ids, allow_forge=allow_forge)
+                    # 骨架是"正确形状"的兜底，仍要过同一条拓扑/必需输入校验，避免把不可运行的实验交给前端。
+                    _check_compose_topology(plan, port_map, existing_nodes, mode, repair_orphans=True)
+                    return plan
                 except ValueError:
                     pass
         raise AiRuleUnavailable(f"AI 编排实验失败：{message}") from exc
