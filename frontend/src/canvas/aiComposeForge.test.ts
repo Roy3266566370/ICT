@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { forgeComposeRuleNodes, upstreamProbeSamples, verifyForgedNode } from './aiComposeForge.ts';
+import { findUnconsumedInput, forgeComposeRuleNodes, upstreamProbeSamples, verifyForgedNode } from './aiComposeForge.ts';
 import type { RuleCheckRunner } from './aiRuleVerify.ts';
 import type { AiComposePlan } from './aiCompose.ts';
 import type { AiRuleBlockPayload } from './aiRuleBlock.ts';
@@ -59,6 +59,32 @@ test('第二关：真实消费上游数据的积木通过', async () => {
     return { result: respond(rate), elapsedMs: 1 };
   };
   assert.equal(await verifyForgedNode(node, makePayload(), ['rate'], { run: useUpstream }), '');
+});
+
+test('Transformer 连线用头数滑杆和开关的实际取值校验', async () => {
+  const inputs = [
+    { id: 'head', label: '注意力头数', kind: 'scalar' as const },
+    { id: 'mask', label: '因果掩码开关', kind: 'scalar' as const },
+  ];
+  const plan: AiComposePlan = {
+    title: 'Transformer',
+    summary: '',
+    add_nodes: [
+      { ref: 'heads', type: 'slider', params: { v: 1, min: 1, max: 8, step: 1 } },
+      { ref: 'mask', type: 'slider', params: { v: 1, min: 0, max: 1, step: 1 } },
+      { ...node, rule_spec: { ...node.rule_spec, inputs } },
+    ],
+    wires: inputs.map(port => ({ from: port.id === 'head' ? 'heads' : 'mask',
+      fromPort: 'out', to: node.ref, toPort: port.id })),
+  };
+  const run: RuleCheckRunner = async (_code, input) => {
+    const head = input.inputs.head as { v: number } | undefined;
+    const mask = input.inputs.mask as { v: number } | undefined;
+    const heads = Math.max(1, Math.round(head?.v ?? 1));
+    return { result: respond(heads + Number(Boolean(mask?.v ?? 1)) + input.params.rate!), elapsedMs: 1 };
+  };
+  const { states } = await forgeComposeRuleNodes(plan, { generate: async () => makePayload(), run });
+  assert.equal(states.r1?.status, 'ready', states.r1?.error);
 });
 
 test('铸造队列：有限并发 2，逐块状态推进到通过', async () => {
@@ -126,4 +152,62 @@ test('多轮增量：ref 与 rule_spec 未变化的已通过积木直接复用�
   assert.equal(calls, 2);
   assert.equal(second.states.r1?.status, 'ready');
   assert.equal(second.states.r2?.status, 'ready');
+});
+
+
+test('滑杆上限不在步长网格时使用实际可达的替代值', () => {
+  const samples = upstreamProbeSamples({ id: 'rate', label: '速率', kind: 'scalar' },
+    { key: 'rate', label: '速率', value: 0.5, min: 0.5, max: 2.2, step: 0.5 });
+  assert.deepEqual(samples, [{ kind: 'scalar', v: 0.5 }, { kind: 'scalar', v: 2 }]);
+});
+
+
+test('失败方块单独重试时保留已经通过的方块', async () => {
+  const plan: AiComposePlan = {
+    title: '分块重试', summary: '', wires: [], add_nodes: [
+      { ...node, rule_spec: { ...node.rule_spec!, title: '已通过积木', inputs: [] } },
+      { ...node, ref: 'retry', rule_spec: { ...node.rule_spec!, title: '待重试积木', inputs: [] } },
+    ],
+  };
+  const run: RuleCheckRunner = async (_code, input) => ({ result: respond(input.params.rate ?? 0.5), elapsedMs: 1 });
+  const first = await forgeComposeRuleNodes(plan, {
+    run,
+    generate: async ({ prompt }) => {
+      if (prompt.startsWith('待重试积木')) throw new Error('模型超时');
+      return makePayload();
+    },
+  });
+  assert.equal(first.states.r1?.status, 'ready');
+  assert.equal(first.states.retry?.status, 'error');
+  assert.equal(first.states.retry?.attempts, 3);
+  const retried: string[] = [];
+  const second = await forgeComposeRuleNodes(plan, {
+    run, onlyRef: 'retry', previous: first.states,
+    generate: async ({ prompt }) => { retried.push(prompt); return makePayload(); },
+  });
+  assert.equal(retried.length, 1);
+  assert.match(retried[0]!, /^待重试积木/);
+  assert.equal(second.states.r1, first.states.r1);
+  assert.equal(second.states.retry?.status, 'ready');
+  assert.equal(second.forgedPayloads.size, 2);
+});
+
+test('静态检查：已接线但代码从不读取的滑杆被判为假参数', () => {
+  const reads = makePayload({
+    inputs: [{ id: 'ssthresh', label: '阈值', kind: 'scalar' }],
+    code: "function run({ inputs }) { const s = inputs.ssthresh?.v ?? 8; return { data: {}, frames: [] }; }",
+  });
+  assert.equal(findUnconsumedInput(reads, ['ssthresh']), null);
+  const viaParams = makePayload({
+    inputs: [{ id: 'ssthresh', label: '阈值', kind: 'scalar' }],
+    code: "function run({ params }) { return { data: {}, frames: [] }; }".replace('params }', 'params }) { const _ = params.ssthresh; '),
+  });
+  assert.equal(findUnconsumedInput(viaParams, ['ssthresh']), null);
+  const fake = makePayload({
+    inputs: [{ id: 'ssthresh', label: '阈值', kind: 'scalar' }],
+    code: "function run() { const ssthresh = 8; return { data: {}, frames: [] }; }",
+  });
+  const failure = findUnconsumedInput(fake, ['ssthresh']);
+  assert.match(failure ?? '', /从未读取 inputs\.ssthresh/);
+  assert.match(failure ?? '', /阈值/);
 });

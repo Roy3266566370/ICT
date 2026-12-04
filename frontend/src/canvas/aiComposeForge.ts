@@ -1,9 +1,9 @@
-import { verifyAiRulePayload, type RuleCheckRunner } from './aiRuleVerify.ts';
+import { assertFrameQuality, probeForControl, ruleOutputSignature, verifyAiRulePayload, type RuleCheckRunner } from './aiRuleVerify.ts';
 import type { AiComposePlan, ComposeExistingNode, ComposePlanNode } from './aiCompose.ts';
 import { defaultAiRuleParams, type AiRuleBlockPayload, type AiRuleInputPort } from './aiRuleBlock.ts';
 import { serializeUpstreamValue } from './aiRulePorts.ts';
 import { runRuleInSandbox } from './ruleSandbox.ts';
-import type { PortValue } from './types.ts';
+import type { PortValue, RuleControlSpec } from './types.ts';
 
 export interface ForgeNodeState {
   ref: string;
@@ -35,14 +35,26 @@ interface ForgeOptions {
 
 export function withForgeContract(payload: AiRuleBlockPayload, spec: NonNullable<ComposePlanNode['rule_spec']>): AiRuleBlockPayload {
   return { ...payload, inputs: spec.inputs, outputs: spec.outputs,
+    ...(spec.preferredView === 'panels' ? { preferredView: spec.preferredView } : {}),
     namedOut: spec.outputs.some((port) => port.id === 'out' && port.kind !== 'customFrames') };
 }
 
 /** 为一组上游端口构造两份明显不同的样本，用于验真积木是否真实消费上游数据。 */
-export function upstreamProbeSamples(port: AiRuleInputPort): [PortValue, PortValue] | null {
+export function upstreamProbeSamples(port: AiRuleInputPort, control?: RuleControlSpec): [PortValue, PortValue] | null {
   switch (port.kind) {
-    case 'scalar':
-      return [{ kind: 'scalar', v: 0.2 }, { kind: 'scalar', v: 0.8 }];
+    case 'scalar': {
+      if (!control) return [{ kind: 'scalar', v: 0.2 }, { kind: 'scalar', v: 0.8 }];
+      const { min, max, step } = control;
+      if (!control.options?.length && min !== undefined && max !== undefined && step && step > 0) {
+        const last = Math.max(0, Math.floor((max - min) / step + 1e-9));
+        if (last === 0) return null;
+        const index = Math.max(0, Math.min(last, Math.round((control.value - min) / step)));
+        const alternate = index === 0 ? last : 0;
+        return [{ kind: 'scalar', v: min + index * step }, { kind: 'scalar', v: min + alternate * step }];
+      }
+      const alternate = probeForControl(control, control.value);
+      return alternate === null ? null : [{ kind: 'scalar', v: control.value }, { kind: 'scalar', v: alternate }];
+    }
     case 'series':
       return [
         { kind: 'series', title: '样本 A', labels: ['1', '2', '3'], values: [1, 2, 3] },
@@ -81,18 +93,34 @@ function buildUpstream(
   return { upstream, inputs };
 }
 
+/** 静态检测：已接线的标量端口是否在代码中被真正读取（inputs.<id> 或 params.<id>）。 */
+export function findUnconsumedInput(payload: AiRuleBlockPayload, linkedPortIds: readonly string[]): string | null {
+  const escaped = (id: string) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const id of linkedPortIds) {
+    const port = payload.inputs?.find((item) => item.id === id);
+    if (!port || port.kind !== 'scalar') continue;
+    const readInput = new RegExp(`inputs\\s*(?:\\.\\s*${escaped(id)}\\b|\\[\\s*['"\\\`]${escaped(id)}['"\\\`]\\s*\\])`);
+    const readParam = new RegExp(`params\\s*(?:\\.\\s*${escaped(id)}\\b|\\[\\s*['"\\\`]${escaped(id)}['"\\\`]\\s*\\])`);
+    if (!readInput.test(payload.code) && !readParam.test(payload.code)) {
+      return `输入端口「${port.label ?? id}」已接线，但代码从未读取 inputs.${id}（或 params.${id}），滑杆无法改变结果`;
+    }
+  }
+  return null;
+}
+
 export async function verifyForgedNode(
   node: ComposePlanNode,
   payload: AiRuleBlockPayload,
   linkedPorts: readonly string[],
-  options: { run?: RuleCheckRunner } = {},
+  options: { run?: RuleCheckRunner; sliderInputs?: ReadonlyMap<string, RuleControlSpec> } = {},
 ): Promise<string> {
   const params = { ...defaultAiRuleParams(payload), ...node.params };
   const text = node.text ?? payload.defaultText ?? '';
   const linked = (payload.inputs ?? []).filter((port) => linkedPorts.includes(port.id));
   const variants = new Map<string, [PortValue, PortValue]>();
   for (const port of linked) {
-    const pair = upstreamProbeSamples(port);
+    const pair = upstreamProbeSamples(port, options.sliderInputs?.get(port.id)
+      ?? payload.controls.find(control => control.key === port.id));
     if (pair) variants.set(port.id, pair);
   }
   const standalone = await verifyAiRulePayload(payload, params, text, [], {}, {
@@ -100,11 +128,18 @@ export async function verifyForgedNode(
   });
   if (standalone) return standalone;
   if (!variants.size) return '';
+  // 静态拦截「假参数」：已接线端口代码中从未读取，即使画面能画出来也不会随控件变化。
+  // 仅对真实沙箱执行，避免干扰注入 run 的单测。
+  if (!options.run) {
+    const unconsumed = findUnconsumedInput(payload, [...variants.keys()]);
+    if (unconsumed) return unconsumed;
+  }
   const run = options.run ?? runRuleInSandbox;
   const signature = async (portId: string | null, variant: 0 | 1): Promise<string> => {
     const { upstream, inputs } = buildUpstream(linked, variants, (id) => (id === portId ? variant : 0));
     const { result } = await run(payload.code, { text, params, upstream, inputs }, { strictFinite: true });
-    return JSON.stringify([result.data, result.frames]);
+    if (payload.preferredView === 'panels') assertFrameQuality(payload, result);
+    return ruleOutputSignature(payload, result);
   };
   for (const portId of variants.keys()) {
     try {
@@ -145,12 +180,21 @@ export async function forgeComposeRuleNodes(plan: AiComposePlan, options: ForgeO
     }
     const { prompt, title, summary, ...port_contract } = spec;
     const incoming = plan.wires.filter((wire) => wire.to === node.ref);
+    const sliderInputs = new Map<string, RuleControlSpec>();
     const upstream_hints = incoming.slice(0, 8).map((wire) => {
       const source = plan.add_nodes.find((item) => item.ref === wire.from);
       const existing = options.existingNodes?.find((item) => item.id === wire.from);
       const kind = spec.inputs.find((port) => port.id === wire.toPort)?.kind ?? '通用数据';
       return `输入 ${wire.toPort} (${kind}) 来自「${source?.label ?? existing?.title ?? source?.type ?? wire.from}」的 ${wire.fromPort}`;
     });
+    for (const wire of incoming) {
+      const source = plan.add_nodes.find(item => item.ref === wire.from);
+      const existing = options.existingNodes?.find(item => item.id === wire.from);
+      const sliderParams = source?.type === 'slider' ? (source.params ?? {}) : existing?.sliderParams;
+      if (!sliderParams || wire.fromPort !== 'out') continue;
+      const { v = 0.3, min = 0, max = 1, step = 0.005 } = sliderParams;
+      sliderInputs.set(wire.toPort, { key: wire.toPort, label: source?.label ?? existing?.title ?? wire.toPort, value: v, min, max, step });
+    }
     let payload = states[node.ref]?.payload;
     let error = states[node.ref]?.error ?? '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -169,7 +213,7 @@ export async function forgeComposeRuleNodes(plan: AiComposePlan, options: ForgeO
         states[node.ref] = { ref: node.ref, title, status: 'verifying', attempts, payload };
         publish();
         const failure = await verifyForgedNode(node, payload, incoming.map((wire) => wire.toPort),
-          options.run ? { run: options.run } : {});
+          { run: options.run, sliderInputs });
         options.signal?.throwIfAborted();
         if (failure) throw new Error(failure);
         states[node.ref] = { ref: node.ref, title, status: 'ready', attempts, payload };

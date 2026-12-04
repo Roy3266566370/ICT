@@ -1038,6 +1038,99 @@ INTERACTIVE_TYPES = {
     "springOsc", "projectile", "pendulum", "rotor",
 }
 
+#: 需求点名这些机制时，现造核心必须至少提供两个独立标量滑杆来驱动对照。
+_PANORAMA_DRIVER_KEYS = {
+    "scaled_attention_ab": ("scale", "缩放系数", 0.5, 2, 0.5, 1),
+    "head_split": ("heads", "注意力头数", 1, 2, 1, 1),
+    "causal_mask": ("mask", "因果掩码", 0, 1, 1, 0),
+    "optimizer_compare": ("lr", "学习率", 0.001, 1, 0.001, 0.05),
+}
+
+#: 内置核心接通用舞台时优先使用的输出端口。
+BUILTIN_STAGE_SOURCE = {
+    "attentionAB": "out", "optimizerArena": "out",
+}
+
+
+def _build_forge_skeleton(model: dict[str, str], ref: str, text: str) -> dict[str, Any]:
+    """当模型拒绝/忘记现造必需核心时，确定性地补一个可运行的 aiRuleBlock 骨架。
+
+    生成 note(说明) + core(现造) + 两个标量滑杆 + universalStageView，并连成可直接应用的拓扑。
+    核心 rule_spec 的 prompt 会带上机制要求与用户原始描述，交给铸造阶段补全代码。
+    """
+    name = model["name"]
+    mechanisms = _required_mechanisms(f"{name} {model['requirement']} {text}")
+    drivers: list[tuple[str, str, float, float, float, float]] = []
+    for mechanism in ("scaled_attention_ab", "head_split", "causal_mask", "optimizer_compare"):
+        if mechanism in mechanisms:
+            drivers.append(_PANORAMA_DRIVER_KEYS[mechanism])  # type: ignore[arg-type]
+    if not drivers:
+        drivers = [("x", "输入", 0, 2, 0.5, 1), ("scale", "缩放系数", 0.5, 2, 0.5, 1)]
+    drivers = drivers[:4]
+    inputs = [{"id": key, "label": label, "kind": "scalar"} for key, label, *_ in drivers]
+    stage_ref = f"{ref}View"
+    note_ref = f"{ref}Note"
+    nodes: list[dict[str, Any]] = [
+        {"ref": note_ref, "type": "textNote",
+         "text": f"探究目标：用同一组输入对照「{name}」的机制，并用滑杆验证数值联动。"},
+        {"ref": ref, "type": "aiRuleBlock", "label": name, "rule_spec": {
+            "prompt": f"用同一组输入对照「{name}」的机制。{model['requirement']}",
+            "title": name, "summary": model["requirement"][:120],
+            "preferredView": "panels", "inputs": inputs,
+            "outputs": [{"id": "out", "label": "对照面板", "kind": "customFrames"}],
+            "controls_hint": [label for _, label, *_ in drivers],
+        }},
+        {"ref": stage_ref, "type": "universalStageView"},
+    ]
+    wires: list[dict[str, str]] = [{"from": ref, "fromPort": "out", "to": stage_ref, "toPort": "in"}]
+    for index, (key, _label, _min, _max, _step, value) in enumerate(drivers):
+        slider_ref = f"{ref}Src{index}"
+        nodes.append({"ref": slider_ref, "type": "slider",
+                      "params": {"v": value, "min": _min, "max": _max, "step": _step}})
+        wires.append({"from": slider_ref, "fromPort": "out", "to": ref, "toPort": key})
+    return {"title": name, "summary": model["requirement"][:200], "add_nodes": nodes, "wires": wires}
+
+
+def _forge_skeleton_plan(models: list[dict[str, str]], existing_ids: set[str], text: str,
+                         allow_forge: bool) -> dict[str, Any] | None:
+    """为全部必需核心各生成一块骨架；存在精确现有积木/内置类型时保留原类型。"""
+    if not models:
+        return None
+    add_nodes: list[dict[str, Any]] = []
+    wires: list[dict[str, str]] = []
+    used: set[str] = set(existing_ids)
+    for index, model in enumerate(models):
+        # 已明确匹配到现有积木或支持该机制的内置类型时，直接复用，不现造。
+        if model["existing_id"]:
+            continue
+        if model["catalog_type"]:
+            ref = model["catalog_type"]
+            stage_ref = f"view{index}"
+            while ref in used:
+                ref += "_"
+            while stage_ref in used:
+                stage_ref += "_"
+            used.update({ref, stage_ref})
+            add_nodes.append({"ref": ref, "type": model["catalog_type"], "label": model["name"]})
+            add_nodes.append({"ref": stage_ref, "type": "universalStageView", "label": f"{model['name']} 展示"})
+            out_port = BUILTIN_STAGE_SOURCE.get(model["catalog_type"], "out")
+            wires.append({"from": ref, "fromPort": out_port, "to": stage_ref, "toPort": "in"})
+            continue
+        if not allow_forge:
+            return None
+        ref = f"core{index}"
+        while ref in used:
+            ref += "_"
+        used.add(ref)
+        skeleton = _build_forge_skeleton(model, ref, text)
+        add_nodes.extend(skeleton["add_nodes"])
+        wires.extend(skeleton["wires"])
+    if not add_nodes:
+        return None
+    return {"title": models[0]["name"] if len(models) == 1 else "AI 对照实验",
+            "summary": "按必需机制组合核心并连接独立控件与通用舞台。",
+            "add_nodes": add_nodes, "wires": wires}
+
 
 def _catalog_port_map(catalog: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """从完整目录提炼类型级端口/徽章信息，供拓扑自检使用。"""
@@ -1076,6 +1169,9 @@ MANDATORY_WIRED_INPUTS: dict[str, tuple[str, ...]] = {
     "studyTrajectory": ("SGD", "Momentum"),
 }
 
+#: 只产曲线/矩阵、本身不是视图的核心；必须至少接一个下游视图，否则仪器态没有可画的主图。
+MANDATORY_VIEW_SINK = {"studyOptim": "studyTrajectory"}
+
 
 def _check_mandatory_inputs(plan: dict[str, Any], port_map: dict[str, dict[str, Any]]) -> None:
     added_types = {node["ref"]: node["type"] for node in plan["add_nodes"]}
@@ -1092,6 +1188,21 @@ def _check_mandatory_inputs(plan: dict[str, Any], port_map: dict[str, dict[str, 
             raise ValueError(
                 f"「{label}」({node_type}) 缺少必需输入：{'、'.join(missing)}；"
                 "这些标量口必须逐一接线（固定值可用默认参数滑杆），否则整块不会求值"
+            )
+    # 计算核心必须把结果接到可观测的视图，否则仪器态没有主图可画（空舞台）。
+    for ref, node_type in added_types.items():
+        sink = MANDATORY_VIEW_SINK.get(node_type)
+        if not sink:
+            continue
+        outgoing = [wire for wire in plan["wires"] if wire["from"] == ref]
+        sink_ref = next((wire["to"] for wire in outgoing
+                         if added_types.get(wire["to"]) == sink), None)
+        if sink_ref is None:
+            label = next((node.get("label") for node in plan["add_nodes"]
+                          if node["ref"] == ref and node.get("label")), node_type)
+            raise ValueError(
+                f"「{label}」({node_type}) 的结果没有接到观测视图；请把输出连到 {sink} 等视图，"
+                "否则仪器态没有可显示的主图"
             )
 
 
@@ -1586,6 +1697,16 @@ def compose_workshop_canvas(
             message = detail["msg"].removeprefix("Value error, ")[:300]
         else:
             message = str(exc).splitlines()[0][:300] if str(exc) else kind
+        # 末次兜底：模型多次不守规矩（错配内置块/忘记现造）时，确定性现造骨架而非整单失败。
+        # 仅在校验类失败且已识别出必需核心、允许现造时启用；网络/超时仍如实报错。
+        if models and allow_forge and mode == "compose" and "Connection" not in kind and "Connect" not in kind:
+            skeleton = _forge_skeleton_plan(models, existing_ids, prompt, allow_forge)
+            if skeleton is not None:
+                try:
+                    return normalize_compose_plan(skeleton, allowed_types=allowed_types | {"textNote"},
+                                                  existing_ids=existing_ids, allow_forge=allow_forge)
+                except ValueError:
+                    pass
         raise AiRuleUnavailable(f"AI 编排实验失败：{message}") from exc
     if normalized is None:
         raise AiRuleUnavailable("AI 编排实验失败：模型未返回有效编排方案")

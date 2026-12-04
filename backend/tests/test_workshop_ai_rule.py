@@ -789,11 +789,69 @@ def test_optimizer_requires_all_five_wired_inputs():
                "wires": [{"from": "lr", "fromPort": "out", "to": "run", "toPort": "学习率"}]}
     with pytest.raises(ValueError, match="缺少必需输入.*地形"):
         ai_rule._check_mandatory_inputs(partial, port_map)
+    # 五路输入齐全但仍未接任何视图：整块算得出却没有主图，应拦下。
     sliders = {f"s{i}": port for i, port in enumerate(["地形", "起点 x", "起点 y", "学习率", "步数"])}
-    complete = {
+    no_view = {
         "add_nodes": [{"ref": "run", "type": "studyOptim"}]
         + [{"ref": ref, "type": "slider"} for ref in sliders],
         "wires": [{"from": ref, "fromPort": "out", "to": "run", "toPort": port}
                   for ref, port in sliders.items()],
     }
+    with pytest.raises(ValueError, match="没有接到观测视图"):
+        ai_rule._check_mandatory_inputs(no_view, port_map)
+    complete = {
+        "add_nodes": no_view["add_nodes"] + [{"ref": "view", "type": "studyTrajectory"}],
+        "wires": no_view["wires"] + [
+            {"from": "run", "fromPort": "SGD", "to": "view", "toPort": "SGD"},
+            {"from": "run", "fromPort": "SGD", "to": "view", "toPort": "Momentum"},
+        ],
+    }
     ai_rule._check_mandatory_inputs(complete, port_map)
+
+
+def test_compose_falls_back_to_forged_skeleton_when_model_never_complies(monkeypatch):
+    # 选型正确要求“现造”，但编排模型两次都不照做；末次应确定性补现造骨架而非整单失败。
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+    calls = []
+
+    def fake_complete(**kwargs):
+        calls.append(json.loads(kwargs["messages"][1]["content"]))
+        if len(calls) == 1:
+            kwargs["validator"]({
+                "models": [{
+                    "name": "缩放点积注意力",
+                    "requirement": "对比缩放前后权重，并可切换头数和因果掩码",
+                    "catalog_type": None,
+                }],
+                "support_types": ["slider", "universalStageView"],
+            })
+            return
+        # 编排模型始终不现造，持续用不匹配的实现。
+        raise ValueError("目录缺少「缩放点积注意力」；必须现造 aiRuleBlock，不能使用其他实验替代")
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    catalog = [
+        {"type": "attentionAB", "title": "Attention · 缩放 A/B", "badge": "实验",
+         "inputs": [{"id": "in", "label": "dₖ", "kind": "scalar"}],
+         "outputs": [{"id": "out", "label": "缩放熵", "kind": "scalar"}]},
+        {"type": "slider", "title": "滑杆", "badge": "源",
+         "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+        {"type": "universalStageView", "title": "通用舞台", "badge": "视图",
+         "inputs": [{"id": "in", "label": "输入"}], "outputs": []},
+    ]
+    plan = ai_rule.compose_workshop_canvas(
+        "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
+        mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
+    )
+    types = [node["type"] for node in plan["add_nodes"]]
+    assert "aiRuleBlock" in types and "universalStageView" in types
+    core = next(node for node in plan["add_nodes"] if node["type"] == "aiRuleBlock")
+    assert core["rule_spec"]["preferredView"] == "panels"
+    assert {port["id"] for port in core["rule_spec"]["inputs"]} == {"scale", "heads", "mask"}
+    sliders = [node for node in plan["add_nodes"] if node["type"] == "slider"]
+    assert len(sliders) == 3
+    # 每个滑杆都连到对应的命名输入口。
+    connected = {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core["ref"]}
+    assert connected == {"scale", "heads", "mask"}
