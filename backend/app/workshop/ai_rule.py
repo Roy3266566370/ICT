@@ -1193,6 +1193,11 @@ def _check_compose_topology(
                 )
         badge = port_map.get(node_type, {}).get("badge", "")
         if (badge == "视图" or node_type in VIEW_NODE_TYPES) and not incoming:
+            # 末次重试兜底：模型常多塞一个没接线的“对比舞台”，直接剔除比整单失败更可用。
+            if repair_orphans:
+                plan["add_nodes"] = [item for item in plan["add_nodes"] if item["ref"] != ref]
+                plan["wires"] = [wire for wire in plan["wires"] if wire["from"] != ref and wire["to"] != ref]
+                continue
             raise ValueError(f"视图积木「{label}」没有接入任何数据，请连接数据源或移除这个空视图")
 
     _check_mandatory_inputs(plan, port_map)

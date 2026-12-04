@@ -602,6 +602,37 @@ def test_compose_topology_repairs_orphan_slider_on_final_attempt():
     assert [node["ref"] for node in plan["add_nodes"]] == ["osc", "view"]
 
 
+def test_compose_topology_drops_extra_unwired_view_on_final_attempt():
+    # 模型常多塞一个没接线的“对比舞台”；末次重试应剔除它，而不是让整单编排失败。
+    port_map = {
+        "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
+        "studyOptim": {"badge": "变换", "inputs": [
+            {"id": "地形", "kind": "scalar"}, {"id": "起点 x", "kind": "scalar"},
+            {"id": "起点 y", "kind": "scalar"}, {"id": "学习率", "kind": "scalar"},
+            {"id": "步数", "kind": "scalar"},
+        ], "outputs": [{"id": "SGD", "kind": "tensor2d"}]},
+        "studyTrajectory": {"badge": "视图", "inputs": [
+            {"id": "SGD", "kind": "tensor2d"}, {"id": "Momentum", "kind": "tensor2d"},
+        ], "outputs": []},
+        "universalStageView": {"badge": "视图", "inputs": [{"id": "in", "kind": ""}], "outputs": []},
+    }
+    ports = ["地形", "起点 x", "起点 y", "学习率", "步数"]
+    plan = {
+        "add_nodes": [{"ref": "run", "type": "studyOptim"},
+                      *[{"ref": f"s{i}", "type": "slider"} for i in range(len(ports))],
+                      {"ref": "view", "type": "studyTrajectory"},
+                      {"ref": "extra", "type": "universalStageView"}],
+        "wires": [{"from": f"s{i}", "fromPort": "out", "to": "run", "toPort": port}
+                  for i, port in enumerate(ports)]
+        + [{"from": "run", "fromPort": "SGD", "to": "view", "toPort": "SGD"},
+           {"from": "run", "fromPort": "SGD", "to": "view", "toPort": "Momentum"}],
+    }
+    ai_rule._check_compose_topology(plan, port_map, [], "compose", repair_orphans=True)
+    refs = [node["ref"] for node in plan["add_nodes"]]
+    assert "extra" not in refs and "view" in refs and "run" in refs
+    assert not any(wire["from"] == "extra" or wire["to"] == "extra" for wire in plan["wires"])
+
+
 def test_compose_incremental_skips_strict_model_binding(monkeypatch):
     settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
                                llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
