@@ -29,6 +29,10 @@ coverage/
 # Local user data, uploads, credentials and diagnostic output.
 /backend/data/
 /verify/*
+!/verify/workshop_canvas/
+/verify/workshop_canvas/*
+!/verify/workshop_canvas/run_ai_canvas_eval.py
+!/verify/workshop_canvas/TEST_PROBLEMS.json
 !/verify/living-flowchart-accuracy.py
 !/verify/living-flowchart-accuracy-report.json
 !/verify/manual-integrals-2026-11-13/

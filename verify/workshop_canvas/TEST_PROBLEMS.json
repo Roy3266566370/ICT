@@ -1,0 +1,294 @@
+{
+  "schema": "wanxiang.workshop_canvas_eval_problems.v1",
+  "difficulty_benchmark": "考研（数学一/数学二/计算机408）与大学理工/经管常规平时作业难度",
+  "lab_408_problems": [
+    {
+      "id": "DS-01",
+      "subject": "algorithm",
+      "topic": "二叉树遍历重建（考研408高频）",
+      "text": "已知一棵二叉树的先序遍历序列为 A B D E C F G，中序遍历序列为 D B E A F C G，求该二叉树的后序遍历序列。",
+      "expected_keywords": ["D", "E", "B", "F", "G", "C", "A"],
+      "expected_exact_hint": "D E B F G C A"
+    },
+    {
+      "id": "DS-02",
+      "subject": "algorithm",
+      "topic": "KMP 模式匹配 next 数组（考研408高频）",
+      "text": "求模式串 ababaab 的 KMP 算法 next 数组（下标从 1 开始）。",
+      "expected_keywords": ["0", "1", "1", "2", "3", "4", "2"],
+      "expected_exact_hint": "0, 1, 1, 2, 3, 4, 2"
+    },
+    {
+      "id": "DS-03",
+      "subject": "algorithm",
+      "topic": "有向带权图 Dijkstra 最短路径",
+      "text": "有向带权图顶点为 A,B,C,D,E，边权为 A->B:4, A->C:2, B->C:1, C->B:1, B->D:5, C->D:8, C->E:10, D->E:2，求从源点 A 出发用 Dijkstra 算法到各顶点的最短路径长度。",
+      "expected_keywords": ["0", "3", "2", "8", "10"],
+      "expected_exact_hint": "A:0, B:3, C:2, D:8, E:10"
+    },
+    {
+      "id": "DS-04",
+      "subject": "algorithm",
+      "topic": "快速排序第一趟划分与排序过程",
+      "text": "对关键字序列 [49, 38, 65, 97, 76, 13, 27, 49] 以第一个元素为枢轴进行升序快速排序，给出排序过程与最终结果。",
+      "expected_keywords": ["13", "27", "38", "49", "65", "76", "97"],
+      "expected_exact_hint": "[13, 27, 38, 49, 49, 65, 76, 97]"
+    },
+    {
+      "id": "CO-01",
+      "subject": "computer_organization",
+      "topic": "IEEE 754 单精度浮点数编码（考研408必考）",
+      "text": "将十进制数 -13.625 转换为 IEEE 754 单精度（32位）浮点数，给出其十六进制机器码。",
+      "expected_keywords": ["C15A0000"],
+      "expected_exact_hint": "0xC15A0000"
+    },
+    {
+      "id": "CO-02",
+      "subject": "computer_organization",
+      "topic": "组相联 Cache 地址结构与总容量（考研408高频）",
+      "text": "某计算机按字节编址，主存地址为 32 位，Cache 数据区容量为 32KB，主存块大小为 64B，采用 4 路组相联映射。求主存地址中标记（Tag）、组号（Index）和块内地址（Offset）各占多少位。",
+      "expected_keywords": ["19", "7", "6"],
+      "expected_exact_hint": "Tag=19位, Index=7位, Offset=6位"
+    },
+    {
+      "id": "CO-03",
+      "subject": "computer_organization",
+      "topic": "CPU 执行时间与 CPI/主频性能计算",
+      "text": "某程序包含 10^8 条指令，运行在主频为 2GHz、平均 CPI 为 2.5 的 CPU 上。若改进后主频提升至 2.5GHz 且平均 CPI 降为 2.0，求改进前后的 CPU 执行时间及加速比。",
+      "expected_keywords": ["0.125", "0.08", "1.5625"],
+      "expected_exact_hint": "改进前 0.125s，改进后 0.08s，加速比 1.5625"
+    },
+    {
+      "id": "CO-04",
+      "subject": "computer_organization",
+      "topic": "8 位补码加减运算与溢出判定",
+      "text": "机器字长 8 位，采用补码表示，已知 x = +75，y = +60，计算 x + y 的补码结果并判断是否发生溢出。",
+      "expected_keywords": ["溢出"],
+      "expected_exact_hint": "10000111，发生正溢出（OF=1）"
+    },
+    {
+      "id": "OS-01",
+      "subject": "operating_system",
+      "topic": "进程调度 SJF / FCFS 周转时间（考研408高频）",
+      "text": "有 4 个进程 P1,P2,P3,P4，到达时间分别为 0,1,2,3，服务时间分别为 8,4,9,5，采用非抢占式短作业优先（SJF）调度算法，求平均周转时间和平均带权周转时间。",
+      "expected_keywords": ["13", "13.0"],
+      "expected_exact_hint": "完成顺序 P1(8)->P2(12)->P4(17)->P3(26)，周转 8,11,14,24，平均 14.25（按执行内核核对过程）"
+    },
+    {
+      "id": "OS-02",
+      "subject": "operating_system",
+      "topic": "页面置换算法 LRU 缺页率（考研408必考）",
+      "text": "某进程分配 3 个物理页框，初始为空，页面访问序列为 7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2，采用 LRU 页面置换算法，求缺页次数和缺页率。",
+      "expected_keywords": ["9"],
+      "expected_exact_hint": "缺页 9 次，缺页率 9/13 ≈ 69.23%"
+    },
+    {
+      "id": "OS-03",
+      "subject": "operating_system",
+      "topic": "银行家算法安全性检查（考研408高频）",
+      "text": "系统有 3 类资源 A,B,C，当前可用向量 Available=(3,3,2)。5 个进程 P0..P4 的 Max 分别为 (7,5,3),(3,2,2),(9,0,2),(2,2,2),(4,3,3)，Allocation 分别为 (0,1,0),(2,0,0),(3,0,2),(2,1,1),(0,0,2)。用银行家算法判断系统是否处于安全状态并给出一个安全序列。",
+      "expected_keywords": ["安全", "P1", "P3"],
+      "expected_exact_hint": "安全状态，如 P1->P3->P4->P0->P2"
+    },
+    {
+      "id": "OS-04",
+      "subject": "operating_system",
+      "topic": "磁盘调度 SSTF 寻道长度",
+      "text": "磁盘磁头当前位于 53 号柱面，等待访问的柱面请求队列为 98, 183, 37, 122, 14, 124, 65, 67，采用最短寻道时间优先（SSTF）算法，求总移动磁道数。",
+      "expected_keywords": ["236"],
+      "expected_exact_hint": "总寻道长度 236 磁道"
+    },
+    {
+      "id": "CN-01",
+      "subject": "computer_network",
+      "topic": "CIDR 子网划分与主机地址范围（考研408必考）",
+      "text": "给定 IPv4 地址块 192.168.10.0/24，需均匀划分为 4 个子网，求每个子网的子网掩码、网络地址、广播地址和可用主机数。",
+      "expected_keywords": ["255.255.255.192", "62", "/26"],
+      "expected_exact_hint": "掩码 /26 (255.255.255.192)，每子网 62 个可用主机"
+    },
+    {
+      "id": "CN-02",
+      "subject": "computer_network",
+      "topic": "CRC 循环冗余校验码生成",
+      "text": "待发送二进制数据为 101101，采用 CRC 生成多项式 G(x)=x^3+x+1（即 1011），求冗余校验位（FCS）和最终发送的比特串。",
+      "expected_keywords": ["101101"],
+      "expected_exact_hint": "余数 111，发送序列 101101111（脚本用 Python 独立按模2除法核对）"
+    },
+    {
+      "id": "CN-03",
+      "subject": "computer_network",
+      "topic": "GBN 滑动窗口协议最大发送窗口与信道利用率",
+      "text": "某信道采用后退 N 帧（GBN）协议，帧序号采用 4 位二进制编码，发送一帧耗时 1ms，往返传播时延 RTT 为 19ms，忽略确认帧发送时间。求最大发送窗口大小和最高信道利用率。",
+      "expected_keywords": ["15", "75"],
+      "expected_exact_hint": "最大发送窗口 2^4-1=15，利用率 15/(1+19)=75%"
+    },
+    {
+      "id": "CN-04",
+      "subject": "computer_network",
+      "topic": "TCP 拥塞控制 cwnd 多轮次演化（考研408高频）",
+      "text": "TCP 连接初始拥塞窗口 cwnd=1 MSS，慢开始门限 ssthresh=8 MSS。假设第 1 至第 6 轮次均正常收到确认，第 6 轮次后发生超时重传，求前 8 个轮次的 cwnd 变化过程。",
+      "expected_keywords": ["1", "2", "4", "8", "9"],
+      "expected_exact_hint": "慢开始 1->2->4->8，拥塞避免 9->10，超时后 ssthresh=5, cwnd=1"
+    }
+  ],
+  "lab_408_boundary_blocked": [
+    {
+      "id": "BLK-01",
+      "subject": "computer_organization",
+      "topic": "故意缺关键条件：缺 Cache 容量与相联度",
+      "text": "某计算机主存地址 32 位，块大小 64B，求 Cache 标记字段占多少位。",
+      "expect_blocked": true
+    },
+    {
+      "id": "BLK-02",
+      "subject": "operating_system",
+      "topic": "故意缺关键条件：缺服务时间",
+      "text": "有 3 个进程 P1,P2,P3 分别在 0,2,4 时刻到达，采用短作业优先调度，求平均周转时间。",
+      "expect_blocked": true
+    }
+  ],
+  "ai_compose_prompts": [
+    {
+      "id": "CMP-01",
+      "discipline": "线性代数（考研数一）",
+      "prompt": "搭建一个 2x2 矩阵线性变换与特征值交互实验：可调节矩阵元素，观察单位圆/单位正方形在变换下的形变、行列式面积缩放比例以及特征方向。"
+    },
+    {
+      "id": "CMP-02",
+      "discipline": "微积分（考研数一/数二）",
+      "prompt": "搭建一个函数导数与定积分直观对比实验：输入函数 f(x)=sin(x) 或二次函数，可调节切点位置和积分上下限，动态观察切线斜率与曲线下面积。"
+    },
+    {
+      "id": "CMP-03",
+      "discipline": "大学物理（力学与振动）",
+      "prompt": "搭建一个带阻尼的弹簧振子简谐振动实验：可调节质量 m、劲度系数 k 与阻尼系数 c，对比欠阻尼、临界阻尼与过阻尼的位移-时间演化曲线。"
+    },
+    {
+      "id": "CMP-04",
+      "discipline": "大学物理（电磁与电路）",
+      "prompt": "搭建一个 RLC 串联交流电路谐振实验：可调节电阻 R、电感 L、电容 C 与激励频率 f，实时计算总阻抗、谐振频率与电流幅频特性。"
+    },
+    {
+      "id": "CMP-05",
+      "discipline": "人工智能（深度学习）",
+      "prompt": "搭建一个梯度下降优化过程实验：可调节学习率 lr 与初始位置，观察二次损失函数下学习率过小、合适与过大震荡发散的迭代轨迹。"
+    },
+    {
+      "id": "CMP-06",
+      "discipline": "商业财务分析",
+      "prompt": "搭建一个 SaaS 订阅业务财务敏感性模型：可调节客单价 ARPU、月流失率 churn、获客成本 CAC 与毛利率，实时计算客户生命周期价值 LTV、LTV/CAC 比值与回本周期。"
+    },
+    {
+      "id": "CMP-PAN-ATTENTION",
+      "discipline": "人工智能（Transformer）",
+      "prompt": "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。"
+    },
+    {
+      "id": "CMP-PAN-OPTIMIZER",
+      "discipline": "人工智能（优化器）",
+      "prompt": "对比梯度下降与动量优化器。用相同目标、初值和步数，可调学习率。"
+    },
+    {
+      "id": "CMP-PAN-TCP",
+      "discipline": "计算机网络（TCP）",
+      "prompt": "做一个 TCP 慢启动与拥塞避免全景实验。对照两种丢包场景的窗口演化，可调整阈值。"
+    }
+  ],
+  "ai_rule_block_problems": [
+    {
+      "id": "RULE-01",
+      "discipline": "考研概率论",
+      "prompt": "创建一个计算正态分布概率密度与标准化 Z 分数的计算方块：输入变量 x（默认 1.5）、均值 mu（默认 0）、标准差 sigma（默认 1，大于 0），输出标准化 z=(x-mu)/sigma 以及密度 pdf=exp(-0.5*z^2)/(sigma*sqrt(2*pi))。",
+      "test_cases": [
+        {"inputs": {"x": 1.5, "mu": 0, "sigma": 1}, "expected": {"z": 1.5, "pdf": 0.12951759566589174}},
+        {"inputs": {"x": 85, "mu": 70, "sigma": 10}, "expected": {"z": 1.5, "pdf": 0.012951759566589174}}
+      ],
+      "tolerance": 1e-3
+    },
+    {
+      "id": "RULE-02",
+      "discipline": "大学物理（狭义相对论）",
+      "prompt": "创建一个狭义相对论洛伦兹因子与时间膨胀计算方块：输入速度比 beta=v/c（范围 0 到 0.99，默认 0.6）与固有时 tau（默认 10 秒），输出洛伦兹因子 gamma=1/sqrt(1-beta^2) 与观测时间 dilated_t=gamma*tau。",
+      "test_cases": [
+        {"inputs": {"beta": 0.6, "tau": 10}, "expected": {"gamma": 1.25, "dilated_t": 12.5}},
+        {"inputs": {"beta": 0.8, "tau": 6}, "expected": {"gamma": 1.6666666667, "dilated_t": 10.0}}
+      ],
+      "tolerance": 1e-3
+    },
+    {
+      "id": "RULE-03",
+      "discipline": "考研408计算机网络（香农公式）",
+      "prompt": "创建一个香农信道容量计算方块：输入信道带宽 B_khz（单位 kHz，默认 4）和信噪比 snr_db（单位 dB，默认 30），先换算线性信噪比 snr=10^(snr_db/10)，输出极限比特率 capacity_kbps=B_khz*log2(1+snr)。",
+      "test_cases": [
+        {"inputs": {"B_khz": 4, "snr_db": 30}, "expected": {"capacity_kbps": 39.868913}},
+        {"inputs": {"B_khz": 3, "snr_db": 20}, "expected": {"capacity_kbps": 19.97464}}
+      ],
+      "tolerance": 0.05
+    },
+    {
+      "id": "RULE-04",
+      "discipline": "财务管理（净现值 NPV）",
+      "prompt": "创建一个三年期项目净现值 NPV 计算方块：输入初始投资 invest（默认 1000）、年贴现率 rate（小数如 0.1）、第1至第3年现金流 cf1（默认 400）、cf2（默认 500）、cf3（默认 600），输出 npv = -invest + cf1/(1+rate) + cf2/(1+rate)^2 + cf3/(1+rate)^3。",
+      "test_cases": [
+        {"inputs": {"invest": 1000, "rate": 0.1, "cf1": 400, "cf2": 500, "cf3": 600}, "expected": {"npv": 227.648384673178}},
+        {"inputs": {"invest": 1000, "rate": 0.08, "cf1": 300, "cf2": 400, "cf3": 500}, "expected": {"npv": 17.630593556519}}
+      ],
+      "tolerance": 0.05
+    }
+  ],
+  "ai_rule_fuse_cases": [
+    {
+      "id": "FUSE-01",
+      "discipline": "大学物理（牛顿第二定律与功）",
+      "user_prompt": "将质量 m、加速度 a、位移 s 计算合力 F=m*a 与做功 W=F*s 的串联积木融合为一个力学做功计算方块",
+      "nodes_summary": [
+        {"id": "n1", "type": "formula", "label": "合力计算", "expr": "F = m * a"},
+        {"id": "n2", "type": "formula", "label": "功计算", "expr": "W = F * s"}
+      ],
+      "wires_summary": [{"from": "n1.F", "to": "n2.F"}],
+      "external_ports": {
+        "inputs": [{"name": "m", "type": "number"}, {"name": "a", "type": "number"}, {"name": "s", "type": "number"}],
+        "outputs": [{"name": "F", "type": "number"}, {"name": "W", "type": "number"}]
+      },
+      "equivalence_cases": [
+        {"inputs": {"m": 2, "a": 3, "s": 5}, "expected": {"F": 6, "W": 30}},
+        {"inputs": {"m": 4.5, "a": 2, "s": 10}, "expected": {"F": 9, "W": 90}}
+      ]
+    },
+    {
+      "id": "FUSE-02",
+      "discipline": "商业财务（本量利盈亏平衡）",
+      "user_prompt": "将单价 price、销量 qty、单位变动成本 unit_cost、固定成本 fixed_cost 计算总营收 revenue=price*qty 与净利润 profit=revenue-unit_cost*qty-fixed_cost 的积木融合为单块",
+      "nodes_summary": [
+        {"id": "n1", "type": "formula", "label": "营收计算", "expr": "revenue = price * qty"},
+        {"id": "n2", "type": "formula", "label": "利润计算", "expr": "profit = revenue - unit_cost * qty - fixed_cost"}
+      ],
+      "wires_summary": [{"from": "n1.revenue", "to": "n2.revenue"}],
+      "external_ports": {
+        "inputs": [
+          {"name": "price", "type": "number"},
+          {"name": "qty", "type": "number"},
+          {"name": "unit_cost", "type": "number"},
+          {"name": "fixed_cost", "type": "number"}
+        ],
+        "outputs": [{"name": "revenue", "type": "number"}, {"name": "profit", "type": "number"}]
+      },
+      "equivalence_cases": [
+        {"inputs": {"price": 120, "qty": 500, "unit_cost": 70, "fixed_cost": 15000}, "expected": {"revenue": 60000, "profit": 10000}},
+        {"inputs": {"price": 95, "qty": 200, "unit_cost": 60, "fixed_cost": 10000}, "expected": {"revenue": 19000, "profit": -3000}}
+      ]
+    }
+  ],
+  "business_paste_tables": [
+    {
+      "id": "PASTE-01",
+      "title": "季度区域营收与毛利汇总（TSV 粘贴测试）",
+      "tsv": "季度\t华东营收(万)\t华南营收(万)\t研发费用(万)\t毛利率(%)\n2025Q1\t420\t310\t110\t62.5\n2025Q2\t485\t345\t118\t64.0\n2025Q3\t530\t390\t125\t65.2\n2025Q4\t610\t440\t132\t66.8"
+    },
+    {
+      "id": "PASTE-02",
+      "title": "年度渠道投放 ROI 对比（TSV 粘贴测试）",
+      "tsv": "渠道\t投放预算(万)\t获客数\t客单价(元)\t转化率(%)\n搜索广告\t80\t1600\t980\t4.2\n内容种草\t60\t1500\t860\t3.8\n老客裂变\t25\t1250\t920\t9.5\n线下展会\t120\t900\t1650\t2.6"
+    }
+  ]
+}
