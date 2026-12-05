@@ -91,6 +91,70 @@ def test_matrix_order_page_compares_rotation_and_scaling_without_neighbour_hint(
     assert any(p["input_values"]["t"] == 0 and p["metrics"]["order_gap"] == 0 for p in probes)
 
 
+@pytest.mark.parametrize(("title", "body", "expected"), [
+    ("01 · 矩阵乘向量", "拿输入坐标去组合矩阵的各列。", "linalg_matrix_transform"),
+    ("01 · 矩阵乘矩阵", "相乘是两次动作接成一次。", "linalg_transform_order"),
+    ("01 · 矩阵加法", "同一个输入 v，两条路各走一次，结果再叠起来。", "linalg_matrix_addition"),
+    ("02 · 奇异值分解", "单位圆经过旋转、缩放和再次旋转。", "linalg_svd_steps"),
+    ("03 · 行列式", "绝对值是面积倍率，符号反映定向。", "linalg_determinant"),
+    ("03 · 维度与秩", "秩 = 输出实际张成的维度。", None),
+    ("01 · 特征向量", "矩阵 A = [[2, 1], [1, 2]] 作用在向量上，哪些方向不变？", None),
+    ("04 · 条件数", "求逆会放大误差。行列式非零也不一定稳定。", None),
+    ("04 · 换基关系", "不同的矩阵描述同一个动作。特征值、行列式、秩不变。", None),
+    ("目录", "矩阵乘矩阵、矩阵加法、奇异值分解、行列式、求逆。", None),
+])
+def test_matrix_deck_routes_by_page_topic(title, body, expected):
+    context = {"page_title": title, "page_text": body, "material_title": "用空间视角理解矩阵运算"}
+    hint = {"recipe_id": "linalg_matrix_transform", "discipline": "linear_algebra"}
+    decision = route_page_recipe(context, deck_hint=hint)
+    assert (decision.recipe.id if decision.recipe else None) == expected
+
+
+def test_unfocused_matrix_cache_is_refreshed_without_discarding_other_experiments(monkeypatch, tmp_path):
+    from app.ppt_ai import page_lab
+
+    monkeypatch.setattr(page_lab, "CACHE_DIR", tmp_path)
+    material = "mat_old_matrix"
+    cache = tmp_path / material
+    cache.mkdir()
+    (cache / "p1.json").write_text('{"version":"ppt-ai.page-lab.3","recipe_id":"linalg_matrix_transform"}')
+    (cache / "p2.json").write_text('{"version":"ppt-ai.page-lab.3","recipe_id":"linalg_svd_steps"}')
+    assert page_lab.load_cached_lab(material, 1) is None
+    assert page_lab.load_cached_lab(material, 2)["recipe_id"] == "linalg_svd_steps"
+
+    current = {"version": page_lab.PAGE_LAB_VERSION, "recipe_id": "linalg_matrix_transform"}
+    page_lab.save_cached_lab(material, 1, current)
+    assert page_lab.load_cached_lab(material, 1) == current
+
+
+def test_deck_title_and_nearby_page_do_not_supply_a_missing_topic():
+    from app.ppt_ai.page_lab import page_lab_cache_matches
+
+    context = {
+        "page_no": 2,
+        "material_title": "正态分布与累积概率：normal distribution Gaussian",
+        "page_title": "另一个案例",
+        "page_text": "提醒：并非每种数据都应该假设服从正态分布。",
+    }
+    hint = {"recipe_id": "prob_normal_distribution", "discipline": "probability"}
+    assert route_page_recipe(context, deck_hint=hint).recipe is None
+    assert not page_lab_cache_matches({"recipe_id": "prob_normal_distribution"}, context, "mat_weak_topic")
+
+
+@pytest.mark.parametrize("text", [
+    "平抛运动：初速度为 10 m/s，离地高度 5 m，求物体的位置。",
+    "抛体运动：初速度 v0 = 36 km/h，发射角 30°，求水平射程。",
+])
+def test_projectile_template_does_not_assume_unsupported_launch_or_units(text):
+    assert route_page_recipe({"page_title": text, "page_text": text}).recipe is None
+
+
+def test_double_integral_does_not_use_the_single_variable_template():
+    context = {"page_title": "Double integral on a rectangle",
+               "page_text": "Integrate x^2 + y over a rectangle using a rectangular grid."}
+    assert route_page_recipe(context).recipe is None
+
+
 @pytest.mark.parametrize("spec", RECIPE_CATALOG, ids=lambda s: s.id)
 def test_every_recipe_passes_sandbox_view_ast_and_math_recheck(spec):
     context = {

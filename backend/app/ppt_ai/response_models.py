@@ -32,13 +32,24 @@ class Timeline(BaseModel):
     stops: list[TimelineStop] = Field(min_length=2, max_length=12)
 
 
-class PageLabPayload(ProgramPayload):
-    title: StrictStr
-    summary: StrictStr
-    params: list[PageLabParameter] = Field(min_length=1, max_length=6)
-    timeline: Timeline
+class PageLabPayload(JsonObject):
+    page_status: Literal['ready', 'navigation', 'insufficient'] = 'ready'
+    program: StrictStr | None = Field(default=None, min_length=1)
+    title: StrictStr | None = None
+    summary: StrictStr | None = None
+    params: list[PageLabParameter] | None = Field(default=None, min_length=1, max_length=6)
+    timeline: Timeline | None = None
     public_params: list[StrictStr] = Field(default_factory=list)
     explain: list[StrictStr] = Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def check_experiment(self):
+        if self.page_status == 'ready':
+            required = ('program', 'title', 'summary', 'params', 'timeline')
+            missing = [name for name in required if getattr(self, name) is None]
+            if missing:
+                raise ValueError('实验缺少必填字段：' + ', '.join(missing))
+        return self
 
 
 class PlanPayload(JsonObject):

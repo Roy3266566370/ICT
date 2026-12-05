@@ -6,6 +6,8 @@ import math
 import re
 from typing import Any, Mapping
 
+from sympy import Poly, Pow, Rational, Symbol, lambdify
+
 from ..labs.expr import FUNCTIONS, ExprError, parse_expression, safe_float
 
 
@@ -19,6 +21,24 @@ def _clip(text: str, limit: int) -> str:
 
 
 _METRIC_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
+_MAX_GRID_SIDE = 50
+
+
+def _normalize_midpoint_grid(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise MathRecheckError("midpoint_grid 必须是对象")
+    nx, ny = raw.get("nx"), raw.get("ny")
+    if not all(isinstance(name, str) and _METRIC_KEY.fullmatch(name) and name not in {"t", "step"} for name in (nx, ny)) or nx == ny:
+        raise MathRecheckError("midpoint_grid 的 nx、ny 必须绑定两个不同的网格参数")
+    grid: dict[str, Any] = {"nx": nx, "ny": ny}
+    for key in ("x_bounds", "y_bounds"):
+        bounds = raw.get(key)
+        if (not isinstance(bounds, list) or len(bounds) != 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and -1e6 <= v <= 1e6 for v in bounds)
+                or bounds[0] >= bounds[1]):
+            raise MathRecheckError(f"midpoint_grid.{key} 必须是两个递增的有限数值")
+        grid[key] = list(bounds)
+    return grid
 
 
 def normalize_math_checks(raw: Any, *, tolerant: bool = False) -> list[dict[str, Any]]:
@@ -53,13 +73,23 @@ def normalize_math_checks(raw: Any, *, tolerant: bool = False) -> list[dict[str,
                 tolerance = 1e-6
             else:
                 raise MathRecheckError("math_checks.tolerance 必须是 0~1 的有限正数")
-        seen.add(key)
-        checks.append({
+        check = {
             "key": key,
             "formula": formula,
             "source": _clip(str(item.get("source") or ""), 240),
             "tolerance": float(tolerance),
-        })
+        }
+        if "midpoint_grid" in item:
+            try:
+                if key == "exact_value" or any("midpoint_grid" in previous for previous in checks):
+                    raise MathRecheckError("每个实验只支持一个矩形网格核验，exact_value 保留给解析积分")
+                check["midpoint_grid"] = _normalize_midpoint_grid(item["midpoint_grid"])
+            except MathRecheckError:
+                if not tolerant:
+                    raise
+                continue
+        seen.add(key)
+        checks.append(check)
     return checks
 
 
@@ -159,6 +189,47 @@ def source_expression_check(source_context: Mapping[str, Any], params: list[dict
     }
 
 
+def _midpoint_evaluator(formula: str, grid: Mapping[str, Any]):
+    expression = parse_expression(formula, variables=("x", "y"))
+    symbols = {symbol.name: symbol for symbol in expression.free_symbols}
+    integrand = lambdify([symbols.get(name, name) for name in ("x", "y")], expression, modules="math", dummify=True)
+    x0, x1 = grid["x_bounds"]
+    y0, y1 = grid["y_bounds"]
+
+    def evaluate(inputs: Mapping[str, Any]) -> float | None:
+        nx, ny = inputs[grid["nx"]], inputs[grid["ny"]]
+        if not all(isinstance(n, (int, float)) and not isinstance(n, bool)
+                   and 1 <= n <= _MAX_GRID_SIDE and n == int(n) for n in (nx, ny)):
+            return None
+        dx, dy = (x1 - x0) / nx, (y1 - y0) / ny
+        try:
+            estimate = dx * dy * math.fsum(
+                integrand(x0 + (i + 0.5) * dx, y0 + (j + 0.5) * dy)
+                for i in range(int(nx)) for j in range(int(ny))
+            )
+        except (ArithmeticError, TypeError, ValueError):
+            return None
+        return estimate if math.isfinite(estimate) else None
+
+    return evaluate
+
+
+def _polynomial_exact_check(check: Mapping[str, Any]) -> dict[str, Any] | None:
+    expression = parse_expression(check["formula"], variables=("x", "y"))
+    x, y = (Symbol(name, real=True) for name in ("x", "y"))
+    if not expression.is_polynomial(x, y) or any(
+        power.exp.is_Integer is not True or not 0 <= power.exp <= 12 for power in expression.atoms(Pow)
+    ):
+        return None
+    grid = check["midpoint_grid"]
+    x0, x1 = (Rational(str(n)) for n in grid["x_bounds"])
+    y0, y1 = (Rational(str(n)) for n in grid["y_bounds"])
+    exact = sum(coefficient * (x1 ** (i + 1) - x0 ** (i + 1)) / (i + 1)
+                * (y1 ** (j + 1) - y0 ** (j + 1)) / (j + 1)
+                for (i, j), coefficient in Poly(expression, x, y).terms())
+    return {"key": "exact_value", "formula": str(exact), "source": "后端按矩形边界对多项式逐项积分", "tolerance": 1e-6}
+
+
 def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: list[dict[str, Any]]) -> dict[str, Any]:
     """用受限 SymPy 表达式对真实沙箱样本逐点重算。"""
     results: list[dict[str, Any]] = []
@@ -169,19 +240,35 @@ def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: 
     parameters = set(sample_variables) - {"t", "step"}
     covered: set[str] = set()
     try:
+        grid_check = next((check for check in math_checks if check.get("midpoint_grid")), None)
+        if grid_check is not None:
+            current_formula = grid_check["formula"]
+            exact_check = _polynomial_exact_check(grid_check)
+            if exact_check is not None:
+                math_checks = [check for check in math_checks if check["key"] != "exact_value"] + [exact_check]
         for check in math_checks:
             current_formula = check["formula"]
-            expression = parse_expression(check["formula"], variables=tuple(sample_variables))
+            grid = check.get("midpoint_grid")
+            if grid is not None:
+                evaluate_midpoints = _midpoint_evaluator(current_formula, grid)
+                used_variables = {grid["nx"], grid["ny"]}
+            else:
+                expression = parse_expression(current_formula, variables=tuple(sample_variables))
+                used_variables = {str(symbol) for symbol in expression.free_symbols}
             points: list[dict[str, Any]] = []
             matched_probes: dict[str, dict[tuple[tuple[str, float], ...], list[tuple[float, float, float]]]] = {
-                str(symbol): {} for symbol in expression.free_symbols if str(symbol) in parameters
+                name: {} for name in used_variables & parameters
             }
             check_total = check_matched = 0
             for sample in probe_samples:
                 inputs = sample.get("input_values") or {}
-                missing = sorted(str(symbol) for symbol in expression.free_symbols if str(symbol) not in inputs)
-                substitutions = {symbol: inputs[str(symbol)] for symbol in expression.free_symbols if str(symbol) in inputs}
-                expected = None if missing else safe_float(expression.subs(substitutions))
+                missing = sorted(used_variables - inputs.keys())
+                if missing:
+                    expected = None
+                elif grid is not None:
+                    expected = evaluate_midpoints(inputs)
+                else:
+                    expected = safe_float(expression.subs({symbol: inputs[str(symbol)] for symbol in expression.free_symbols}))
                 actual_raw = (sample.get("metrics") or {}).get(check["key"])
                 actual = float(actual_raw) if isinstance(actual_raw, (int, float)) and not isinstance(actual_raw, bool) and math.isfinite(float(actual_raw)) else None
                 error = abs(actual - expected) if actual is not None and expected is not None else None
@@ -225,7 +312,7 @@ def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: 
     result = {
         "mode": "metric_pointwise_recheck",
         "status": status,
-        "method": "backend:sympy-restricted-parser",
+        "method": "backend:rectangular-midpoint" if any(check.get("midpoint_grid") for check in math_checks) else "backend:sympy-restricted-parser",
         "samples_tested": len(probe_samples),
         "total_points": total_points,
         "matched_points": matched_points,

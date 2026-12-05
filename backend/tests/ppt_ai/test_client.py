@@ -67,6 +67,15 @@ def test_auth_and_rate_limit_are_classified() -> None:
     assert exc.value.kind == "rate_limit" and exc.value.retryable
 
 
+def test_page_lab_client_accepts_a_decline_without_reasking_for_code():
+    transport = FakeTransport(payload=response('{"page_status":"insufficient"}'))
+    budget = CallBudget(max_calls=3)
+    client = PPTAIClient(settings(redis_llm_cache_ttl_s=0), transport=transport)
+    result = client.generate_json("page_lab", {"page": {}}, "v1", budget)
+    assert result.data == {"page_status": "insufficient"}
+    assert budget.used_calls == 1
+
+
 def test_model_schema_is_sent_only_when_endpoint_support_is_enabled():
     generic_schema = {
         "type": "object",

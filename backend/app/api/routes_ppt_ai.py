@@ -39,9 +39,12 @@ from ..ppt_ai.response_models import PageLabParameter, Timeline
 from ..ppt_ai.page_lab import (
     MAX_PROGRAM_CHARS,
     PageLabError,
+    PageLabSourceError,
+    check_page_lab_source,
     collect_page_context,
     generate_page_lab,
     load_cached_lab,
+    page_lab_cache_matches,
     save_cached_lab,
 )
 from ..ppt_ai.generated_views import GeneratedViewError
@@ -1361,7 +1364,16 @@ def get_page_lab(
             stage = _LAB_PROGRESS.get((material.id, page_no))
             msg = _LAB_PROGRESS_MESSAGE.get((material.id, page_no), "")
         return ok(request, {"stage": stage, "message": msg})
-    return ok(request, {"lab": load_cached_lab(material.id, page_no), "model": PPTAIClient().status()})
+    cached = load_cached_lab(material.id, page_no)
+    if cached is not None:
+        try:
+            context = collect_page_context(db, material.id, page_no, material.title or "")
+            check_page_lab_source(context)
+            if not page_lab_cache_matches(cached, context, material.id):
+                cached = None
+        except PageLabError:
+            cached = None
+    return ok(request, {"lab": cached, "model": PPTAIClient().status()})
 
 
 @router.post(
@@ -1390,16 +1402,15 @@ def create_page_lab(
     try:
         report_stage(1)
         cached = None if body.force or body.revision else load_cached_lab(material.id, page_no)
-        if cached is not None and not cached.get('context_hash'):
-            # Historical files predate context fingerprints and remain viewable.
-            return ok(request, {"lab": cached, "cached": True})
         try:
             context = collect_page_context(db, material.id, page_no, material.title or "")
+            if body.revision is None:
+                check_page_lab_source(context)
         except PageLabError as exc:
             raise missing_field(str(exc), field="page_no") from exc
-        context_hash = hash_json(context)
-        if cached is not None and cached.get('context_hash') == context_hash:
+        if cached is not None and page_lab_cache_matches(cached, context, material.id):
             return ok(request, {"lab": cached, "cached": True})
+        context_hash = hash_json(context)
         enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="page_lab")
         try:
             lab = generate_page_lab(
@@ -1412,6 +1423,8 @@ def create_page_lab(
             )
         except PPTAIError as exc:
             raise model_unavailable(str(exc)) from exc
+        except PageLabSourceError as exc:
+            raise missing_field(str(exc), field="page_no") from exc
         except PageLabError as exc:
             raise model_unavailable(str(exc)) from exc
         lab['context_hash'] = context_hash
@@ -1444,11 +1457,12 @@ def create_page_lab_stream(
     cached = None if body.force or body.revision else load_cached_lab(material.id, page_no)
     try:
         context = collect_page_context(db, material.id, page_no, material.title or "")
+        if body.revision is None:
+            check_page_lab_source(context)
     except PageLabError as exc:
         lock.release()
         raise missing_field(str(exc), field="page_no") from exc
-    context_hash = hash_json(context)
-    if cached is not None and (not cached.get("context_hash") or cached.get("context_hash") == context_hash):
+    if cached is not None and page_lab_cache_matches(cached, context, material.id):
         lock.release()
 
         def _cached_stream():
@@ -1461,6 +1475,7 @@ def create_page_lab_stream(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    context_hash = hash_json(context)
     db.rollback()
     try:
         enforce_ai_rate_limit(request, session_id=ctx.session_id, scope="page_lab")

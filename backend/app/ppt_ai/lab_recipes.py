@@ -285,6 +285,62 @@ def _build_linalg_svd_program(_slots: Mapping[str, Any]) -> str:
     )
 
 
+def _build_matrix_addition_program(_slots: Mapping[str, Any]) -> str:
+    return """function render(input) {
+      var x = input.vx, y = input.vy;
+      var av = [x + y, y], bv = [x, x - y];
+      var bx = av[0] + input.t * bv[0], by = av[1] + input.t * bv[1];
+      var box = {x:34, y:32, w:364, h:364};
+      function toX(value) { return box.x + (value + 7) * box.w / 14; }
+      function toY(value) { return box.y + (7 - value) * box.h / 14; }
+      function arrow(id, from, to, label, color) {
+        return {id:id, type:'vector', box:box, x_min:-7, x_max:7, y_min:-7, y_max:7,
+          from:from, to:to, label:label, color:color};
+      }
+      function pair(v) { return '(' + v[0].toFixed(1) + ', ' + v[1].toFixed(1) + ')'; }
+      var sum = [av[0] + bv[0], av[1] + bv[1]];
+      return {version:'ppt-ai.view.1', width:720, height:420, nodes:[
+        {id:'axes', type:'axes', box:box, x_min:-7, x_max:7, y_min:-7, y_max:7, grid:true},
+        arrow('input', [0,0], [x,y], 'v', '#64748b'),
+        arrow('av', [0,0], av, 'Av', '#2563eb'),
+        arrow('bv', [0,0], bv, 'Bv', '#c4622d'),
+        arrow('translated', av, [bx,by], '', '#c4622d'),
+        arrow('sum', [0,0], [bx,by], '和', '#0f766e'),
+        {id:'title', type:'text', x:426, y:62, text:'同一个输入，分别变换'},
+        {id:'a_value', type:'text', x:426, y:117, text:'Av = ' + pair(av)},
+        {id:'b_value', type:'text', x:426, y:153, text:'Bv = ' + pair(bv)},
+        {id:'sum_value', type:'text', x:426, y:215, text:'(A+B)v = ' + pair(sum)},
+        {id:'explain', type:'text', x:426, y:261, text:'把 Bv 平移到 Av 的末端。'}
+      ], interactions:[{id:'move_input', type:'drag-handle', label:'拖 v', color:'#64748b',
+        x:toX(x), y:toY(y), xParam:'vx', yParam:'vy', snap:0.25,
+        bounds:{xMin:toX(-2), xMax:toX(2), yMin:toY(2), yMax:toY(-2)},
+        valueRange:{x:[-2,2], y:[-2,2]}}], metrics:{sum_x:sum[0], sum_y:sum[1]}};
+    }"""
+
+
+def _build_determinant_program(_slots: Mapping[str, Any]) -> str:
+    return """function render(input) {
+      var t = input.t;
+      var a = 1 + (input.a - 1) * t, b = input.b * t;
+      var c = input.c * t, d = 1 + (input.d - 1) * t;
+      var det = a*d - b*c, area = Math.abs(det);
+      var box = {x:34, y:28, w:374, h:374};
+      return {version:'ppt-ai.view.1', width:720, height:420, nodes:[
+        {id:'axes', type:'axes', box:box, x_min:-6, x_max:6, y_min:-6, y_max:6, grid:true},
+        {id:'original', type:'unit-shape', box:box, x_min:-6, x_max:6, y_min:-6, y_max:6,
+          matrix:[[1,0],[0,1]], shape:'square'},
+        {id:'image', type:'unit-shape', box:box, x_min:-6, x_max:6, y_min:-6, y_max:6,
+          matrix:[[a,b],[c,d]], shape:'square', show_area:true},
+        {id:'area', type:'text', x:440, y:100, text:'面积倍率 = ' + area.toFixed(2),
+          style:{fill:'#0f766e', fontSize:19, fontWeight:700}},
+        {id:'det', type:'text', x:440, y:145, text:'det(A) = ' + det.toFixed(2)},
+        {id:'orientation', type:'text', x:440, y:196,
+          text:area < 1e-6 ? '面积为零：方格被压平' : det < 0 ? '定向翻转' : '定向保持'},
+        {id:'explain', type:'text', x:440, y:255, text:'原方格面积为 1。'}
+      ], interactions:[], metrics:{det:det, area_scale:area}};
+    }"""
+
+
 def _build_prob_normal_program(_slots: Mapping[str, Any]) -> str:
     """以原坐标轴的截断值为输入，展示密度、标准分和左尾概率。"""
     return (
@@ -1157,7 +1213,7 @@ RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
         discipline="linear_algebra",
         default_title="变换次序：先旋转还是先拉伸",
         default_summary="拖动旋转角和横纵倍率，对照同一方格以相反次序变换后的形状与面积。",
-        keywords=("先转再拉", "先拉再转", "先旋转再拉伸", "先拉伸再旋转", "变换不交换", "矩阵乘法不满足交换律"),
+        keywords=("矩阵乘矩阵", "矩阵乘法", "matrix multiplication", "先转再拉", "先拉再转", "先旋转再拉伸", "先拉伸再旋转", "变换不交换", "矩阵乘法不满足交换律"),
         formula_hints=("交换律失效", "sr ≠ rs"),
         params_factory=_transform_order_params,
         presets=(
@@ -1201,13 +1257,59 @@ RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
         priority=25,
     ),
     RecipeSpec(
+        id="linalg_matrix_addition",
+        discipline="linear_algebra",
+        default_title="矩阵加法：分别变换再相加",
+        default_summary="移动同一个向量，观察 Av、Bv 和它们首尾相接后的结果。",
+        keywords=("矩阵加法", "矩阵相加", "matrix addition"),
+        formula_hints=(),
+        params_factory=lambda _: [
+            {"id": "vx", "label": "输入横坐标", "min": -2, "max": 2, "step": 0.25, "default": 1},
+            {"id": "vy", "label": "输入纵坐标", "min": -2, "max": 2, "step": 0.25, "default": 1.5},
+        ],
+        presets=(),
+        timeline={"duration_s": 4, "stops": [
+            {"t": 0, "label": "同一输入分别得到 Av 和 Bv"},
+            {"t": 1, "label": "首尾相接得到 (A+B)v"},
+        ]},
+        explain=("把 Bv 平移到 Av 的末端，向量和等于矩阵 A+B 作用在 v 上的结果。",),
+        math_checks=(
+            {"key": "sum_x", "formula": "2*vx+vy", "source": "(A+B)v 的横坐标", "tolerance": 1e-6},
+            {"key": "sum_y", "formula": "vx", "source": "(A+B)v 的纵坐标", "tolerance": 1e-6},
+        ),
+        program_builder=_build_matrix_addition_program,
+    ),
+    RecipeSpec(
+        id="linalg_determinant",
+        discipline="linear_algebra",
+        default_title="行列式：面积与方向",
+        default_summary="改变矩阵的两列，观察单位方格的面积、定向及面积为零时的形状。",
+        keywords=("行列式", "determinant"),
+        formula_hints=("ad-bc", "ad−bc"),
+        params_factory=lambda slots: _linalg_params(slots)[:4],
+        presets=(
+            {"id": "stretch", "label": "面积放大 6 倍", "params": {"a": 2, "b": 0, "c": 0, "d": 3}},
+            {"id": "shear", "label": "剪切：面积不变", "params": {"a": 1, "b": 1, "c": 0, "d": 1}},
+            {"id": "collapse", "label": "压到横轴：面积为零", "params": {"a": 1, "b": 0, "c": 0, "d": 0}},
+            {"id": "reflect", "label": "反射：定向翻转", "params": {"a": 1, "b": 0, "c": 0, "d": -1}},
+        ),
+        timeline={"duration_s": 4, "stops": [
+            {"t": 0, "label": "原方格面积为 1"},
+            {"t": 1, "label": "读出面积倍率和定向"},
+        ]},
+        explain=("面积倍率等于 |det(A)|，行列式的符号表示定向是否翻转。",),
+        math_checks=({"key": "det", "formula": "(1+(a-1)*t)*(1+(d-1)*t)-b*c*t*t",
+                      "source": "det(A) = ad − bc", "tolerance": 1e-6},),
+        program_builder=_build_determinant_program,
+    ),
+    RecipeSpec(
         id="linalg_matrix_transform",
         discipline="linear_algebra",
         default_title="线性变换：基向量、网格与行列式",
         default_summary="拖动蓝/橙基向量或切换预设，实时观察空间形变、面积缩放、特征方向与探针向量。",
         keywords=(
             "矩阵", "线性变换", "基向量", "行列式", "特征值", "特征向量", "空间视角", "平行四边形",
-            "求逆", "不可逆", "剪切", "旋转矩阵", "matrix", "determinant", "eigen", "linear transformation",
+            "剪切", "旋转矩阵", "矩阵乘向量", "matrix-vector", "linear transformation",
         ),
         formula_hints=("det", "ad-bc", "av", "ax=λx", "bmatrix", "pmatrix"),
         params_factory=_linalg_params,
@@ -1485,6 +1587,35 @@ class RouteDecision:
     used_deck_hint: bool = False
 
 
+_NAVIGATION_HEADING = re.compile(
+    r"(?:封面|(?:课程)?目录|章节导读|致谢|谢谢(?:观看|聆听)?|感谢(?:观看|聆听)|一张图看完|"
+    r"cover(?: page)?|(?:table of )?contents|the whole map|(?:course )?outline|agenda|(?:chapter|section)\s+\d+|"
+    r"acknowledg(?:e)?ments|thank you|thanks(?: for (?:listening|watching))?)(?:\s*[:：!！].*)?",
+    re.IGNORECASE,
+)
+_PAGE_LABEL = re.compile(r"(?:(?:pdf\s*)?第\s*\d+\s*页|(?:page|slide|pdf)\s+\d+|\d+\s*(?:/\s*\d+)?)", re.IGNORECASE)
+
+
+def is_navigation_page(context: Mapping[str, Any]) -> bool:
+    title = str(context.get("page_title") or "").strip()
+    body_lines = (line.strip() for line in str(context.get("page_text") or "").splitlines())
+    opening = next((line for line in body_lines if line and not _PAGE_LABEL.fullmatch(line)), "")
+    return bool(_NAVIGATION_HEADING.fullmatch(title) or _NAVIGATION_HEADING.fullmatch(opening))
+
+
+def has_page_lab_evidence(context: Mapping[str, Any]) -> bool:
+    """Use actual page text or diagram structure, excluding import placeholders and deck metadata."""
+    if context.get("figure_summary") or context.get("relations_summary"):
+        return True
+    deck_title = " ".join(str(context.get("material_title") or "").lower().split()).removesuffix(".pptx").removesuffix(".pdf")
+    text = f"{context.get('page_title') or ''}\n{context.get('page_text') or ''}"
+    for line in text.splitlines():
+        content = " ".join(line.lower().split())
+        if content and content != deck_title and not _PAGE_LABEL.fullmatch(content) and any(char.isalnum() for char in content):
+            return True
+    return False
+
+
 def route_page_recipe(
     context: Mapping[str, Any],
     *,
@@ -1493,8 +1624,30 @@ def route_page_recipe(
     """第一层路由：基于标题、正文、公式特征与同课件相邻页提示，判定命中的学科配方。"""
     title_low = str(context.get("page_title") or "").lower()
     body_low = str(context.get("page_text") or "").lower()
-    mat_low = str(context.get("material_title") or "").lower()
     slots = extract_page_slots(context)
+    if is_navigation_page(context) or not has_page_lab_evidence(context):
+        return RouteDecision(None, 0.0, (), slots)
+    # Text imported from PPT may use a small section label as its first text node.
+    opening_lines = [line for line in body_low.splitlines() if line.strip()][:3]
+    headings = [re.sub(r"^\s*\d+\s*[·.、]\s*", "", line.strip()) for line in [title_low, *opening_lines]]
+    recipe_headings = {
+        "linalg_transform_order": r"矩阵乘矩阵|矩阵乘法|matrix multiplication|变换次序",
+        "linalg_matrix_addition": r"矩阵加法|矩阵相加|matrix addition",
+        "linalg_svd_steps": r"奇异值分解|svd\b|singular value decomposition",
+        "linalg_determinant": r"(?:矩阵的)?行列式|determinant\b",
+        "linalg_matrix_transform": r"矩阵乘向量|矩阵变换|线性变换|matrix-vector|linear transformation",
+    }
+    matrix_topic = next((recipe_id for heading in headings
+                         for recipe_id, pattern in recipe_headings.items()
+                         if re.match(pattern, heading)), None)
+    other_matrix_topic = any(re.match(r"特征向量|特征值|特征分解|维度|秩\b|求逆|条件数|换基", heading) for heading in headings)
+    transform_example = not other_matrix_topic and "matrix" in slots and any(
+        phrase in body_low for phrase in ("线性变换", "矩阵变换", "作用在向量", "作用在单位正方形", "linear transformation")
+    )
+    order_comparison = (
+        any(phrase in body_low for phrase in ("先转再拉", "先旋转再拉伸"))
+        and any(phrase in body_low for phrase in ("先拉再转", "先拉伸再旋转"))
+    )
 
     best_spec: RecipeSpec | None = None
     best_score = 0.0
@@ -1505,6 +1658,14 @@ def route_page_recipe(
     hint_discipline = str((deck_hint or {}).get("discipline") or "")
 
     for spec in RECIPE_CATALOG:
+        if spec.id in recipe_headings:
+            if matrix_topic is not None and spec.id != matrix_topic:
+                continue
+            if matrix_topic is None and not (
+                (spec.id == "linalg_transform_order" and order_comparison)
+                or (spec.id == "linalg_matrix_transform" and transform_example)
+            ):
+                continue
         if spec.id == "statistics_z_score" and not (
             any(cue in title_low for cue in spec.keywords)
             or re.search(r"\bz\s*=\s*(?:\(\s*)?(?:observation|观测值)\s*[-−]\s*(?:mean|均值)", body_low)
@@ -1520,6 +1681,16 @@ def route_page_recipe(
             if not re.search(r"f\s*=\s*m\s*a", body_low) or not any(
                     cue in body_low for cue in ("spring scale", "marble")):
                 continue
+        if spec.id == "physics_projectile_force" and re.search(
+            r"平抛|horizontal(?:ly)? launch|\bkm\s*[/／]\s*h\b", title_low + "\n" + body_low,
+        ):
+            # 固定实验从地面斜抛，速度滑块以 m/s 为单位。
+            continue
+        if spec.id == "calculus_integral_derivative" and re.search(
+            r"[二三多]重积分|曲面积分|体积分|(?:double|triple|multiple|surface|volume)\s+integral|[∬∭]|∫\s*∫|\\int\s*\\int",
+            title_low + "\n" + body_low,
+        ):
+            continue
         if spec.id == "mod8_reversible_counter":
             compact = re.sub(r"\s+", "", body_low)
             if "t触发器" not in compact or ("模8" not in compact and "可逆计数器" not in compact):
@@ -1539,6 +1710,9 @@ def route_page_recipe(
                 continue
         score = 0.0
         signals: list[str] = []
+        if spec.id == matrix_topic:
+            score += 12.0
+            signals.append("topic:page_heading")
         if spec.id == "statistics_z_score":
             score += 10.0
             signals.append("topic:standardized_score")
@@ -1550,9 +1724,6 @@ def route_page_recipe(
             elif kw_low in body_low:
                 score += 2.2
                 signals.append(f"body:{kw}")
-            elif kw_low in mat_low:
-                score += 1.0
-                signals.append(f"material:{kw}")
         for fh in spec.formula_hints:
             if fh.lower() in body_low or fh.lower() in title_low:
                 score += 2.5
@@ -1571,15 +1742,19 @@ def route_page_recipe(
             score += 4.0
             signals.append("slot:ode")
 
-        # 同课件相邻页延续性轻度加权（仅在当前页本身已有弱信号时生效，避免误判无关页）
+        if score < 4.0:
+            continue
+        # 相邻页只参与已符合本页证据的配方排序。
         is_hint_boost = False
-        if score >= 1.0 and (spec.id == hint_recipe_id or (hint_discipline and spec.discipline == hint_discipline)):
+        if spec.id == hint_recipe_id or (
+            spec.id not in recipe_headings and hint_discipline and spec.discipline == hint_discipline
+        ):
             score += 1.6
             is_hint_boost = True
 
         # 用 priority 打破平局（例如同时出现“矩阵”和“SVD”时优先 SVD 配方）
-        weighted = score + (spec.priority * 0.02 if score > 0 else 0.0)
-        if score >= 4.0 and weighted > best_score:
+        weighted = score + spec.priority * 0.02
+        if weighted > best_score:
             best_score = weighted
             best_spec = spec
             best_signals = signals
@@ -1587,7 +1762,7 @@ def route_page_recipe(
 
     # 应用同课件偏好覆写（仅在不覆盖本页显式抽取槽位的前提下）
     overrides = (deck_hint or {}).get("param_overrides")
-    if best_spec is not None and isinstance(overrides, Mapping):
+    if best_spec is not None and best_spec.id == hint_recipe_id and isinstance(overrides, Mapping):
         slots["deck_overrides"] = dict(overrides)
 
     return RouteDecision(
@@ -1618,6 +1793,9 @@ def build_recipe_skeleton_lab(
     title = spec.default_title
     if page_title and 2 <= len(page_title) <= 22 and not re.match(r"^第\s*\d+\s*页$", page_title):
         title = page_title
+    data_origin = str(slots.get("data_origin") or "sample")
+    if spec.id == "linalg_matrix_addition" or (spec.id == "linalg_determinant" and "matrix" not in slots):
+        data_origin = "sample"
 
     return {
         "title": title,
@@ -1633,7 +1811,7 @@ def build_recipe_skeleton_lab(
         "math_checks": [dict(m) for m in spec.math_checks],
         "program": spec.program_builder(slots),
         "recipe_id": spec.id,
-        "data_origin": str(slots.get("data_origin") or "sample"),
+        "data_origin": data_origin,
     }
 
 

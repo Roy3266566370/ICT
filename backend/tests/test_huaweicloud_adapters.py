@@ -270,7 +270,7 @@ def test_workshop_ai_uses_account_or_guest_ip_with_separate_windows(monkeypatch)
 
 @pytest.mark.parametrize("modern_cache", [False, True])
 def test_page_lab_cache_skips_rate_limit(monkeypatch, modern_cache):
-    context = {"page_no": 1}
+    context = {"page_no": 1, "page_text": "Two forces cancel when their directions are opposite."}
     lab = {"context_hash": routes_ppt_ai.hash_json(context)} if modern_cache else {"legacy": True}
     monkeypatch.setattr(routes_ppt_ai, "owned_material", lambda *_: SimpleNamespace(id="m1", title="Test", page_count=1))
     monkeypatch.setattr(routes_ppt_ai, "load_cached_lab", lambda *_: lab)
@@ -286,6 +286,16 @@ def test_page_lab_cache_skips_rate_limit(monkeypatch, modern_cache):
     with pytest.raises(ApiError, match=".") as rejected:
         routes_ppt_ai.create_page_lab("m1", 1, routes_ppt_ai.PageLabBody(force=True), *args)
     assert rejected.value.status_code == 429
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_page_lab_navigation_page_does_not_reuse_legacy_cache(monkeypatch, stream):
+    monkeypatch.setattr(routes_ppt_ai, "owned_material", lambda *_: SimpleNamespace(id="m1", title="Test", page_count=1))
+    monkeypatch.setattr(routes_ppt_ai, "load_cached_lab", lambda *_: {"legacy": True})
+    monkeypatch.setattr(routes_ppt_ai, "collect_page_context", lambda *_: {"page_no": 1, "page_title": "目录"})
+    endpoint = routes_ppt_ai.create_page_lab_stream if stream else routes_ppt_ai.create_page_lab
+    with pytest.raises(ApiError, match="换到.*正文"):
+        endpoint("m1", 1, routes_ppt_ai.PageLabBody(), _request(), SimpleNamespace(session_id="s1"), None)
 
 
 def test_compose_passes_ai_budget_settings():

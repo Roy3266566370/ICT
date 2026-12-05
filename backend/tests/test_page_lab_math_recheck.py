@@ -7,7 +7,7 @@ import pytest
 
 from app.ppt_ai import page_lab as lab
 from app.ppt_ai.contracts import ContractError, validate_view_ast
-from app.ppt_ai.math_recheck import MathRecheckError, run_deterministic_recheck, source_expression_check
+from app.ppt_ai.math_recheck import MathRecheckError, normalize_math_checks, run_deterministic_recheck, source_expression_check
 
 from .test_page_lab_timeline import PARAM, TIMELINE, data
 
@@ -85,6 +85,41 @@ def test_concept_only_page_is_contract_only_not_fake_percentage():
     assert result["mode"] == "contract_only"
     assert result["status"] == "not_applicable"
     assert "consistency" not in result
+
+
+def test_rectangular_midpoint_recheck_matches_grid_sum_and_rejects_wrong_metric():
+    checks = normalize_math_checks([{
+        "key": "estimate", "formula": "x^2+y", "source": "矩形中点求和",
+        "midpoint_grid": {"x_bounds": [0, 2], "y_bounds": [0, 1], "nx": "cols", "ny": "rows"},
+    }])
+    samples = [
+        {"input_values": {"cols": 4, "rows": 3, "t": 0}, "metrics": {"estimate": 3.625, "exact_value": 11 / 3}},
+        {"input_values": {"cols": 8, "rows": 3, "t": 0}, "metrics": {"estimate": 3.65625, "exact_value": 11 / 3}},
+    ]
+    result = run_deterministic_recheck(checks, samples)
+    assert result["status"] == "passed"
+    assert result["param_coverage"]["covered"] == 1
+    assert result["checks"][0]["points"][0]["expected"] == pytest.approx(3.625)
+    assert result["checks"][1]["points"][0]["expected"] == pytest.approx(11 / 3)
+
+    with pytest.raises(MathRecheckError, match="exact_value"):
+        run_deterministic_recheck(
+            [*checks, {"key": "exact_value", "formula": "10/3", "tolerance": 1}],
+            [{"input_values": samples[0]["input_values"], "metrics": {"estimate": 3.625, "exact_value": 10 / 3}}],
+        )
+
+    for cols, wrong_estimate in [(4, 11 / 3), (51, 3.625), (4.5, 3.625)]:
+        with pytest.raises(MathRecheckError, match="确定性重算不一致"):
+            run_deterministic_recheck(checks, [{
+                "input_values": {"cols": cols, "rows": 3}, "metrics": {"estimate": wrong_estimate},
+            }])
+
+
+def test_midpoint_grid_recognizes_rectangular_limits_without_forcing_another_sampling_method():
+    text = "计算二重积分 ∫∫_D (x*y + 1) dA，其中 x 从 -1 到 1，y 从 0 到 2，使用 24×16 网格。"
+    assert lab._is_midpoint_grid_page({"page_text": text})
+    assert not lab._is_midpoint_grid_page({"page_text": text + " 使用梯形法。"})
+    assert not lab._is_midpoint_grid_page({"page_text": "在三角形区域上划分网格，计算二重积分。"})
 
 
 def test_openintro_normal_reports_probability_and_three_independent_parameters():

@@ -10,6 +10,7 @@ from app.ppt_ai.page_lab import (
     _summarize_figure_scenes,
     _summarize_relations,
     generate_page_lab,
+    page_lab_cache_matches,
     validate_lab,
 )
 
@@ -113,7 +114,10 @@ def test_generate_page_lab_passes_vision_image_and_falls_back_cleanly():
             budget.used_calls += 1
             captured.append({"payload": payload, "image_urls": kwargs.get("image_urls")})
             if task == "page_lab_vision_describe":
-                return SimpleNamespace(data={"has_figure": True, "symbols": ["b₂"]}, model="test-vision")
+                return SimpleNamespace(data={
+                    "page_status": "ready", "has_figure": True, "symbols": ["b₂"],
+                    "visible_text": "b₂ is the second basis vector",
+                }, model="test-vision")
             return SimpleNamespace(
                 model="test-model",
                 finish_reason="stop",
@@ -157,6 +161,73 @@ def test_generate_page_lab_passes_vision_image_and_falls_back_cleanly():
     assert lab_text["verification"]["visual_brief_used"] is False
     assert captured[-1]["image_urls"] is None
     assert captured[-1]["payload"]["page"]["relations_summary"][0]["kind"] == "basis_decompose"
+
+    scan = {"page_no": 2, "page_title": "第 2 页", "_image_data_uri": context["_image_data_uri"]}
+    lab_scan = generate_page_lab(scan, client=FakeClient(vision_ok=True))
+    assert lab_scan["data_origin"] == "sample"
+    assert captured[-1]["payload"]["page"]["visual_figure_brief"]["visible_text"] == "b₂ is the second basis vector"
+
+
+@pytest.mark.parametrize(("title", "opening"), [
+    ("目录", ""),
+    ("Table of Contents", ""),
+    ("CHAPTER 02", ""),
+    ("Thanks for listening", ""),
+    ("度量一个变化", "02\nCHAPTER 02\n"),
+])
+def test_navigation_page_skips_templates_and_model(title, opening):
+    def unexpected_call():
+        pytest.fail("Page suitability must be checked before using a model")
+
+    context = {"page_no": 2, "page_title": title, "page_text": opening + "正态分布、均值与标准差、概率密度函数"}
+    with pytest.raises(PageLabError, match="换到.*正文"):
+        generate_page_lab(context, client=SimpleNamespace(available=unexpected_call))
+
+
+def test_image_only_page_without_readable_visual_evidence_skips_text_generation():
+    client = SimpleNamespace(available=lambda: True, has_vision_target=lambda: False)
+    context = {"page_no": 3, "page_title": "第 3 页", "_image_data_uri": "data:image/jpeg;base64,SCAN"}
+    with pytest.raises(PageLabError, match="原页.*补充"):
+        generate_page_lab(context, client=client)
+
+
+def test_image_only_page_ignores_an_old_single_pass_experiment():
+    context = {"page_no": 3, "page_title": "第 3 页", "_image_data_uri": "data:image/jpeg;base64,SCAN"}
+    assert not page_lab_cache_matches({"generator": {"pipeline": "single_pass_multimodal"}}, context, "deck")
+    assert page_lab_cache_matches({"generator": {"pipeline": "vision_describe+text_code"}}, context, "deck")
+
+
+@pytest.mark.parametrize("visual_status", ["navigation", "insufficient"])
+def test_scan_without_a_teaching_mechanism_stops_after_visual_assessment(visual_status):
+    calls = []
+
+    def generate(task, _payload, _version, _budget, **kwargs):
+        calls.append(task)
+        assert kwargs["image_urls"] == ["data:image/jpeg;base64,SCAN"]
+        if task != "page_lab_vision_describe":
+            pytest.fail("The visual assessment should have ended generation")
+        return SimpleNamespace(data={"page_status": visual_status}, model="test-vision")
+
+    context = {"page_no": 3, "_image_data_uri": "data:image/jpeg;base64,SCAN"}
+    client = SimpleNamespace(available=lambda: True, has_vision_target=lambda: True, generate_json=generate,
+                             _active_target=lambda role: ("maas", "same-model", "https://example.invalid"))
+    with pytest.raises(PageLabError, match="换到.*正文|原页.*补充"):
+        generate_page_lab(context, client=client)
+    assert calls == ["page_lab_vision_describe"]
+
+
+def test_model_can_decline_an_unfamiliar_page_without_trying_to_generate_code_again():
+    calls = []
+
+    def generate(task, *_args, **_kwargs):
+        calls.append(task)
+        return SimpleNamespace(data={"page_status": "insufficient"})
+
+    context = {"page_no": 4, "page_title": "Transit operations", "page_text": "This work was supported by our partners."}
+    client = SimpleNamespace(available=lambda: True, has_vision_target=lambda: False, generate_json=generate)
+    with pytest.raises(PageLabError, match="原页.*补充"):
+        generate_page_lab(context, client=client)
+    assert calls == ["page_lab"]
 
 
 def test_collect_page_context_loads_rendered_page_image_from_manifest_and_fallback(tmp_path, monkeypatch):
