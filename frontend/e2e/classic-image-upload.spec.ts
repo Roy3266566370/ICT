@@ -11,6 +11,13 @@ for (const [fixture, file] of [
     await page.goto('/living');
     await page.locator('input[type=file][accept*=".pptx"]').setInputFiles(file!);
     await expect(page).toHaveURL(/\/materials\/[^/]+\/work/, { timeout: 60_000 });
+    // 导入未结束前自由编辑拿不到文档，先等导入状态就绪再进编辑器。
+    const materialId = new URL(page.url()).pathname.split('/')[2];
+    await expect.poll(async () => page.evaluate(async (id) => {
+      const response = await fetch(`/api/v1/materials/${id}`);
+      const payload = await response.json();
+      return (payload.data ?? payload).material?.status;
+    }, materialId), { timeout: 120_000 }).toMatch(/^(awaiting_confirmation|ready)$/);
     const slide = page.getByLabel('幻灯片第 1 页', { exact: true });
     await expect(slide.locator('[data-vector-node]')).toHaveCount(0);
     await page.getByRole('button', { name: '编辑课件' }).click();

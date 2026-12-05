@@ -246,7 +246,15 @@ function MaterialWorkbench({materialId, detail, learningEnabled}: {
   const [presenterDocument, setPresenterDocument] = useState<SceneDocument>();
   const wrapper = useRef<HTMLDivElement>(null);
   const snapshot = useSyncExternalStore(controller?.subscribe ?? subscribeEmpty, controller?.getSnapshot ?? emptySnapshot);
-  const sceneDocument = snapshot?.document ?? presenterDocument ?? detail.scene_document;
+  // 上传主链路不再同步导入可编辑场景，文档由 /document 懒创建；预览态也要取回来，
+  // 否则含原生矢量的页面只会显示整页图片。
+  const previewDocument = useQuery({
+    queryKey: ['scene-document', scope, materialId],
+    queryFn: () => getDocument(materialId),
+    enabled: api.mode === 'http' && !detail.scene_document && detail.material.status !== 'processing',
+    retry: false,
+  });
+  const sceneDocument = snapshot?.document ?? presenterDocument ?? previewDocument.data ?? detail.scene_document;
   const specs = useMemo(() => readEmbeddedSpecs(detail), [detail]);
   useEffect(() => {
     if (!presenter) return;

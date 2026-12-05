@@ -27,6 +27,7 @@ export interface ComposeCatalogItem {
   purpose?: string;
   /** 典型上下游连法提示，降低端口类型错配 */
   typical_wires?: string[];
+  parameter_keys?: string[];
   inputs: Array<{ id: string; label: string; kind?: string }>;
   outputs: Array<{ id: string; label: string; kind?: string }>;
 }
@@ -36,7 +37,6 @@ export interface ComposeExistingNode {
   type: NodeType;
   title: string;
   summary?: string;
-  sliderParams?: Pick<Record<string, number>, 'v' | 'min' | 'max' | 'step'>;
   inputs: Array<{ id: string; kind?: string }>;
   outputs: Array<{ id: string; kind?: string }>;
 }
@@ -49,8 +49,7 @@ export interface ComposeRuleSpec {
   inputs: AiRuleInputPort[];
   outputs: AiRuleOutputPort[];
   controls_hint?: string[];
-  /** 已验收内核的现成实现：前端直接校验后落地，跳过铸造模型调用。 */
-  payload?: AiRuleBlockPayload;
+  preserve_series_input?: string;
 }
 
 export interface ComposePlanNode {
@@ -59,6 +58,7 @@ export interface ComposePlanNode {
   label?: string;
   params?: Record<string, number>;
   text?: string;
+  lane?: number;
   rule_spec?: ComposeRuleSpec;
 }
 
@@ -84,9 +84,16 @@ const INTERNAL_TYPES = new Set<NodeType>([
   'portIn', 'portOut', 'composite', 'attentionSim', 'pageLabSim', 'aiRuleBlock',
 ]);
 
-export function buildCustomCatalogItems(blocks: readonly CustomBlockRecord[]): ComposeCatalogItem[] {
+export function buildCustomCatalogItems(blocks: readonly CustomBlockRecord[], prompt?: string): ComposeCatalogItem[] {
+  const words = (text: string) => text.toLowerCase().match(/[a-z][a-z0-9]+|[\u4e00-\u9fff]+/g) ?? [];
+  const terms = new Set(words(prompt ?? '').flatMap((word) => /^[a-z]/.test(word) ? [word]
+    : Array.from({ length: Math.max(0, word.length - 1) }, (_, index) => word.slice(index, index + 2))));
+  const relevance = (block: CustomBlockRecord) => {
+    const haystack = (block.title + ' ' + (block.summary ?? '')).toLowerCase();
+    return [...terms].filter((term) => haystack.includes(term)).length;
+  };
   const items: ComposeCatalogItem[] = [];
-  for (const block of [...blocks].sort((a, b) => b.createdAt - a.createdAt)) {
+  for (const block of [...blocks].sort((a, b) => relevance(b) - relevance(a) || b.createdAt - a.createdAt)) {
     const payload = block.kind === 'aiRule' ? parseAiRulePayload(block.payload) : null;
     if (block.kind === 'aiRule' && !payload) continue;
     const ports = (dir: 'in' | 'out') => block.kind === 'aiRule' ? aiRulePorts(payload, dir)
@@ -164,9 +171,14 @@ function typicalWires(
 
 export function buildComposeCatalog(
   defs: Partial<Record<NodeType, NodeDef>>, customBlocks: readonly CustomBlockRecord[] = [],
+  expandedPrompt?: string,
 ): ComposeCatalogItem[] {
   const items: ComposeCatalogItem[] = [];
-  for (const type of new Set([...coreCatalogTypes, ...Object.keys(defs) as NodeType[]])) {
+  const allTypes = Object.keys(defs) as NodeType[];
+  const expanded = expandedPrompt !== undefined;
+  const smallBlocks = expanded ? allTypes.filter((type) => type.startsWith('study')) : [];
+  const expandedTypes: NodeType[] = expanded ? ['matrixHeatmapView', 'tokenSeqSource', ...smallBlocks] : [];
+  for (const type of new Set([...coreCatalogTypes, ...expandedTypes, ...allTypes])) {
     const def = defs[type];
     if (!def || INTERNAL_TYPES.has(type)) continue;
     const inputs = (def.inputs ?? []).map((p) => ({
@@ -185,10 +197,13 @@ export function buildComposeCatalog(
       type, title: def.title, badge: def.badge, source: 'builtin',
       purpose: CATALOG_PURPOSE[type] ?? `${def.title}：${def.badge === '视图' ? '可视化视图' : def.badge === '源' ? '数据源' : '计算/变换积木'}`,
       typical_wires: typicalWires(inputs, outputs),
+      ...(expanded && smallBlocks.includes(type) ? { parameter_keys: inputs.filter(({ kind }) => kind === 'scalar')
+        .map(({ id }) => id) } : {}),
       inputs, outputs,
     });
   }
-  return [...items.slice(0, 110), ...buildCustomCatalogItems(customBlocks)];
+  const personal = buildCustomCatalogItems(customBlocks, expandedPrompt);
+  return expanded ? [...personal, ...items.slice(0, 110)] : [...items.slice(0, 110), ...personal];
 }
 
 /** 提取画布已有节点的精简摘要供 AI 智能连线 */
@@ -207,9 +222,6 @@ export function summarizeCanvasForCompose(
         id: n.id,
         type: n.type,
         title: rule?.title || title,
-        ...(n.type === 'slider' ? { sliderParams: {
-          v: n.params.v ?? 0.3, min: n.params.min ?? 0, max: n.params.max ?? 1, step: n.params.step ?? 0.005,
-        } } : {}),
         ...(rule?.summary ? { summary: rule.summary.slice(0, 120) } : {}),
         inputs: resolvePorts(n, 'in').map((p) => ({ id: p.id, kind: p.kind ?? p.accepts?.join('|') })),
         outputs: resolvePorts(n, 'out').map((p) => ({ id: p.id, ...(p.kind ? { kind: p.kind } : {}) })),
@@ -295,6 +307,35 @@ export interface NodeOverlapBox {
   h: number;
 }
 
+/** 每条分支在各拓扑列使用相同的纵向起点。 */
+export function composeLaneOffsets<T>(
+  columns: readonly (readonly T[])[], laneOf: (item: T) => number | undefined,
+  heightOf: (item: T) => number, gap: number,
+): Map<T, number> {
+  const lanes = new Map<number, number>();
+  const startOf = new Map<T, number>();
+  const records: Array<{ item: T; lane: number; y: number }> = [];
+  for (const column of columns) {
+    const next = new Map<number, number>();
+    for (const item of column) {
+      const lane = laneOf(item) ?? 0;
+      const y = next.get(lane) ?? 0;
+      const bottom = y + heightOf(item) + gap;
+      next.set(lane, bottom);
+      lanes.set(lane, Math.max(lanes.get(lane) ?? 0, bottom));
+      records.push({ item, lane, y });
+    }
+  }
+  let y = 0;
+  for (const lane of [...lanes.keys()].sort((a, b) => a - b)) {
+    const start = y;
+    y += lanes.get(lane)!;
+    lanes.set(lane, start);
+  }
+  for (const record of records) startOf.set(record.item, lanes.get(record.lane)! + record.y);
+  return startOf;
+}
+
 /**
  * 落盘后按真实 DOM 尺寸做一次轻量不叠压校正：自上而下顺移发生叠压的下层卡片，
  * 保持水平坐标与拓扑列序不变，保证任意两张卡片纵向净距 ≥ minGap。
@@ -332,7 +373,7 @@ export function resolveNodeOverlaps(
  * 反馈环等无法再加深的边停留在源列，渲染层改走侧弧。
  */
 export function composeTopologyDepths(
-  refs: Iterable<string>, wires: readonly Pick<ComposePlanWire, 'from' | 'to'>[],
+  refs: Iterable<string>, wires: readonly ComposePlanWire[], minimums?: ReadonlyMap<string, number>,
 ): Map<string, number> {
   const ids = [...refs];
   const known = new Set(ids);
@@ -357,13 +398,37 @@ export function composeTopologyDepths(
   const longest = (id: string): number => {
     const memo = settled.get(id);
     if (memo !== undefined) return memo;
-    let value = 0;
+    let value = minimums?.get(id) ?? 0;
     for (const from of ids) if (dag.get(from)!.includes(id)) value = Math.max(value, longest(from) + 1);
     settled.set(id, value);
     return value;
   };
   for (const id of ids) depth.set(id, longest(id));
   return depth;
+}
+
+export function composeLaneDepths(nodes: readonly ComposePlanNode[], wires: readonly ComposePlanWire[]): Map<string, number> {
+  const ids = nodes.map(({ ref }) => ref);
+  const original = composeTopologyDepths(ids, wires);
+  const groups = new Map<string, string[]>();
+  const counts = new Map<string, number>();
+  for (const { ref, type, lane } of nodes) {
+    if (!lane) continue;
+    const laneKey = `${lane}:${type}`;
+    const index = counts.get(laneKey) ?? 0;
+    counts.set(laneKey, index + 1);
+    const key = `${type}:${index}`;
+    const group = groups.get(key) ?? [];
+    group.push(ref);
+    groups.set(key, group);
+  }
+  const minimums = new Map<string, number>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const latest = Math.max(...group.map((ref) => original.get(ref) ?? 0));
+    for (const ref of group) minimums.set(ref, latest);
+  }
+  return minimums.size ? composeTopologyDepths(ids, wires, minimums) : original;
 }
 
 /**
@@ -415,7 +480,8 @@ export function applyComposePlan(
     }
     if (spec.text !== undefined && (type === 'aiRuleBlock' || spec.text.trim())) {
       node.text = type === 'aiRuleBlock' ? spec.text : spec.text.trim();
-    } else if (spec.label && (type === 'slider' || type === 'delayRegister' || type === 'textNote')) {
+    } else if (spec.label && (type === 'slider' || type === 'delayRegister' || type === 'textNote'
+      || (spec.lane !== undefined && (type.startsWith('study') || defs[type]?.badge === '视图')))) {
       node.text = spec.label;
     }
     refToId.set(spec.ref, node.id);
@@ -485,16 +551,23 @@ export function applyComposePlan(
 
   // 对本次新增的节点按拓扑层级做从左到右自动排布（源→变换→视图）
   if (addedNodes.length > 0) {
-    const depth = composeTopologyDepths(addedNodes.map((node) => node.id), nextWires);
-    const panelCoreIds = new Set(addedNodes.filter((node) =>
-      node.type === 'aiRuleBlock' && parseAiRulePayload(node.payload)?.preferredView === 'panels').map((node) => node.id));
-    const panelStageIds = new Set(nextWires.filter((wire) =>
-      panelCoreIds.has(wire.from) && nodesById.get(wire.to)?.type === 'universalStageView'
-        && resolvePorts(nodesById.get(wire.from)!, 'out').some((port) =>
-          port.id === (wire.fromPort ?? 'out') && port.kind === 'customFrames')).map((wire) => wire.to));
-    for (const node of addedNodes) {
-      if (panelCoreIds.has(node.id)) node.w = 520;
-      if (panelStageIds.has(node.id)) node.w = 560;
+    const addedSet = new Set(addedNodes.map((n) => n.id));
+    const layoutNodes = plan.add_nodes.flatMap((node) => {
+      const ref = refToId.get(node.ref);
+      return ref ? [{ ...node, ref }] : [];
+    });
+    const mapLanes = plan.add_nodes.some(({ lane }) => lane !== undefined);
+    const depth = mapLanes
+      ? composeLaneDepths(layoutNodes, nextWires.map(({ from, to, fromPort, toPort }) => ({
+        from, to, fromPort: fromPort ?? 'out', toPort: toPort ?? 'in',
+      }))) : new Map<string, number>();
+    if (!mapLanes) for (let pass = 0; pass < addedNodes.length; pass += 1) {
+      for (const w of nextWires) {
+        if (addedSet.has(w.from) && addedSet.has(w.to)) {
+          const nextDepth = (depth.get(w.from) ?? 0) + 1;
+          if (nextDepth > (depth.get(w.to) ?? 0)) depth.set(w.to, nextDepth);
+        }
+      }
     }
     const columns = new Map<number, CanvasNode[]>();
     for (const n of addedNodes) {
@@ -504,12 +577,22 @@ export function applyComposePlan(
       columns.set(col, list);
     }
     // 紧凑三列：输入参数列 → 计算/仿真核心列 → 图表/指标视图列
-    const heightOf = (node: CanvasNode): number => composeNodeHeight(node, defs);
+    const heightOf = (node: CanvasNode): number => {
+      if (mapLanes && !node.h) {
+        if (node.type === 'slider') return 112;
+        if (node.type.startsWith('study')) return 156;
+        if (node.type === 'matrixHeatmapView') return 182;
+      }
+      return composeNodeHeight(node, defs);
+    };
     const widthOf = (node: CanvasNode): number => node.w ?? defs[node.type]?.width ?? (node.type === 'aiRuleBlock' ? 360 : 240);
     const gapX = 56;
     const gapY = 24;
     const ordered = [...columns].sort(([a], [b]) => a - b);
-    if (panelCoreIds.size) columns.get(0)?.sort((a, b) => Number(b.type === 'textNote') - Number(a.type === 'textNote'));
+    const lanes = new Map(plan.add_nodes.flatMap((spec) =>
+      spec.lane === undefined || !refToId.has(spec.ref) ? [] : [[refToId.get(spec.ref)!, spec.lane] as const]));
+    const laneOffsets = lanes.size ? composeLaneOffsets(ordered.map(([, list]) => list),
+      (node) => lanes.get(node.id), heightOf, gapY + 8) : undefined;
     const colMetrics = ordered.map(([, list]) => ({
       width: Math.max(...list.map(widthOf)),
       height: list.reduce((sum, node) => sum + heightOf(node), 0) + Math.max(0, list.length - 1) * gapY,
@@ -521,7 +604,7 @@ export function applyComposePlan(
       let y = baseY + Math.round((tallest - metric.height) / 2);
       for (const node of list) {
         node.x = x;
-        node.y = y;
+        node.y = laneOffsets ? baseY + laneOffsets.get(node)! : y;
         y += heightOf(node) + gapY;
       }
       x += metric.width + gapX;
@@ -548,7 +631,7 @@ export function buildStarterExperimentForRule(
   const core = 'rule';
   const add_nodes: ComposePlanNode[] = [{ ref: core, type: 'aiRuleBlock', params, text }];
   const wires: ComposePlanWire[] = [];
-  const scalarInputs = aiRulePorts(payload, 'in').filter((port) => port.kind === 'scalar').slice(0, 4);
+  const scalarInputs = aiRulePorts(payload, 'in').filter((port) => port.kind === 'scalar').slice(0, 2);
   scalarInputs.forEach((port, index) => {
     const control = payload.controls.find((item) => item.key === port.id);
     const v = params[port.id] ?? control?.value ?? 0.5;

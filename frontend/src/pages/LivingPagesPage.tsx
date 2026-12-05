@@ -1,15 +1,12 @@
 /** 通文册主入口：统一导入静态 PPTX / PDF / 图片到横向动态 PPT 工作台，并管理已有课件。 */
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import { useDeleteMaterial, useInfiniteMaterials } from '@/api/hooks';
 import { importProjectPackage } from '@/api/projectPackage';
-import { uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
+import { openBuiltinTeachingSample, uploadTeachingMaterial, WORKBENCH_UPLOAD_ACCEPT } from '@/api/teachingUpload';
 import type { MaterialSummary } from '@/api/types';
-import spaceMatrixSample from '@/assets/samples/space_matrix_sample.pptx?url';
-import artOfLinearAlgebraSample from '@/assets/samples/art_of_linear_algebra_sample.pptx?url';
-import openIntroNormalSample from '@/assets/samples/openintro_normal_sample.pdf?url';
 import { MainSiteNav } from '@/components/home/MainSiteNav';
 import { LivingIntroBanner, type TurnDirection } from '@/components/intros/LivingIntroBanner';
 import { DeleteContentDialog } from '@/components/ui/DeleteContentDialog';
@@ -17,38 +14,73 @@ import { NewDeckModal } from '@/components/editor/NewDeckModal';
 import { SpaceCover } from './space/SpaceCard';
 import { materialItem, relativeAssetTime } from './space/spaceItems';
 import styles from './LivingPage.module.css';
-
-const PPTX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+import loaderStyles from './MaterialDeckPage.module.css';
 
 const BUILTIN_SAMPLES = [
   {
-    url: spaceMatrixSample,
+    id: 'space-matrix',
     fileName: '用空间视角理解矩阵运算.pptx',
-    mimeType: PPTX_MIME_TYPE,
     title: '用空间视角理解矩阵运算',
     tag: '中文精讲',
     pagesLabel: '5 页',
     desc: '从基向量的去向理解矩阵变换、SVD、行列式与求逆，动手调参观察几何变化。',
   },
   {
-    url: artOfLinearAlgebraSample,
+    id: 'art-of-linear-algebra',
     fileName: 'The Art of Linear Algebra.pptx',
-    mimeType: PPTX_MIME_TYPE,
     title: 'The Art of Linear Algebra',
     tag: '英文原版',
     pagesLabel: '5 页',
     desc: '用经典英文原图理解行列向量、矩阵乘法与五种矩阵分解，可并排查看原稿与 AI 精讲。',
   },
   {
-    url: openIntroNormalSample,
+    id: 'openintro-normal',
     fileName: 'OpenIntro Statistics - Normal Distribution.pdf',
-    mimeType: 'application/pdf',
     title: 'OpenIntro Statistics：正态分布',
     tag: '概率统计',
     pagesLabel: '5 页',
     desc: '节选自 OpenIntro Statistics（CC BY-SA），通过钟形曲线理解均值、标准差、Z 分数与百分位数。',
   },
 ] as const;
+
+export function BuiltinSampleLoadingPage() {
+  const { sampleId } = useParams();
+  const sample = BUILTIN_SAMPLES.find(item => item.id === sampleId);
+  const navigate = useNavigate();
+  const [error, setError] = useState('');
+  const pending = useRef<{ id: string; task: Promise<string> } | null>(null);
+  useEffect(() => {
+    if (!sample) return;
+    setError('');
+    // The loading page can remount its effect in StrictMode while the request is in flight.
+    if (pending.current?.id !== sample.id) {
+      pending.current = { id: sample.id, task: openBuiltinTeachingSample(sample.id, sample.fileName) };
+    }
+    let active = true;
+    pending.current.task.then(
+      path => { if (active) navigate(path, { replace: true }); },
+      cause => { if (active) setError(errorMessage(cause)); },
+    );
+    return () => { active = false; };
+  }, [navigate, sample]);
+
+  if (!sample || error) return (
+    <div className={loaderStyles.loaderPage}>
+      <section className={loaderStyles.loaderCard}>
+        <p role="alert">{error || '找不到这份内置样本。'}</p>
+        <Link to="/living">返回内置样本</Link>
+      </section>
+    </div>
+  );
+  return (
+    <div className={loaderStyles.loaderPage} role="status">
+      <section className={loaderStyles.loaderCard}>
+        <h1 className={loaderStyles.loaderTitle}>正在打开内置样本</h1>
+        <p className={loaderStyles.loaderSubtitle}>{sample.title}</p>
+      </section>
+    </div>
+  );
+}
 
 function UploadGlyph(): JSX.Element {
   return (
@@ -99,7 +131,7 @@ export default function LivingPagesPage(): ReactNode {
   const firstPage = materialsQuery.data?.pages[0];
   const deleteMaterial = useDeleteMaterial();
   const [pendingDelete, setPendingDelete] = useState<MaterialSummary | null>(null);
-  const [busy, setBusy] = useState<'upload' | 'import' | string | null>(null);
+  const [busy, setBusy] = useState<'upload' | 'import' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -139,22 +171,6 @@ export default function LivingPagesPage(): ReactNode {
     } finally {
       setBusy(null);
       if (importRef.current) importRef.current.value = '';
-    }
-  };
-
-  const openBuiltinSample = async (sample: (typeof BUILTIN_SAMPLES)[number]): Promise<void> => {
-    if (busy !== null) return;
-    setBusy(sample.url);
-    setError(null);
-    try {
-      const response = await fetch(sample.url);
-      if (!response.ok) throw new Error('内置样本载入失败，请稍后重试。');
-      const file = new File([await response.blob()], sample.fileName, { type: sample.mimeType });
-      navigate(await uploadTeachingMaterial([file]));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
     }
   };
 
@@ -279,18 +295,17 @@ export default function LivingPagesPage(): ReactNode {
             </div>
             <div className={styles.sampleGrid}>
               {BUILTIN_SAMPLES.map((sample) => {
-                const loading = busy === sample.url;
                 return (
                   <button
-                    key={sample.url}
+                    key={sample.id}
                     type="button"
                     className={styles.sampleBtn}
                     disabled={busy !== null}
-                    onClick={() => void openBuiltinSample(sample)}
+                    onClick={() => navigate(`/living/samples/${sample.id}`)}
                   >
                     <span className={styles.sampleMeta}>
                       <span className={styles.sampleTag}>{sample.tag} · {sample.pagesLabel}</span>
-                      <span className={styles.sampleCta}>{loading ? '载入中…' : '一键体验 ↗'}</span>
+                      <span className={styles.sampleCta}>一键体验 ↗</span>
                     </span>
                     <strong className={styles.sampleTitle}>{sample.title}</strong>
                     <span className={styles.sampleDesc}>{sample.desc}</span>

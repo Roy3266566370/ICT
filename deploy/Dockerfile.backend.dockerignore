@@ -17,6 +17,7 @@ design
 backend/data
 
 *.pptx
+!frontend/src/assets/samples/*.pptx
 *.docx
 .git
 .gitignore

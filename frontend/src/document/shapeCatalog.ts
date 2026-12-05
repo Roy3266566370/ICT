@@ -1,3 +1,5 @@
+import type { SceneNode } from './types.ts';
+
 export const SHAPE_CATALOG = [
   {id:'rect',label:'矩形',path:'M0 0H100V100H0Z'},
   {id:'ellipse',label:'椭圆',path:'M50 0A50 50 0 1 1 50 100A50 50 0 1 1 50 0Z'},
@@ -25,3 +27,18 @@ export const SHAPE_CATALOG = [
 ] as const;
 
 export type SceneShape = (typeof SHAPE_CATALOG)[number]['id'];
+
+const IMPORTED_SHAPE_LABELS = new Map([
+  ['円/楕円', '圆/椭圆'],
+  ['正方形/長方形', '正方形/长方形'],
+  ['左大かっこ', '左大括号'],
+  ['右大かっこ', '右大括号'],
+]);
+
+export function displayLayerName(node: Pick<SceneNode, 'name' | 'source_shape_id' | 'duplicate_from'>): string {
+  if (node.source_shape_id == null && !node.duplicate_from) return node.name;
+  const match = /^(.+?)\s+(\d+)$/.exec(node.name);
+  if (!match) return node.name;
+  const label = IMPORTED_SHAPE_LABELS.get(match[1]!.replaceAll('／', '/'));
+  return label ? `${label} ${match[2]}` : node.name;
+}

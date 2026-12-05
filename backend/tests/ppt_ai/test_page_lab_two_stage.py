@@ -227,3 +227,17 @@ def test_ppt_ai_client_role_routing_separates_vision_and_text_models():
     assert client._active_target("text")[1] == "qwen-coder-text"  # type: ignore[index]
     assert client._active_target("auto")[1] == "qwen-vl-vision"  # type: ignore[index]
 
+
+def test_revision_uses_displayed_program_and_feedback_even_for_recipe_pages():
+    context = {"page_no": 3, "page_title": "正态分布", "page_text": "正态分布的概率密度和累积概率"}
+    previous = {"title": "现有实验", "program": "function render(input) { return {}; }"}
+    revision = {"feedback": "改为双端点区间概率", "previous": previous}
+    client = _FakeTwoStageClient(vision_available=False)
+    events = []
+
+    generate_page_lab(context, client=client, revision=revision, on_event=lambda name, _data: events.append(name))
+
+    call = next(call for call in client.calls if call["task_type"] == "page_lab")
+    assert call["input_payload"]["page"]["page_title"] == context["page_title"]
+    assert call["input_payload"]["revision"] == revision
+    assert "skeleton" not in events

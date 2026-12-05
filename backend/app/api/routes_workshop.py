@@ -75,6 +75,7 @@ class AiComposeRequest(BaseModel):
     mode: str = Field(default="compose", pattern="^(compose|wire_existing)$")
     catalog: list[dict[str, Any]] = Field(default_factory=list, max_length=130)
     allow_forge: bool = True
+    expand_process: bool = False
     existing_nodes: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
     existing_wires: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
     previous_plan: dict[str, Any] | None = None
@@ -482,6 +483,7 @@ def ai_compose_endpoint(payload: AiComposeRequest, request: Request, ctx: WriteD
             existing_nodes=payload.existing_nodes,
             existing_wires=payload.existing_wires,
             allow_forge=payload.allow_forge,
+            expand_process=payload.expand_process,
             previous_plan=payload.previous_plan,
         )
     except AiRuleUnavailable as exc:

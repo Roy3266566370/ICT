@@ -19,6 +19,8 @@ import threading
 import zipfile
 from pathlib import Path
 from collections.abc import Mapping, Sequence
+from hashlib import sha256
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -74,7 +76,7 @@ from ..render import (
     read_render_manifest,
     render_dir,
 )
-from ..settings import DATA_DIR, PPT_DIR, REPO_ROOT, UPLOAD_DIR, get_settings
+from ..settings import DATA_DIR, FIXTURES_DIR, PPT_DIR, REPO_ROOT, UPLOAD_DIR, get_settings
 from . import (
     API_PREFIX,
     DBDep,
@@ -228,6 +230,39 @@ def _convert_pdf_upload(pdf_path: Path, pptx_path: Path) -> int:
             raise invalid_file("PDF 转换失败，文件可能已损坏或包含不支持的内容") from exc
     finally:
         pdf_path.unlink(missing_ok=True)
+
+
+BUILTIN_SAMPLES = {
+    "space-matrix": ("space_matrix_sample.pptx", "用空间视角理解矩阵运算.pptx"),
+    "art-of-linear-algebra": ("art_of_linear_algebra_sample.pptx", "The Art of Linear Algebra.pptx"),
+    "openintro-normal": ("openintro_normal_sample.pdf", "OpenIntro Statistics - Normal Distribution.pdf"),
+}
+BUILTIN_SAMPLE_LOCK = threading.Lock()
+
+
+def _copy_builtin_sample(source: Path, target: Path, cache_dir: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.suffix != ".pdf":
+        shutil.copyfile(source, target)
+        return
+
+    prepared = cache_dir / ("pdf-v1-" + sha256(source.read_bytes()).hexdigest())
+    with BUILTIN_SAMPLE_LOCK:
+        if not prepared.is_dir():
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=cache_dir) as work:
+                staging = Path(work) / "prepared"
+                staging.mkdir()
+                input_pdf = staging / "sample.pdf"
+                shutil.copyfile(source, input_pdf)
+                _convert_pdf_upload(input_pdf, staging / UPLOADED_FILE_NAME)
+                try:
+                    staging.rename(prepared)
+                except OSError:
+                    if not prepared.is_dir():
+                        raise
+    shutil.copyfile(prepared / UPLOADED_FILE_NAME, target)
+    shutil.copytree(prepared / PDF_SOURCE_DIR, target.parent / PDF_SOURCE_DIR)
 
 
 def _save_upload_limited(upload: UploadFile, target: Path) -> int:
@@ -585,11 +620,7 @@ def upload_material(
 
     filename = _assert_upload_extension(file.filename)
     extension = Path(filename).suffix.lower()
-    settings = get_settings()
-    now = utc_now()
-    now_iso = to_iso(now)
     material_id = f"mat_{uuid4().hex}"
-    job_id = f"job_{uuid4().hex}"
     target = UPLOAD_DIR / material_id / UPLOADED_FILE_NAME
 
     try:
@@ -609,6 +640,17 @@ def upload_material(
         shutil.rmtree(target.parent, ignore_errors=True)
         raise
 
+    return _accept_material_upload(request, ctx, db, background_tasks, material_id, filename, target, size, page_count)
+
+
+def _accept_material_upload(
+    request: Request, ctx: WriteDep, db: DBDep, background_tasks: BackgroundTasks,
+    material_id: str, filename: str, target: Path, size: int, page_count: int,
+) -> JSONResponse:
+    settings = get_settings()
+    now = utc_now()
+    now_iso = to_iso(now)
+    job_id = f"job_{uuid4().hex}"
     # 同步备份原件至华为云 OBS（未启用 OBS 时自动空操作，不影响本地流程）。
     from ..cloud import get_obs_client
 
@@ -658,6 +700,33 @@ def upload_material(
         job_id,
     )
     return ok(request, UploadAccepted(material_id=material_id, job_id=job_id), status_code=202)
+
+
+@router.post("/materials/builtin-samples/{sample_id}", status_code=202, summary="打开内置课件样本")
+def open_builtin_sample(
+    sample_id: str, request: Request, ctx: WriteDep, db: DBDep, background_tasks: BackgroundTasks,
+) -> JSONResponse:
+    sample = BUILTIN_SAMPLES.get(sample_id)
+    if sample is None:
+        raise missing_field("未找到内置课件样本")
+    source_name, filename = sample
+    source = FIXTURES_DIR / "builtin-samples" / source_name
+    if not source.is_file():
+        source = REPO_ROOT / "frontend" / "src" / "assets" / "samples" / source_name
+    if not source.is_file():
+        raise model_unavailable("内置课件样本暂不可用")
+
+    material_id = f"mat_{uuid4().hex}"
+    target = UPLOAD_DIR / material_id / UPLOADED_FILE_NAME
+    try:
+        _copy_builtin_sample(source, target, DATA_DIR / "builtin-samples-cache")
+        page_count = inspect_pptx_archive(target)
+    except Exception:
+        shutil.rmtree(target.parent, ignore_errors=True)
+        raise
+    return _accept_material_upload(
+        request, ctx, db, background_tasks, material_id, filename, target, source.stat().st_size, page_count,
+    )
 
 
 class MaterialTitleBody(BaseModel):

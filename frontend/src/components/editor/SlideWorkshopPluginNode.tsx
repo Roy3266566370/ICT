@@ -639,8 +639,9 @@ export function SlideWorkshopPluginNode({ node, editing, interactive, clipPath, 
               expandable={interactive}
               presentationKey={editing ? undefined : presentationKey}
               readOnly={node.locked || (!editing && node.viewer_editable === false)}
+              // 编辑态下的任何参数改动都要写回课件：只在进入内部操作后才接线会让改动留在本地，重开即复原。
               onDocPersist={
-                editing && interactive && !node.locked
+                editing && !node.locked
                   ? (nextDoc) => onPatch({ workshop_plugin: { ...plugin, doc: nextDoc } }, 'workshop-doc')
                   : undefined
               }

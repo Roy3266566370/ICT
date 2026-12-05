@@ -307,3 +307,43 @@ def test_compose_passes_ai_budget_settings():
     }
     for name, default in defaults.items():
         assert environment[name] == f"${{{name}:-{default}}}"
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_page_lab_revision_uses_model_without_replacing_cached_preview(monkeypatch, stream):
+    context = {"page_no": 1, "page_text": "Normal distribution"}
+    revision = routes_ppt_ai.PageLabRevision(
+        feedback="Show interval probability",
+        previous={"title": "Current preview", "program": "function render(input) {}"},
+    )
+    monkeypatch.setattr(routes_ppt_ai, "owned_material", lambda *_: SimpleNamespace(id="m1", title="Test", page_count=1))
+    monkeypatch.setattr(routes_ppt_ai, "collect_page_context", lambda *_: context)
+    monkeypatch.setattr(routes_ppt_ai, "enforce_ai_rate_limit", lambda *_, **__: None)
+
+    def unexpected_cache(*_args):
+        pytest.fail("A revision draft must not read or replace the default preview cache")
+
+    monkeypatch.setattr(routes_ppt_ai, "load_cached_lab", unexpected_cache)
+    monkeypatch.setattr(routes_ppt_ai, "save_cached_lab", unexpected_cache)
+    requests = []
+
+    def generate(page, **options):
+        requests.append((page, options["revision"]))
+        return {"title": "Revised"}
+
+    monkeypatch.setattr(routes_ppt_ai, "generate_page_lab", generate)
+    args = ("m1", 1, routes_ppt_ai.PageLabBody(revision=revision), _request(),
+            SimpleNamespace(session_id="s1"), SimpleNamespace(rollback=lambda: None))
+    if stream:
+        import asyncio
+
+        response = routes_ppt_ai.create_page_lab_stream(*args)
+
+        async def read_events():
+            return [item async for item in response.body_iterator]
+
+        events = asyncio.run(read_events())
+        assert any(item.startswith("event: done") for item in events)
+    else:
+        response = routes_ppt_ai.create_page_lab(*args)
+        assert response.status_code == 200
+    assert requests == [(context, revision.model_dump(exclude_none=True))]

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { findUnconsumedInput, forgeComposeRuleNodes, upstreamProbeSamples, verifyForgedNode } from './aiComposeForge.ts';
+import { forgeComposeRuleNodes, upstreamProbeSamples, verifyForgedNode } from './aiComposeForge.ts';
 import type { RuleCheckRunner } from './aiRuleVerify.ts';
 import type { AiComposePlan } from './aiCompose.ts';
 import type { AiRuleBlockPayload } from './aiRuleBlock.ts';
@@ -48,7 +48,7 @@ test('第二关：声明了输入口却忽略上游数据的积木被拦截', as
     result: respond(input.params.rate ?? 0.5), elapsedMs: 1,
   });
   const failure = await verifyForgedNode(node, makePayload(), ['rate'], { run: ignoreUpstream });
-  assert.match(failure, /输入端口「上游速率」接入两组不同上游数据后输出完全不变/);
+  assert.match(failure, /输入端口「上游速率」接入不同上游数据（0.2、0.8）后输出完全不变/);
   assert.match(failure, /inputs\.rate/);
 });
 
@@ -61,30 +61,76 @@ test('第二关：真实消费上游数据的积木通过', async () => {
   assert.equal(await verifyForgedNode(node, makePayload(), ['rate'], { run: useUpstream }), '');
 });
 
-test('Transformer 连线用头数滑杆和开关的实际取值校验', async () => {
-  const inputs = [
-    { id: 'head', label: '注意力头数', kind: 'scalar' as const },
-    { id: 'mask', label: '因果掩码开关', kind: 'scalar' as const },
-  ];
-  const plan: AiComposePlan = {
-    title: 'Transformer',
-    summary: '',
-    add_nodes: [
-      { ref: 'heads', type: 'slider', params: { v: 1, min: 1, max: 8, step: 1 } },
-      { ref: 'mask', type: 'slider', params: { v: 1, min: 0, max: 1, step: 1 } },
-      { ...node, rule_spec: { ...node.rule_spec, inputs } },
-    ],
-    wires: inputs.map(port => ({ from: port.id === 'head' ? 'heads' : 'mask',
-      fromPort: 'out', to: node.ref, toPort: port.id })),
-  };
+test('只更新标题和曲线图例的输入不能冒充联动', async () => {
   const run: RuleCheckRunner = async (_code, input) => {
-    const head = input.inputs.head as { v: number } | undefined;
-    const mask = input.inputs.mask as { v: number } | undefined;
-    const heads = Math.max(1, Math.round(head?.v ?? 1));
-    return { result: respond(heads + Number(Boolean(mask?.v ?? 1)) + input.params.rate!), elapsedMs: 1 };
+    const rate = input.inputs.rate as { v: number } | undefined;
+    if (!rate) return { result: respond(input.params.rate!), elapsedMs: 1 };
+    return { result: { data: { outputs: { trend: [1, 2] } },
+      frames: [{ title: String(rate.v), summary: String(rate.v), series: [{ label: String(rate.v), values: [1, 2] }] }] },
+    elapsedMs: 1 };
+  };
+  assert.match(await verifyForgedNode(node, makePayload(), ['rate'], { run }), /输出完全不变/);
+});
+
+test('简洁编排也使用滑杆真实端点抽查离散树数', async () => {
+  const run: RuleCheckRunner = async (_code, input) => {
+    const upstream = input.inputs.rate as { v?: number } | undefined;
+    return { result: respond(upstream ? Math.max(1, Math.round(upstream.v!)) : input.params.rate!), elapsedMs: 1 };
+  };
+  const plan: AiComposePlan = {
+    title: '树数实验', summary: '',
+    add_nodes: [node, { ref: 'trees', type: 'slider', params: { min: 1, max: 12, step: 1, v: 6 } }],
+    wires: [{ from: 'trees', fromPort: 'out', to: 'r1', toPort: 'rate' }],
   };
   const { states } = await forgeComposeRuleNodes(plan, { generate: async () => makePayload(), run });
-  assert.equal(states.r1?.status, 'ready', states.r1?.error);
+  assert.equal(states.r1?.status, 'ready');
+});
+
+test('使用真实训练输出检验联动，只重试忽略该序列的评估块', async () => {
+  const evaluation = { ...node, ref: 'eval', rule_spec: { ...node.rule_spec, title: '评估',
+    inputs: [{ id: 'scores', label: '真实误差', kind: 'series' as const }] } };
+  const plan: AiComposePlan = {
+    title: '串联误差', summary: '',
+    add_nodes: [node, evaluation, { ref: 'slider', type: 'slider', params: { min: 0, max: 1, step: 0.1, v: 0 } }],
+    wires: [{ from: 'slider', fromPort: 'out', to: 'r1', toPort: 'rate' },
+      { from: 'r1', fromPort: 'trend', to: 'eval', toPort: 'scores' }],
+  };
+  const calls: string[] = [];
+  const feedback: string[] = [];
+  const run: RuleCheckRunner = async (code, input) => {
+    const rate = input.inputs.rate as { v: number } | undefined;
+    const scores = input.inputs.scores as { values: number[] } | undefined;
+    const value = scores ? (code === 'bad evaluation' && scores.values[0]! >= 10 ? 0 : scores.values[0]!)
+      : rate ? 10 + rate.v : input.params.rate!;
+    return { result: respond(value), elapsedMs: 1 };
+  };
+  const { states } = await forgeComposeRuleNodes(plan, {
+    generate: async (input) => {
+      const isEvaluation = input.prompt.startsWith('评估');
+      calls.push(isEvaluation ? 'evaluation' : 'training');
+      if (input.last_error) feedback.push(input.last_error);
+      return makePayload({ code: isEvaluation && !input.last_error ? 'bad evaluation' : 'ok' });
+    }, run,
+  });
+  assert.deepEqual(calls, ['training', 'evaluation', 'evaluation']);
+  assert.match(feedback[0] ?? '', /真实误差.*10.*11/);
+  assert.equal(states.r1?.status, 'ready');
+  assert.equal(states.eval?.status, 'ready');
+});
+
+test('误差评估必须保留上游曲线并以真实末项作为最终误差', async () => {
+  const inputs = [{ id: 'errors', label: '误差序列', kind: 'series' as const }];
+  const evaluation = { ...node, rule_spec: { ...node.rule_spec, inputs, preserve_series_input: 'errors' } };
+  const payload = makePayload({ inputs });
+  const runWith = (corrupt: (values: number[]) => number[]): RuleCheckRunner => async (_code, input) => {
+    const upstream = input.inputs.errors as { values: number[] } | undefined;
+    if (!upstream) return { result: respond(input.params.rate!), elapsedMs: 1 };
+    const values = corrupt(upstream.values);
+    return { result: { data: { value: values.at(-1), outputs: { trend: values } },
+      frames: [{ title: '误差', series: [{ label: '误差', values }] }] }, elapsedMs: 1 };
+  };
+  assert.equal(await verifyForgedNode(evaluation, payload, ['errors'], { run: runWith(v => v) }), '');
+  assert.match(await verifyForgedNode(evaluation, payload, ['errors'], { run: runWith(v => v.slice(1)) }), /原始序列/);
 });
 
 test('铸造队列：有限并发 2，逐块状态推进到通过', async () => {
@@ -152,131 +198,4 @@ test('多轮增量：ref 与 rule_spec 未变化的已通过积木直接复用�
   assert.equal(calls, 2);
   assert.equal(second.states.r1?.status, 'ready');
   assert.equal(second.states.r2?.status, 'ready');
-});
-
-
-test('滑杆上限不在步长网格时使用实际可达的替代值', () => {
-  const samples = upstreamProbeSamples({ id: 'rate', label: '速率', kind: 'scalar' },
-    { key: 'rate', label: '速率', value: 0.5, min: 0.5, max: 2.2, step: 0.5 });
-  assert.deepEqual(samples, [{ kind: 'scalar', v: 0.5 }, { kind: 'scalar', v: 2 }]);
-});
-
-
-test('失败方块单独重试时保留已经通过的方块', async () => {
-  const plan: AiComposePlan = {
-    title: '分块重试', summary: '', wires: [], add_nodes: [
-      { ...node, rule_spec: { ...node.rule_spec!, title: '已通过积木', inputs: [] } },
-      { ...node, ref: 'retry', rule_spec: { ...node.rule_spec!, title: '待重试积木', inputs: [] } },
-    ],
-  };
-  const run: RuleCheckRunner = async (_code, input) => ({ result: respond(input.params.rate ?? 0.5), elapsedMs: 1 });
-  const first = await forgeComposeRuleNodes(plan, {
-    run,
-    generate: async ({ prompt }) => {
-      if (prompt.startsWith('待重试积木')) throw new Error('模型超时');
-      return makePayload();
-    },
-  });
-  assert.equal(first.states.r1?.status, 'ready');
-  assert.equal(first.states.retry?.status, 'error');
-  assert.equal(first.states.retry?.attempts, 3);
-  const retried: string[] = [];
-  const second = await forgeComposeRuleNodes(plan, {
-    run, onlyRef: 'retry', previous: first.states,
-    generate: async ({ prompt }) => { retried.push(prompt); return makePayload(); },
-  });
-  assert.equal(retried.length, 1);
-  assert.match(retried[0]!, /^待重试积木/);
-  assert.equal(second.states.r1, first.states.r1);
-  assert.equal(second.states.retry?.status, 'ready');
-  assert.equal(second.forgedPayloads.size, 2);
-});
-
-test('静态检查：已接线但代码从不读取的滑杆被判为假参数', () => {
-  const reads = makePayload({
-    inputs: [{ id: 'ssthresh', label: '阈值', kind: 'scalar' }],
-    code: "function run({ inputs }) { const s = inputs.ssthresh?.v ?? 8; return { data: {}, frames: [] }; }",
-  });
-  assert.equal(findUnconsumedInput(reads, ['ssthresh']), null);
-  const viaParams = makePayload({
-    inputs: [{ id: 'ssthresh', label: '阈值', kind: 'scalar' }],
-    code: "function run({ params }) { return { data: {}, frames: [] }; }".replace('params }', 'params }) { const _ = params.ssthresh; '),
-  });
-  assert.equal(findUnconsumedInput(viaParams, ['ssthresh']), null);
-  const fake = makePayload({
-    inputs: [{ id: 'ssthresh', label: '阈值', kind: 'scalar' }],
-    code: "function run() { const ssthresh = 8; return { data: {}, frames: [] }; }",
-  });
-  const failure = findUnconsumedInput(fake, ['ssthresh']);
-  assert.match(failure ?? '', /从未读取 inputs\.ssthresh/);
-  assert.match(failure ?? '', /阈值/);
-});
-
-test('已验收内核自带 payload：跳过铸造模型，直接校验为 ready', async () => {
-  const payload = makePayload();
-  const plan: AiComposePlan = {
-    title: '内核复用', summary: '',
-    add_nodes: [
-      { ref: 'slider', type: 'slider', params: { v: 0.2, min: 0, max: 1, step: 0.1 } },
-      { ref: 'r1', type: 'aiRuleBlock', params: {},
-        rule_spec: { ...node.rule_spec, payload } },
-    ],
-    wires: [{ from: 'slider', fromPort: 'out', to: 'r1', toPort: 'rate' }],
-  };
-  let generateCalls = 0;
-  const run: RuleCheckRunner = async (_code, input) => {
-    const upstream = input.inputs.rate as { v?: number } | undefined;
-    const rate = typeof upstream?.v === 'number' ? upstream.v : input.params.rate ?? 0.5;
-    return { result: respond(rate), elapsedMs: 1 };
-  };
-  const { states } = await forgeComposeRuleNodes(plan, {
-    generate: async () => { generateCalls += 1; return makePayload(); }, run,
-  });
-  assert.equal(states.r1?.status, 'ready', states.r1?.error);
-  assert.equal(generateCalls, 0, '命中内核时不应调用铸造模型');
-});
-
-test('内核 payload 校验失败时回落到正常铸造流程', async () => {
-  const badPayload = makePayload({ code: 'function run() { return { data: {}, frames: [] }; }' });
-  const plan: AiComposePlan = {
-    title: '内核回落', summary: '',
-    add_nodes: [
-      { ref: 'slider', type: 'slider', params: { v: 0.2, min: 0, max: 1, step: 0.1 } },
-      { ref: 'r1', type: 'aiRuleBlock', params: {},
-        rule_spec: { ...node.rule_spec, payload: badPayload } },
-    ],
-    wires: [{ from: 'slider', fromPort: 'out', to: 'r1', toPort: 'rate' }],
-  };
-  let generateCalls = 0;
-  const run: RuleCheckRunner = async (code, input) => {
-    if (code.includes('frames: []')) return { result: { data: {}, frames: [] }, elapsedMs: 1 };
-    const upstream = input.inputs.rate as { v?: number } | undefined;
-    const rate = typeof upstream?.v === 'number' ? upstream.v : input.params.rate ?? 0.5;
-    return { result: respond(rate), elapsedMs: 1 };
-  };
-  const { states } = await forgeComposeRuleNodes(plan, {
-    generate: async () => {
-      generateCalls += 1;
-      return makePayload({ code: 'function run() { return good(); }' });
-    }, run,
-  });
-  assert.equal(states.r1?.status, 'ready', states.r1?.error);
-  assert.ok(generateCalls >= 1, '内核失效时应回落调用铸造');
-});
-
-test('解构读取输入的规则通过，忽略输入的规则被拦截（动态硬门槛，不靠正则）', async () => {
-  // 解构/可选链等合法写法静态正则认不出，但只要真实消费上游数据、双样本输出不同，就应放行。
-  const destructured = makePayload({
-    code: 'function run({ inputs }) { const { rate } = inputs; return { data: {}, frames: [] }; }',
-  });
-  const runDestructured: RuleCheckRunner = async (_code, input) => {
-    const rate = (input.inputs.rate as { v?: number } | undefined)?.v ?? input.params.rate ?? 0.5;
-    return { result: respond(rate), elapsedMs: 1 };
-  };
-  assert.equal(await verifyForgedNode(node, destructured, ['rate'], { run: runDestructured }), '');
-  const ignored = makePayload({ code: 'function run() { return { data: {}, frames: [] }; }' });
-  const runIgnored: RuleCheckRunner = async () => ({ result: respond(0.5), elapsedMs: 1 });
-  const failure = await verifyForgedNode(node, ignored, ['rate'], { run: runIgnored });
-  // 忽略输入必然被拦；可能是独立 controls 扰动先拦，也可能是双样本比对拦，两种都说明“输入未被真实消费”。
-  assert.match(failure, /输出无任何变化|输出完全不变/);
 });

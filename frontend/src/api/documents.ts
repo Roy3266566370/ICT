@@ -24,7 +24,12 @@ export const createBlankMaterial=(body:{title:string;aspect_ratio:'16:9'|'4:3';t
 export const renameMaterial=(id:string,title:string)=>requestJson<{title:string}>(`/api/v1/materials/${encodeURIComponent(id)}`,{
   method:'PATCH',body:JSON.stringify({title}),
 });
-export const getDocument=(id:string)=>requestJson<SceneDocument>(`/api/v1/materials/${encodeURIComponent(id)}/document`);
+export const getDocument=(id:string,signal?:AbortSignal)=>
+  requestJson<SceneDocument>(`/api/v1/materials/${encodeURIComponent(id)}/document`,{signal});
+
+export const getMaterialRenders=(id:string,signal?:AbortSignal)=>
+  requestJson<{engine:string|null;pages:{page_no:number;image_url:string}[]}>(
+    `/api/v1/materials/${encodeURIComponent(id)}/renders`,{signal});
 export const createSceneDiagram=(id:string,page:number,text:string,ai=false)=>requestJson<{diagram:import('@/living/diagram').DiagramDoc}>(
   `/api/v1/materials/${encodeURIComponent(id)}/document/pages/${page}/diagram`,{method:'POST',body:JSON.stringify({text,ai})});
 export const getDocumentCapabilities=(id:string)=>requestJson<{free_editing:boolean;engine:string;reason:string|null}>(

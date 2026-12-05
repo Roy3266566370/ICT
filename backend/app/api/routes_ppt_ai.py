@@ -35,7 +35,9 @@ from ..settings import get_settings
 from . import DBDep, SessionDep, WriteDep, API_PREFIX, ok, owned_material
 from ..ppt_ai.branches import BranchConflict, create_branch, migrate_branch_state, patch_branch, to_state
 from ..ppt_ai.client import PPTAIClient, PPTAIError
+from ..ppt_ai.response_models import PageLabParameter, Timeline
 from ..ppt_ai.page_lab import (
+    MAX_PROGRAM_CHARS,
     PageLabError,
     collect_page_context,
     generate_page_lab,
@@ -1316,8 +1318,22 @@ def get_ai_recommendations(material_id: str, request: Request, ctx: SessionDep, 
                         "recommended_pages": top_items})
 
 
+class PageLabRevisionBase(StrictBody):
+    title: str = Field(max_length=240)
+    summary: str = Field(default="", max_length=1000)
+    program: str = Field(min_length=1, max_length=MAX_PROGRAM_CHARS)
+    params: list[PageLabParameter] = Field(default_factory=list, max_length=6)
+    timeline: Timeline | None = None
+
+
+class PageLabRevision(StrictBody):
+    feedback: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+    previous: PageLabRevisionBase
+
+
 class PageLabBody(StrictBody):
     force: bool = False
+    revision: PageLabRevision | None = None
 
 
 def _page_lab_lock(material_id: str, page_no: int) -> threading.Lock:
@@ -1373,7 +1389,7 @@ def create_page_lab(
 
     try:
         report_stage(1)
-        cached = None if body.force else load_cached_lab(material.id, page_no)
+        cached = None if body.force or body.revision else load_cached_lab(material.id, page_no)
         if cached is not None and not cached.get('context_hash'):
             # Historical files predate context fingerprints and remain viewable.
             return ok(request, {"lab": cached, "cached": True})
@@ -1392,13 +1408,15 @@ def create_page_lab(
                 on_stage=report_stage,
                 on_event=report_event,
                 material_id=material.id,
+                revision=body.revision.model_dump(exclude_none=True) if body.revision else None,
             )
         except PPTAIError as exc:
             raise model_unavailable(str(exc)) from exc
         except PageLabError as exc:
             raise model_unavailable(str(exc)) from exc
         lab['context_hash'] = context_hash
-        save_cached_lab(material.id, page_no, lab)
+        if body.revision is None:
+            save_cached_lab(material.id, page_no, lab)
         return ok(request, {"lab": lab, "cached": False})
     finally:
         with _PAGE_LAB_LOCKS_GUARD:
@@ -1423,7 +1441,7 @@ def create_page_lab_stream(
     def _encode(ev: str, data: dict[str, Any]) -> str:
         return f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
-    cached = None if body.force else load_cached_lab(material.id, page_no)
+    cached = None if body.force or body.revision else load_cached_lab(material.id, page_no)
     try:
         context = collect_page_context(db, material.id, page_no, material.title or "")
     except PageLabError as exc:
@@ -1474,9 +1492,11 @@ def create_page_lab_stream(
                 on_stage=_on_stage,
                 on_event=_on_event,
                 material_id=mat_id,
+                revision=body.revision.model_dump(exclude_none=True) if body.revision else None,
             )
             lab["context_hash"] = context_hash
-            save_cached_lab(mat_id, page_no, lab)
+            if body.revision is None:
+                save_cached_lab(mat_id, page_no, lab)
             ev_queue.put(("done", {"lab": lab, "cached": False}))
         except (PPTAIError, PageLabError) as exc:
             ev_queue.put(("error", {"message": str(exc)}))

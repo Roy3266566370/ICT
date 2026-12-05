@@ -48,6 +48,7 @@ FUNCTIONS = {
     "cosh": sp.cosh,
     "tanh": sp.tanh,
     "exp": sp.exp,
+    "erf": sp.erf,
     "log": sp.log,
     "ln": sp.log,
     "sqrt": sp.sqrt,

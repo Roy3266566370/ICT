@@ -16,6 +16,9 @@ const SpacePage = lazy(routeLoaders.space);
 const SharePage = lazy(routeLoaders.share);
 const MaterialDeckPage = lazy(routeLoaders.workbench);
 const LivingPagesPage = lazy(routeLoaders.living);
+const BuiltinSampleLoadingPage = lazy(() => routeLoaders.living().then(module => ({
+  default: module.BuiltinSampleLoadingPage,
+})));
 const WorkshopPage = lazy(routeLoaders.workshop);
 const WorkSharePage = lazy(routeLoaders.workShare);
 const LoginPage = lazy(routeLoaders.login);
@@ -129,6 +132,7 @@ export const routes: RouteObject[] = [
       { path: 'labs/*', element: <Navigate to="/plaza?tab=specimens" replace /> },
       { path: 'lab-share/*', element: <Navigate to="/workshop" replace /> },
       { path: 'living', element: <LivingPagesPage /> },
+      { path: 'living/samples/:sampleId', element: <BuiltinSampleLoadingPage /> },
       { path: 'workshop', element: <WorkshopPage /> },
       { path: 'work-shares/:shareId', element: <WorkSharePage /> },
       { path: 'w/:shareId', element: <LegacyWorkShareRedirect /> },

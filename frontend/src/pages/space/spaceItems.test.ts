@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSpaceItems, filterSpaceItems, findEarliestExpiry, materialCoverUrl, pickContinueItem } from './spaceItems.ts';
+import { buildSpaceItems, filterSpaceItems, findEarliestExpiry, pickContinueItem } from './spaceItems.ts';
 import type { MaterialSummary } from '../../api/types';
 import type { WorkSummary } from '../../api/works';
 import type { CustomBlockRecord } from '../../canvas/customBlocks.ts';
@@ -15,7 +15,6 @@ const block = { id: 'block', title: 'Vector 积木', createdAt: Date.parse('2026
 test('全部内容按真实时间倒序混排，损坏日期排在末尾', () => {
   assert.deepEqual(buildSpaceItems([sheet, { ...sheet, material_id: 'bad', created_at: 'invalid' }], [work], [block])
     .map(({kind, id}) => [kind, id]), [['block', 'block'], ['work', 'project'], ['material', 'one/slide'], ['material', 'bad']]);
-  assert.equal(materialCoverUrl(sheet.material_id), '/api/v1/materials/one%2Fslide/renders/s01.png');
 });
 
 test('个人空间内容库同时保留课件与作品标题', () => {

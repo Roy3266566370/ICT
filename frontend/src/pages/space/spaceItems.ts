@@ -43,10 +43,6 @@ export function filterSpaceItems(items: readonly SpaceItem[], filter: SpaceFilte
   return items.filter(item => (filter === 'all' || item.kind === filter) && item.title.toLowerCase().includes(needle));
 }
 
-export function materialCoverUrl(materialId: string): string {
-  return `/api/v1/materials/${encodeURIComponent(materialId)}/renders/s01.png`;
-}
-
 export function findEarliestExpiry(materials: readonly Pick<MaterialSummary, 'expires_at'>[]): string | null {
   let expiry = null;
   let earliest = Infinity;

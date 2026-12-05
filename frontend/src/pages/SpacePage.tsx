@@ -290,6 +290,8 @@ function SpaceStudio({
   const [signingOut, setSigningOut] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [toast, setToast] = useState('');
+  const blocksDialogRef = useRef<HTMLDialogElement>(null);
+  const [blockMessage, setBlockMessage] = useState('');
   const [deletingBlockId, setDeletingBlockId] = useState<string | null>(null);
   const toastTimer = useRef<number>();
 
@@ -303,6 +305,7 @@ function SpaceStudio({
   const deleteBlock = async (block: CustomBlockRecord) => {
     if (deletingBlockId || !window.confirm(`删除积木「${block.title}」？`)) return;
     setDeletingBlockId(block.id);
+    setBlockMessage('');
     try {
       if (block.source === 'cloud') {
         await blueprintsApi.remove(block.id, scope);
@@ -315,9 +318,9 @@ function SpaceStudio({
         refreshLocalBlocks();
         if (listCustomBlocks(scope).some((item) => item.id === block.id)) throw new Error('浏览器未能删除本机积木');
       }
-      showToast('已删除积木');
+      setBlockMessage('已删除积木');
     } catch (error) {
-      showToast(`删除积木失败：${errorMessage(error)}`);
+      setBlockMessage(`删除积木失败：${errorMessage(error)}`);
     } finally {
       setDeletingBlockId(null);
     }
@@ -648,8 +651,6 @@ function SpaceStudio({
 
           {prefsSummaryCard}
 
-          <SpaceLibrary materials={materials} works={works} blocks={blocks} now={now} />
-
           <section className={`${styles.card} ${styles.bentoAssets}`} aria-label="个人资产与备份管家">
             <div className={styles.cardPad}>
               <div className={styles.cardHead}>
@@ -681,24 +682,13 @@ function SpaceStudio({
                 </div>
               </div>
               {blocks.length > 0 && (
-                <details className={styles.assetBlocks}>
-                  <summary>管理自研积木</summary>
-                  <ul className={styles.assetRows}>
-                    {blocks.map((block) => (
-                      <li key={block.id} className={styles.assetRow}>
-                        <Link to={`/canvas?customBlock=${encodeURIComponent(block.id)}`}>{block.title}</Link>
-                        <span className={styles.assetBlockActions}>
-                          <span>{block.source === 'cloud' ? '云端' : '本机'}</span>
-                          <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnDangerGhost}`}
-                            aria-label={`删除积木 ${block.title}`} disabled={deletingBlockId !== null}
-                            onClick={() => void deleteBlock(block)}>
-                            {deletingBlockId === block.id ? '正在删除…' : '删除'}
-                          </button>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
+                <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost} ${styles.manageBlocksBtn}`}
+                  aria-haspopup="dialog" onClick={() => {
+                    setBlockMessage('');
+                    blocksDialogRef.current?.showModal();
+                  }}>
+                  管理自研积木
+                </button>
               )}
               <div className={styles.assetActions}>
                 <button
@@ -722,6 +712,8 @@ function SpaceStudio({
               {importError ? <p className={styles.fieldError} role="alert" style={{ marginTop: 8 }}>{importError}</p> : null}
             </div>
           </section>
+
+          <SpaceLibrary materials={materials} works={works} blocks={blocks} now={now} />
 
           {user && <SpacePublicWorks userId={user.user_id} />}
         </div>
@@ -830,6 +822,32 @@ function SpaceStudio({
           onConfirm={handleAvatarConfirm}
         />
       ) : null}
+
+      <dialog ref={blocksDialogRef} className={styles.blocksDialog} aria-labelledby="space-blocks-title">
+        <div className={styles.cardHead}>
+          <h2 id="space-blocks-title" className={styles.cardTitle}>自研积木清单</h2>
+          <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnGhost}`}
+            onClick={() => blocksDialogRef.current?.close()}>关闭</button>
+        </div>
+        {blocks.length > 0 ? (
+          <ul className={`${styles.assetRows} ${styles.blocksDialogList}`}>
+            {blocks.map((block) => (
+              <li key={block.id} className={styles.assetRow}>
+                <Link to={`/canvas?customBlock=${encodeURIComponent(block.id)}`}>{block.title}</Link>
+                <span className={styles.assetBlockActions}>
+                  <span>{block.source === 'cloud' ? '云端' : '本机'}</span>
+                  <button type="button" className={`${styles.btn} ${styles.btnSm} ${styles.btnDangerGhost}`}
+                    aria-label={`删除积木 ${block.title}`} disabled={deletingBlockId !== null}
+                    onClick={() => void deleteBlock(block)}>
+                    {deletingBlockId === block.id ? '正在删除…' : '删除'}
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className={styles.listState}>暂无自研积木</p>}
+        {blockMessage && <p className={styles.blockMessage} role="status">{blockMessage}</p>}
+      </dialog>
 
       {posterModalOpen && authenticated && user ? (
         <CreatorPosterModal

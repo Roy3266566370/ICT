@@ -1,25 +1,76 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { getDocument, getMaterialRenders } from '@/api/documents';
+import { useScopedQueryKeys } from '@/api/queryKeys';
 import { SUBJECT_LABELS } from '@/labs/types';
 import { customBlockBadge } from '@/canvas/customBlocks';
-import { pageUrl } from '@/components/presentation/pageUrls';
+import { pageThumbUrl } from '@/components/presentation/pageUrls';
 import type { WorkSummary } from '@/api/works';
-import { materialCoverUrl, relativeAssetTime, SPACE_KIND_LABEL, spaceItemHref, type SpaceItem } from './spaceItems.ts';
+import { relativeAssetTime, SPACE_KIND_LABEL, spaceItemHref, type SpaceItem } from './spaceItems.ts';
 import styles from '../SpacePage.module.css';
 
 type WorkCover = WorkSummary & { subject?: string; preview_url?: string };
 
+const SceneThumbnail = lazy(() => import('@/components/presentation/ThumbnailRail')
+  .then(module => ({ default: module.SceneThumbnail })));
+
+async function loadMaterialCover(id: string, signal: AbortSignal) {
+  const renders = await getMaterialRenders(id, signal);
+  const firstRender = renders.pages.find(page => page.page_no === 1);
+  const image = firstRender
+    ? pageThumbUrl(`/api/v1/materials/${encodeURIComponent(id)}/${firstRender.image_url}`)
+    : undefined;
+  // Project and HTML imports can provide a raster background without the editable objects.
+  if (image && renders.engine !== 'project_package' && renders.engine !== 'offline_html_import') return { image };
+  const document = await getDocument(id, signal);
+  const page = document.pages[0];
+  return {
+    image,
+    page,
+    master: document.theme ? { theme: document.theme, index: 1, total: document.pages.length } : undefined,
+  };
+}
+
 export function SpaceCover({ item, eager = false }: { item: SpaceItem; eager?: boolean }): JSX.Element {
+  const host = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const materialStatus = item.kind === 'material' ? item.record.status : undefined;
+  const keys = useScopedQueryKeys();
+  const { data: cover } = useQuery({
+    queryKey: [...keys.material(item.id), 'cover', materialStatus],
+    queryFn: ({ signal }) => loadMaterialCover(item.id, signal),
+    enabled: (eager || visible) && (materialStatus === 'ready' || materialStatus === 'awaiting_confirmation'),
+    retry: false,
+  });
+  useEffect(() => {
+    if (!materialStatus || eager || visible || !host.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setVisible(true);
+    }, { rootMargin: '100px' });
+    observer.observe(host.current);
+    return () => observer.disconnect();
+  }, [materialStatus, eager, visible]);
+
   const work = item.kind === 'work' ? item.record as WorkCover : undefined;
-  const image = item.kind === 'material' ? pageUrl(materialCoverUrl(item.id)) : work?.preview_url;
-  const imageKey = `${image ?? ''}:${item.kind === 'material' ? item.record.status : ''}`;
+  const scene = cover?.page?.rendered_only && cover.image ? undefined : cover?.page;
+  const image = scene ? undefined : cover?.image ?? work?.preview_url;
+  const imageKey = `${image ?? ''}:${materialStatus ?? ''}`;
   const [failedImage, setFailedImage] = useState<string>();
   const hasImage = Boolean(image && imageKey !== failedImage);
   const status = item.kind === 'material' && (item.record.status === 'processing' ? '转换中'
     : item.record.status === 'failed' ? '转换失败' : null);
-  return <div className={styles.cardCover} data-kind={item.kind} data-subject={work?.subject}>
+  const initial = <span className={styles.coverInitial} aria-hidden="true">{Array.from(item.title)[0]}</span>;
+  return <div ref={host} className={styles.cardCover} data-kind={item.kind} data-subject={work?.subject}>
     {hasImage && <img key={imageKey} src={image} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" onError={() => setFailedImage(imageKey)}/>}
-    {!hasImage && item.kind !== 'block' && <span className={styles.coverInitial} aria-hidden="true">{Array.from(item.title)[0]}</span>}
+    {scene ? (
+      <Suspense fallback={initial}>
+        <div className={styles.coverScene} aria-hidden="true" ref={node => node?.setAttribute('inert', '')}
+          style={{ aspectRatio: scene.width / scene.height }}>
+          <SceneThumbnail page={scene} master={cover?.master}/>
+        </div>
+      </Suspense>
+    ) : !hasImage && item.kind !== 'block' && initial}
     {item.kind === 'block' && <div className={styles.blockCoverDetail}>
       <span className={styles.blockGlyph} aria-hidden="true"><i/><i/><i/></span>
       <strong>{item.record.kind === 'aiRule' ? 'AI 规则积木' : `${item.record.sub.nodes.filter((n) => n.type !== 'portIn' && n.type !== 'portOut').length} 个对象`}</strong>

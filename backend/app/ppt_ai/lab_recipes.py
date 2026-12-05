@@ -286,40 +286,73 @@ def _build_linalg_svd_program(_slots: Mapping[str, Any]) -> str:
 
 
 def _build_prob_normal_program(_slots: Mapping[str, Any]) -> str:
-    """概率统计：正态分布密度曲线、置信区间阴影、均值与标准化 z 分数。"""
+    """以原坐标轴的截断值为输入，展示密度、标准分和左尾概率。"""
     return (
         "function render(input){"
-        "var mu=input.mu,sg=Math.max(0.25,input.sigma),zBound=input.z_bound;"
+        "var mu=input.mu,sg=input.sigma,zBound=input.z_bound;"
         "var t=Math.max(0,Math.min(1,input.t));"
-        "var curZ=-3.5+(zBound+3.5)*t;"
+        "var cutX=(1-t)*(mu-4*sg)+t*zBound;"
+        "var curZ=(cutX-mu)/sg;"
+        "var xmin=Math.min(-3.3,mu-4.5*sg),xmax=Math.max(3.3,mu+4.5*sg);"
         "var box={x:52,y:34,w:430,h:344};"
         "var pts=[];var peak=1/(sg*Math.sqrt(2*Math.PI));"
         "var yMax=Math.max(0.5,peak*1.25);"
-        "for(var i=0;i<=80;i++){var x=-5+10*i/80;var u=(x-mu)/sg;pts.push([x,peak*Math.exp(-0.5*u*u)]);}"
-        "var cutX=Math.max(-4.9,Math.min(4.9,mu+curZ*sg));"
+        "for(var i=0;i<=80;i++){var x=xmin+(xmax-xmin)*i/80;var u=(x-mu)/sg;pts.push([x,peak*Math.exp(-0.5*u*u)]);}"
         "function erfApprox(z){var s=z<0?-1:1;var az=Math.abs(z)/Math.sqrt(2);var k=1/(1+0.3275911*az);var y=1-(((((1.061405429*k-1.453152027)*k)+1.421413741)*k-0.284496736)*k+0.254829592)*k*Math.exp(-az*az);return 0.5*(1+s*y);}"
-        "var cdf=erfApprox((cutX-mu)/sg);"
-        "var pdfAtCut=peak*Math.exp(-0.5*Math.pow((cutX-mu)/sg,2));"
-        "function toX(vx){return box.x+((vx+5)/10)*box.w;}"
+        "var cdf=erfApprox(curZ);"
+        "var pdfAtCut=peak*Math.exp(-0.5*curZ*curZ);"
+        "function toX(vx){return box.x+((vx-xmin)/(xmax-xmin))*box.w;}"
         "function toY(vy){return box.y+box.h-(vy/yMax)*box.h;}"
         "var nodes=["
-        "{id:'ax',type:'axes',box:box,x_min:-5,x_max:5,y_min:0,y_max:yMax,x_label:'x',y_label:'f(x)'},"
-        "{id:'dist',type:'distribution',box:box,x_min:-5,x_max:5,y_min:0,y_max:yMax,points:pts,mean:mu,shade:[-5,cutX],color:'#2563eb'},"
+        "{id:'ax',type:'axes',box:box,x_min:xmin,x_max:xmax,y_min:0,y_max:yMax,x_label:'x',y_label:'f(x)'},"
+        "{id:'dist',type:'distribution',box:box,x_min:xmin,x_max:xmax,y_min:0,y_max:yMax,points:pts,mean:mu,shade:[xmin,cutX],color:'#2563eb'},"
         "{id:'cut',type:'line',x1:toX(cutX),y1:toY(0),x2:toX(cutX),y2:toY(pdfAtCut),style:{stroke:'#0f766e',strokeWidth:2.2,dash:[4,3]}},"
         "{id:'pt',type:'point',x:toX(cutX),y:toY(pdfAtCut),r:5,style:{fill:'#0f766e'}},"
         "{id:'card',type:'rect',x:500,y:34,w:198,h:344,rx:12,style:{fill:'#ffffff',stroke:'#e2e8f0',strokeWidth:1.2}},"
         "{id:'h',type:'text',x:514,y:62,text:'正态分布读数',style:{fill:'#0f172a',fontSize:14,fontWeight:700}},"
         "{id:'f',type:'formula',x:514,y:100,tex:'X\\\\sim N('+mu.toFixed(1)+','+sg.toFixed(1)+'^2)',style:{fill:'#2563eb',fontSize:14}},"
         "{id:'v1',type:'text',x:514,y:148,text:'截断点 x = '+cutX.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
-        "{id:'v2',type:'text',x:514,y:176,text:'标准分 z = '+curZ.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
+        "{id:'v2',type:'text',x:514,y:176,text:'换算后的标准分 = '+curZ.toFixed(2),style:{fill:'#334155',fontSize:12.5}},"
         "{id:'v3',type:'text',x:514,y:210,text:'累积概率 P(X≤x)',style:{fill:'#475569',fontSize:12}},"
         "{id:'v4',type:'text',x:514,y:248,text:(cdf*100).toFixed(1)+'%',style:{fill:'#0f766e',fontSize:22,fontWeight:700}},"
         "{id:'v5',type:'text',x:514,y:288,text:'峰值 f(μ) = '+peak.toFixed(3),style:{fill:'#c4622d',fontSize:12}},"
         "{id:'tip',type:'text',x:514,y:346,text:'拖动绿点改变区间上限',style:{fill:'#64748b',fontSize:11}}"
         "];"
-        "var interactions=[{type:'drag-handle',id:'h_cut',label:'拖上限',x:toX(Math.max(-4.8,Math.min(4.8,mu+zBound*sg))),y:toY(0.05*yMax),xParam:'z_bound',snap:0.1,color:'#0f766e',bounds:{xMin:toX(Math.max(-4.8,mu-3*sg)),xMax:toX(Math.min(4.8,mu+3*sg)),yMin:box.y,yMax:box.y+box.h},valueRange:{x:[-3,3]}}];"
-        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{peak:peak},interactions:interactions,nodes:nodes};}"
+        "var interactions=[{type:'drag-handle',id:'h_cut',label:'拖上限',x:toX(zBound),y:toY(0.05*yMax),xParam:'z_bound',snap:0.1,color:'#0f766e',bounds:{xMin:toX(-3),xMax:toX(3),yMin:box.y,yMax:box.y+box.h},valueRange:{x:[-3,3]}}];"
+        "return {version:'ppt-ai.view.1',width:720,height:420,metrics:{probability:cdf,peak:peak},interactions:interactions,nodes:nodes};}"
     )
+
+
+def _build_z_score_program(_slots: Mapping[str, Any]) -> str:
+    return """
+function render(input) {
+  const { observation, mean, sd, t } = input;
+  const current = mean + (observation - mean) * t;
+  const z = (current - mean) / sd;
+  const lo = Math.min(observation, mean - 3 * sd) - sd / 2;
+  const hi = Math.max(observation, mean + 3 * sd) + sd / 2;
+  const toX = value => 66 + (value - lo) / (hi - lo) * 588;
+  const tick = index => {
+    const x = toX(mean + index * sd);
+    return [
+      {id:'tick'+index,type:'line',x1:x,y1:153,x2:x,y2:171,style:{stroke:'#475569',strokeWidth:2}},
+      {id:'number'+index,type:'text',x:x-5,y:193,text:String(index),style:{fill:'#475569',fontSize:13}}
+    ];
+  };
+  const nodes = [
+    {id:'steps',type:'step-flow',box:{x:46,y:28,w:628,h:48},steps:['从均值出发','按标准差计量','到达观测值'],activeIndex:t<0.25?0:t<1?1:2},
+    {id:'axis',type:'line',x1:66,y1:162,x2:654,y2:162,style:{stroke:'#94A3B8',strokeWidth:2}},
+    ...[-3,-2,-1,0,1,2,3].flatMap(tick),
+    {id:'distance',type:'line',x1:toX(mean),y1:146,x2:toX(current),y2:146,style:{stroke:'#2563EB',strokeWidth:4}},
+    {id:'observation',type:'point',x:toX(current),y:146,r:7,style:{fill:'#2563EB'}},
+    {id:'units',type:'text',x:65,y:226,text:'刻度单位：离均值多少个标准差',style:{fill:'#475569',fontSize:13}},
+    {id:'readings',type:'text',x:65,y:275,text:'当前观测值 '+current.toFixed(2)+'   均值 '+mean.toFixed(2)+'   标准差 '+sd.toFixed(2),style:{fill:'#0F172A',fontSize:16}},
+    {id:'score',type:'text',x:65,y:323,text:'Z = '+z.toFixed(3),style:{fill:'#2563EB',fontSize:27,fontWeight:700}},
+    {id:'formula',type:'text',x:65,y:370,text:'Z =（当前观测值 − 均值）÷ 标准差',style:{fill:'#475569',fontSize:15}}
+  ];
+  return {version:'ppt-ai.view.1', width:720, height:420, nodes, interactions:[], metrics:{z_score:z}};
+}
+"""
 
 
 def _build_calculus_program(_slots: Mapping[str, Any]) -> str:
@@ -580,7 +613,15 @@ def _normal_params(slots: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [
         {"id": "mu", "label": "均值 μ", "min": -3.0, "max": 3.0, "step": 0.1, "default": float(slots.get("mu", 0.0)), "unit": ""},
         {"id": "sigma", "label": "标准差 σ", "min": 0.3, "max": 2.5, "step": 0.1, "default": float(slots.get("sigma", 1.0)), "unit": ""},
-        {"id": "z_bound", "label": "分位上限 z", "min": -3.0, "max": 3.0, "step": 0.1, "default": 1.0, "unit": "σ"},
+        {"id": "z_bound", "label": "截断上限 z（原坐标）", "min": -3.0, "max": 3.0, "step": 0.1, "default": 1.0, "unit": ""},
+    ]
+
+
+def _z_score_params(_slots: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": "observation", "label": "观测值", "min": 0, "max": 100, "step": 1, "default": 70},
+        {"id": "mean", "label": "均值 μ", "min": 0, "max": 100, "step": 1, "default": 50},
+        {"id": "sd", "label": "标准差 σ", "min": 1, "max": 30, "step": 1, "default": 10},
     ]
 
 
@@ -1196,9 +1237,35 @@ RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
         priority=20,
     ),
     RecipeSpec(
+        id="statistics_z_score",
+        discipline="probability",
+        default_title="Z 分数与标准化",
+        default_summary="用标准差为单位，测量观测值离均值的距离与方向。",
+        keywords=("z score", "z-score", "标准分", "标准化分数"),
+        formula_hints=(),
+        params_factory=_z_score_params,
+        presets=(
+            {"id": "below", "label": "低于均值", "params": {"observation": 40, "mean": 50, "sd": 10}},
+            {"id": "above", "label": "高于均值两个标准差", "params": {"observation": 70, "mean": 50, "sd": 10}},
+        ),
+        timeline={"duration_s": 4, "stops": [
+            {"t": 0, "label": "均值处的标准分为 0"},
+            {"t": 0.5, "label": "以标准差为单位测量距离"},
+            {"t": 1, "label": "读出观测值的 Z 分数"},
+        ]},
+        explain=("Z 分数可用于任意分布，表示观测值偏离均值几个标准差",),
+        math_checks=({
+            "key": "z_score", "formula": "t*(observation-mean)/sd",
+            "source": "原页 Z = (observation − mean) / SD；动画按 t 扫过均值到观测值的距离。",
+            "tolerance": 1e-8,
+        },),
+        program_builder=_build_z_score_program,
+        priority=20,
+    ),
+    RecipeSpec(
         id="prob_normal_distribution",
         discipline="probability",
-        default_title="正态分布与置信区间概率",
+        default_title="正态分布与累积概率",
         default_summary="调节均值 μ、标准差 σ 与截断点，观察概率密度曲线形态与累积概率变化。",
         keywords=("正态分布", "高斯分布", "概率密度", "期望", "方差", "标准差", "置信区间", "中心极限定理", "gaussian", "normal distribution", "probability"),
         formula_hints=("n(", "μ", "σ", "p(x", "pdf", "cdf"),
@@ -1216,8 +1283,13 @@ RECIPE_CATALOG: tuple[RecipeSpec, ...] = (
                 {"t": 1.0, "label": "到达目标截断分位点"},
             ],
         },
-        explain=("μ 控制钟形曲线左右平移，σ 越小曲线越高瘦集中", "阴影面积即为累积分布函数 P(X ≤ x)"),
-        math_checks=(),
+        explain=("μ 控制钟形曲线的位置，σ 控制曲线的宽度", "截断上限 z 使用原坐标，动画终点的左尾概率是 Φ((z−μ)/σ)"),
+        math_checks=({
+            "key": "probability",
+            "formula": "(1 + erf(((1-t)*(mu-4*sigma) + t*z_bound-mu)/(sigma*sqrt(2))))/2",
+            "source": "原页给出正态分布的均值与标准差；按标准化后的正态累积分布重算阴影概率。",
+            "tolerance": 2e-7,
+        },),
         program_builder=_build_prob_normal_program,
         priority=18,
     ),
@@ -1433,6 +1505,11 @@ def route_page_recipe(
     hint_discipline = str((deck_hint or {}).get("discipline") or "")
 
     for spec in RECIPE_CATALOG:
+        if spec.id == "statistics_z_score" and not (
+            any(cue in title_low for cue in spec.keywords)
+            or re.search(r"\bz\s*=\s*(?:\(\s*)?(?:observation|观测值)\s*[-−]\s*(?:mean|均值)", body_low)
+        ):
+            continue
         if spec.id == "causal_exponential_fourier":
             signal = re.sub(r"\s+", "", unicodedata.normalize("NFKC", body_low))
             if not re.search(r"e\^?\(?[-−][\da-z.]*t\)?u\(t\)", signal) and "因果指数信号" not in signal:
@@ -1462,6 +1539,9 @@ def route_page_recipe(
                 continue
         score = 0.0
         signals: list[str] = []
+        if spec.id == "statistics_z_score":
+            score += 10.0
+            signals.append("topic:standardized_score")
         for kw in spec.keywords:
             kw_low = kw.lower()
             if kw_low in title_low:

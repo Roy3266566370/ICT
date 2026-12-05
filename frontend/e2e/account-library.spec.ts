@@ -80,7 +80,7 @@ test('/living 确认一次只发送一个删除请求', async ({ page }) => {
   expect(requests).toBe(1);
 });
 
-test('/space 展示置顶代表作与创作沉淀统计', async ({ page }) => {
+test('/space 展示课件内容库与创作沉淀统计', async ({ page }) => {
   await page.route('**/api/v1/**', route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === '/api/v1/me') return route.fallback();
@@ -93,12 +93,11 @@ test('/space 展示置顶代表作与创作沉淀统计', async ({ page }) => {
   });
 
   await page.goto('/space');
-  const showcase = page.getByLabel('置顶代表作');
-  await expect(showcase.getByRole('heading', { name: material.title })).toBeVisible();
-  await expect(showcase.getByRole('link', { name: /打开通文册/ })).toHaveAttribute(
-    'href',
-    `/materials/${material.material_id}/work`,
-  );
-  await expect(page.getByLabel('教学资产画像')).toContainText('2');
-  await expect(page.getByLabel('教学资产画像')).toContainText('课件页数');
+  // 个人主页已改为 Bento 展厅：课件在「我的内容」里直接给出，原「置顶代表作」展柜不再存在。
+  const library = page.getByLabel('我的内容');
+  const materialLink = library.getByRole('link', { name: new RegExp(material.title) });
+  await expect(materialLink).toBeVisible();
+  await expect(materialLink).toHaveAttribute('href', `/materials/${material.material_id}/work`);
+  await expect(library).toContainText('2 页');
+  await expect(page.getByLabel('访客档案')).toContainText('1 份课件');
 });

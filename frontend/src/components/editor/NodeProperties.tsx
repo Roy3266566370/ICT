@@ -6,6 +6,7 @@ import {ALIGN_ACTIONS,EditorIcon} from './EditorIcons';
 import type {ChartData, ChartSeries,DeckTheme,SceneNode,NodePatch,TextStyle,PageMetadata,PageTransition} from '@/document/types';
 import {DEFAULT_PAGE_TRANSITION_MS,PAGE_TRANSITIONS} from '@/document/pageTransitions';
 import {SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
+import {displayLayerName} from '@/document/shapeCatalog';
 import {WORKSHOP_PLUGIN_CATALOG,workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
 import {WorkshopPluginSettings} from './WorkshopPluginSettings';
 import {FONT_FAMILIES,fontFamilyLabel} from './fontFamilies';
@@ -216,7 +217,7 @@ function ObjectInspector(props:Props&{node:SceneNode}){
     <div className={styles.propertyTitle}>
       <div>
         <h2>{count>1?`已选择 ${count} 个对象`:node.type==='diagram'||node.type==='workshop_plugin'?NODE_LABELS[node.type]:`${NODE_LABELS[node.type]??'对象'}属性`}</h2>
-        <span>{node.whole_group?'组合图形（整体操作）':node.name}</span>
+        <span>{node.whole_group?'组合图形（整体操作）':displayLayerName(node)}</span>
       </div>
       {onCollapse&&<button type="button" className={styles.inspectorCollapseBtn} onClick={onCollapse} aria-label="隐藏属性面板" title="隐藏右侧面板">隐藏 ⟩</button>}
     </div>

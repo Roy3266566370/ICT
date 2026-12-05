@@ -1158,6 +1158,7 @@ def generate_page_lab(
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     material_id: str = "",
     use_recipes: bool = True,
+    revision: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """三层架构生成按页 AI 交互实验：
     - 第一层：规则路由 + 槽位抽取 + 同课件上下文提示；
@@ -1177,7 +1178,7 @@ def generate_page_lab(
                 pass
 
     # 第一层 + 第二层：路由命中学科配方（快、稳、美观、数学可核查）
-    if use_recipes:
+    if use_recipes and revision is None:
         deck_hint = get_deck_recipe_hint(material_id, int(context.get("page_no") or 1)) if material_id else None
         decision = route_page_recipe(clean_page, deck_hint=deck_hint)
         if decision.recipe is not None:
@@ -1263,7 +1264,7 @@ def generate_page_lab(
 
     if on_stage is not None:
         on_stage(2)
-    _emit("progress", {"stage": 2, "message": "未命中固定配方，正在调用模型生成定制交互实验…"})
+    _emit("progress", {"stage": 2, "message": "正在按要求修改当前实验…" if revision else "未命中固定配方，正在调用模型生成定制交互实验…"})
 
     single_pass = bool(image_uri) and _can_single_pass_multimodal(client)
     single_pass_image = _compress_image_data_uri(image_uri) if (single_pass and image_uri) else None
@@ -1290,6 +1291,8 @@ def generate_page_lab(
             "page_animation_guidance": example["mechanism"],
             "example_note": "优先使用高层数学/教学图元（axes/transform-grid/unit-shape/vector/function-plot/distribution/step-flow/array-viz/graph-viz/force-diagram/circuit），不要手画复杂坐标网格或复刻原稿标题。",
         }
+        if revision is not None:
+            payload["revision"] = revision
         if feedback:
             payload["previous_error"] = feedback
             if previous_program:
@@ -1312,6 +1315,10 @@ def generate_page_lab(
                     "在散点图上画拟合线请优先使用 scatter.fitLine 或先换算到 axes.box 像素坐标。"
                     "若有 previous_error，请按错误中的输入、位置和修复指令修改程序。"
                     "阶段名称和专业术语优先沿用课件原文；翻译时结合上下文，不确定含义时保留原词。"
+                ) + (
+                    "本次是对 revision.previous 的修改。结合原页内容完成 revision.feedback 中指定的实验改动，"
+                    "保留未涉及的布局、配色、数值含义、参数和交互，返回可独立播放的完整实验。"
+                    if revision is not None else ""
                 ),
                 max_output_tokens=MAX_OUTPUT_TOKENS,
                 timeout_s=LLM_TIMEOUT_S,

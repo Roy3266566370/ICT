@@ -69,8 +69,8 @@ function VerificationReportCard({lab}: {lab: PageLab}) {
           <p><strong>{recheck.status === 'not_applicable' ? '概念图示页 · 仅执行契约与安全核验（无显式数学公式）' : '原文表达式核对'}</strong></p>
           {recheck.note && <p>{recheck.note}</p>}
           {recheck.extracted_formulas && recheck.extracted_formulas.length > 0 && <ul className={styles.formulaList}>{recheck.extracted_formulas.map(item => <li key={item}><code>{item}</code></li>)}</ul>}
-          {recheck.param_coverage && <p>参数覆盖率 {percent(recheck.param_coverage.percent)}（{recheck.param_coverage.covered}/{recheck.param_coverage.total}）</p>}
         </>}
+        {recheck.param_coverage && <p>参数覆盖率 {percent(recheck.param_coverage.percent)}（{recheck.param_coverage.covered}/{recheck.param_coverage.total}）</p>}
       </section>}
       <section><h3>校验裁决</h3>
         <p><strong>通过安全与契约校验</strong></p>
@@ -135,20 +135,38 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
   const [stageMessage, setStageMessage] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [mounting, setMounting] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [mountedLab, setMountedLab] = useState<PageLab | null>(null);
+  const [settled, setSettled] = useState(false);
+  const [revisionOpen, setRevisionOpen] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [previousLab, setPreviousLab] = useState<PageLab | null>(null);
+  const revisionRequest = useRef<AbortController | null>(null);
+  const [revising, setRevising] = useState(false);
+  const [revisionStatus, setRevisionStatus] = useState('');
+  const feedbackInput = useRef<HTMLTextAreaElement>(null);
+  const mounted = lab !== null && lab === mountedLab;
   const [imageFailed, setImageFailed] = useState(false);
   const waiting = !lab && !error;
 
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    return () => element?.close();
+    return () => {
+      revisionRequest.current?.abort();
+      element?.close();
+    };
   }, []);
 
   useEffect(() => {
     let active = true;
-    void request.then(value => { if (active) setLab(value); }, reason => {
-      if (active) setError(errorMessage(reason));
+    void request.then(value => {
+      if (!active) return;
+      setLab(value);
+      setSettled(true);
+    }, reason => {
+      if (!active) return;
+      setError(errorMessage(reason));
+      setSettled(true);
     });
     return () => { active = false; };
   }, [request]);
@@ -173,7 +191,8 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
   }, [materialId, pageNo, request, waiting]);
 
   function regenerate() {
-    setError(''); setLab(null); setMounted(false); setElapsed(0); setStage(1); setStageMessage('');
+    setError(''); setLab(null); setElapsed(0); setStage(1); setStageMessage('');
+    setSettled(false); setPreviousLab(null); setRevisionOpen(false); setFeedback('');
     const controller = new AbortController();
     setRequest(
       createPageLabStream(
@@ -194,10 +213,51 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
     );
   }
 
+  useEffect(() => {
+    if (revisionOpen) feedbackInput.current?.focus();
+  }, [revisionOpen]);
+
+  async function revise() {
+    const change = feedback.trim();
+    if (!lab || !settled || !change || revisionRequest.current || mounting) return;
+    const controller = new AbortController();
+    revisionRequest.current = controller;
+    setRevising(true);
+    setError('');
+    setRevisionStatus('AI 正在修改当前实验…');
+    try {
+      const result = await createPageLabStream(materialId, pageNo, true, {
+        onProgress: ({ message }) => {
+          if (!controller.signal.aborted && message) setRevisionStatus(message);
+        },
+      }, controller.signal, {
+        feedback: change,
+        previous: { title: lab.title, summary: lab.summary, program: lab.program, params: lab.params, timeline: lab.timeline },
+      });
+      if (controller.signal.aborted) return;
+      setPreviousLab(lab);
+      setLab(result.lab);
+      setFeedback('');
+      setRevisionOpen(false);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(errorMessage(failure));
+    } finally {
+      if (revisionRequest.current === controller) revisionRequest.current = null;
+      if (!controller.signal.aborted) setRevising(false);
+    }
+  }
+
+  function restorePrevious() {
+    if (!previousLab) return;
+    setLab(previousLab);
+    setPreviousLab(null);
+    setError('');
+  }
+
   async function mount() {
-    if (!lab) return;
+    if (!lab || revisionRequest.current) return;
     setMounting(true); setError('');
-    try { await onMount(lab); setMounted(true); }
+    try { await onMount(lab); setMountedLab(lab); }
     catch (failure) { setError(errorMessage(failure)); }
     finally { setMounting(false); }
   }
@@ -207,7 +267,7 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
     <header className={styles.header}>
       <div className={styles.titleBlock}>
         <div className={styles.eyebrowRow}>
-          <p>AI 活页剧场 · 第 {pageNo} 页</p>
+          <p>生成实验 · 第 {pageNo} 页</p>
           {lab?.verification && (
             <button
               type="button"
@@ -233,14 +293,25 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
           <button
             type="button"
             className={styles.primaryActionBtn}
-            disabled={mounting || mounted || mountDisabled}
+            disabled={mounting || revising || mounted || mountDisabled}
             onClick={() => void mount()}
           >
             {mounting ? '正在挂载…' : mounted ? '✓ 已挂载到本页' : '挂载到本页'}
           </button>
         )}
+        {lab && (
+          <button type="button" className={styles.ghostActionBtn} disabled={!settled || mounting || revising}
+            aria-expanded={revisionOpen} aria-controls={revisionOpen ? "page-lab-revision" : undefined} onClick={() => setRevisionOpen(open => !open)}>
+            让 AI 修改
+          </button>
+        )}
+        {previousLab && (
+          <button type="button" className={styles.ghostActionBtn} disabled={mounting || revising} onClick={restorePrevious}>
+            回到上一版
+          </button>
+        )}
         {!waiting && (
-          <button type="button" className={styles.ghostActionBtn} disabled={mounting} onClick={regenerate}>
+          <button type="button" className={styles.ghostActionBtn} disabled={mounting || revising || !settled} onClick={regenerate}>
             重新生成
           </button>
         )}
@@ -249,6 +320,20 @@ export function PageLabStageModal({ materialId, pageNo, title, imageUrl, initial
         </button>
       </div>
     </header>
+    {revisionOpen && (
+      <form id="page-lab-revision" className={styles.revisionForm} onSubmit={event => { event.preventDefault(); void revise(); }}>
+        <label htmlFor="page-lab-feedback">你想修改哪里？</label>
+        <textarea id="page-lab-feedback" ref={feedbackInput} rows={3} maxLength={1000}
+          value={feedback} readOnly={revising} onChange={event => setFeedback(event.currentTarget.value)}
+          placeholder="例如：保留现有布局，把单端点改成双端点，右侧显示区间概率。" />
+        <div className={styles.actions}>
+          <button type="submit" className={styles.primaryActionBtn} disabled={revising || mounting || !feedback.trim()}>
+            {revising ? '正在修改…' : '生成修改版'}
+          </button>
+          {revising && <span role="status">{revisionStatus}</span>}
+        </div>
+      </form>
+    )}
     {error && (
       <div className={styles.bannerError} role="alert">
         <span>{error}</span>

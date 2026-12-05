@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import json
 import math
 import re
@@ -30,7 +31,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
-from playwright.sync_api import Browser, BrowserContext, Page, TimeoutError as PlaywrightTimeout, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Error as PlaywrightError, Page, Playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROBLEMS_PATH = SCRIPT_DIR / "TEST_PROBLEMS.json"
@@ -94,10 +96,25 @@ def save_results(results: dict[str, Any]) -> None:
     RESULT_PATH.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def response_trace(headers: Mapping[str, str], body: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "request_id": headers.get("x-request-id") or body.get("request_id"),
+        "server": headers.get("server"),
+        "via": headers.get("via"),
+        "retry_after": headers.get("retry-after"),
+    }
+
+
+def launch_browser(playwright: Playwright, *, direct: bool) -> Browser:
+    args = ["--no-proxy-server"] if direct else []
+    return playwright.chromium.launch(channel="chrome", headless=True, args=args)
+
+
 class Cloud:
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, *, direct: bool = False) -> None:
         self.base = base_url.rstrip("/")
         self.session = requests.Session()
+        self.session.trust_env = not direct
         self.session_id = ""
         self.csrf = ""
         self.ai_calls: list[dict[str, Any]] = []
@@ -137,9 +154,11 @@ class Cloud:
         if self.calls_in_session >= AI_CALLS_PER_SESSION:
             self.new_session()
         started = time.monotonic()
+        client_timeout = False
         try:
             response = self.post(endpoint, payload, timeout=timeout)
         except requests.Timeout:
+            client_timeout = True
             response = requests.Response()
             response.status_code = 504
             response._content = b'AI request timed out'
@@ -152,12 +171,19 @@ class Cloud:
             "http": response.status_code,
             "elapsed_s": elapsed,
             "at": now_iso(),
+            "client_timeout": client_timeout,
         }
         try:
-            body = response.json()
-            record["error"] = (body.get("error") or {}).get("message") if response.status_code != 200 else None
+            parsed = response.json()
+            body = parsed if isinstance(parsed, dict) else {}
         except ValueError:
-            record["error"] = response.text[:200]
+            body = {}
+        record.update(response_trace(response.headers, body))
+        error = body.get("error")
+        if response.status_code != 200:
+            record["error_code"] = error.get("code") if isinstance(error, dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            record["error"] = message or response.text[:200] or f"HTTP {response.status_code}（空响应）"
         self.ai_calls.append(record)
         log(f"AI {endpoint.split('/')[-1]} -> HTTP {response.status_code} ({elapsed}s, 会话第 {self.calls_in_session} 次)")
         time.sleep(1.6)
@@ -613,12 +639,12 @@ def paste_check(page: Page, base: str, template: str, tsv: str, expected_labels:
 
 
 
-def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) -> dict[str, Any]:
+def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int, *, direct: bool = False) -> dict[str, Any]:
     """Use the deployed planner, browser forge validation and Apply button in a fresh guest canvas."""
-    record: dict[str, Any] = {"id": case["id"], "trial": trial, "calls": [], "ok": False}
+    record: dict[str, Any] = {"id": case["id"], "trial": trial, "calls": [], "ok": False, "direct": direct}
     started = time.monotonic()
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chrome", headless=True)
+        browser = launch_browser(playwright, direct=direct)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.set_default_timeout(12000)
         monitor = Monitor(page)
@@ -627,13 +653,22 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
             endpoint = urlparse(response.url).path.rsplit("/", 1)[-1]
             if endpoint not in {"ai-compose", "ai-rule-block"}:
                 return
-            body = response.json()
+            try:
+                parsed = response.json()
+                body = parsed if isinstance(parsed, dict) else {}
+            except (ValueError, PlaywrightError):
+                body = {}
             data = body.get("data") or {}
-            entry = {"endpoint": endpoint, "http": response.status, "error": body.get("error")}
-            if endpoint == "ai-compose" and response.ok:
+            error = body.get("error")
+            if not response.ok and not error:
+                error = f"HTTP {response.status}（无结构化错误）"
+            entry = {"endpoint": endpoint, "http": response.status, "error": error,
+                     **response_trace(response.headers, body)}
+            if endpoint == "ai-compose" and response.ok and isinstance(data, dict) and data.get("add_nodes"):
                 record["plan"] = {"types": [n["type"] for n in data.get("add_nodes", [])],
                                   "wires": len(data.get("wires", [])),
                                   "via": data.get("via")}
+                record["compose_ok"] = True
             record["calls"].append(entry)
             # 每条路径的模型调用计数：ai-compose 计划本身 1 次，每次 ai-rule-block 铸造 1 次。
             record["model_calls"] = {
@@ -654,7 +689,8 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
                 if apply.is_visible() and apply.is_enabled():
                     break
                 if dialog.get_by_text("校验失败", exact=True).count():
-                    raise RuntimeError(dialog.inner_text()[-1800:])
+                    errors = dialog.get_by_role("alert", include_hidden=True).all_text_contents()
+                    raise RuntimeError("；".join(errors) or dialog.inner_text()[-1800:])
                 if record["calls"] and record["calls"][-1]["endpoint"] == "ai-compose" and record["calls"][-1]["http"] >= 400:
                     raise RuntimeError(str(record["calls"][-1].get("error")))
                 page.wait_for_timeout(1000)
@@ -674,7 +710,6 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
             page.get_by_role("button", name="交互仪器态", exact=True).click()
             stage = page.locator("[data-instrument-stage]")
             stage.wait_for()
-            record["compose_ok"] = bool(record.get("plan"))
             # 分层记录：应用成功 / 首帧可绘制 / 数值联动。首帧优先于任何后续探针。
             visual = stage.locator(
                 "[data-frame-panel], table tbody, svg[role=img], svg polyline, canvas").first
@@ -759,12 +794,12 @@ def run_panorama_trial(base: str, case: dict[str, Any], phase: str, trial: int) 
     return record
 
 
-def run_panorama(base: str, cases: list[dict[str, Any]], phase: str, repeat: int) -> int:
+def run_panorama(base: str, cases: list[dict[str, Any]], phase: str, repeat: int, *, direct: bool = False) -> int:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def run_case(case: dict[str, Any]) -> None:
         for trial in range(1, repeat + 1):
-            record = run_panorama_trial(base, case, phase, trial)
+            record = run_panorama_trial(base, case, phase, trial, direct=direct)
             records.append(record)
             log(f"{phase} {case['id']} #{trial} ok={record['ok']} applied={record.get('applied')} "
                 f"panels={record.get('panels')} elapsed={record['elapsed_s']}s {record.get('error', '')[:170]}")
@@ -797,7 +832,7 @@ def run_panorama(base: str, cases: list[dict[str, Any]], phase: str, repeat: int
         for key in ("compose", "forge")
     }
     results.setdefault("panorama_runs", {})[phase] = {
-        "base_url": base, "generated_at": now_iso(), "compose": records,
+        "base_url": base, "generated_at": now_iso(), "compose": records, "direct": direct,
         "stages": stages,
         "vias": vias,
         "median_model_calls": model_calls,
@@ -818,6 +853,7 @@ def main() -> int:
     parser.add_argument("--compose-repeat", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--panorama-run", choices=["baseline", "upgrade"], help="独立记录全景评测，需显式提供测试环境")
     parser.add_argument("--skip-browser", action="store_true")
+    parser.add_argument("--direct", action="store_true", help="本次评测的 HTTP 和浏览器连接不使用系统代理")
     parser.add_argument("--only", default="", help="仅跑指定用例 ID，逗号分隔（调试用）")
     args = parser.parse_args()
     only = {item.strip() for item in args.only.split(",") if item.strip()}
@@ -832,8 +868,8 @@ def main() -> int:
         cases = [case for case in problems['ai_compose_prompts'] if case['id'] in only]
         if {case['id'] for case in cases} != only:
             parser.error('选中的全景用例不存在')
-        return run_panorama(base, cases, args.panorama_run, args.compose_repeat)
-    cloud = Cloud(base)
+        return run_panorama(base, cases, args.panorama_run, args.compose_repeat, direct=args.direct)
+    cloud = Cloud(base, direct=args.direct)
     WORK_DIR.mkdir(exist_ok=True)
     created_works: list[tuple[str, str]] = []
 
@@ -848,6 +884,7 @@ def main() -> int:
         current = load_results()
         current["stage3_ai_canvas"] = {
             "base_url": base,
+            "direct": args.direct,
             "generated_at": now_iso(),
             "sessions": cloud.sessions,
             "ai_calls": cloud.ai_calls,
@@ -894,7 +931,7 @@ def main() -> int:
             "trial": 1 + sum(item["id"] == case_id for item in compose_records),
         }
         if response.status_code != 200:
-            record["error"] = response.text[:500]
+            record["error"] = cloud.ai_calls[-1]["error"]
             record["ai_requests"] = len(cloud.ai_calls) - call_offset
             record["timeouts"] = sum(call["http"] in (408, 504) or "超时" in (call.get("error") or "")
                                      for call in cloud.ai_calls[call_offset:])
@@ -915,7 +952,7 @@ def main() -> int:
         )
         forged: dict[str, dict[str, Any]] = {}
         forge_records: list[dict[str, Any]] = []
-        rule_nodes = [node for node in plan.get("add_nodes") or [] if node.get("type") == "aiRuleBlock"][:2]
+        rule_nodes = [node for node in plan.get("add_nodes") or [] if node.get("type") == "aiRuleBlock"]
         for node in rule_nodes:
             spec = node.get("rule_spec") or {}
             ref = str(node.get("ref"))
@@ -947,15 +984,26 @@ def main() -> int:
                     last_error = reason
                     payload = None
                 else:
-                    last_error = forge_response.text[:400]
+                    last_error = cloud.ai_calls[-1]["error"]
                 if attempt == 0:
                     time.sleep(1.5)
-            forge_records.append({"ref": ref, "attempts": forge_attempts, "ok": payload is not None})
+            forge_records.append({"ref": ref, "attempts": forge_attempts, "ok": payload is not None,
+                                  "error": last_error if payload is None else None})
             if payload is not None:
                 forged[ref] = payload
                 forged_cache[f"{case_id}:{ref}"] = payload
         record["forge"] = forge_records
         record["forged_count"] = len(forged)
+        record["ai_requests"] = len(cloud.ai_calls) - call_offset
+        record["timeouts"] = sum(call["http"] in (408, 504) or "超时" in (call.get("error") or "")
+                                 for call in cloud.ai_calls[call_offset:])
+        missing_rules = {str(node["ref"]) for node in rule_nodes} - forged.keys()
+        if missing_rules:
+            record.update(ok=False, error=f"缺少可用计算核心：{', '.join(sorted(missing_rules))}",
+                          total_elapsed_s=round(time.monotonic() - started, 2))
+            compose_records.append(record)
+            log(f"{case_id} 编排失败：{record['error']}")
+            continue
         doc = build_compose_doc(plan, forged)
         record["doc"] = {
             "nodes": len(doc["nodes"]), "wires": len(doc["wires"]),
@@ -970,7 +1018,7 @@ def main() -> int:
                 created_works.append((cloud.session_id, work_id))
                 if not args.skip_browser:
                     with sync_playwright() as playwright:
-                        browser = playwright.chromium.launch(channel="chrome", headless=True)
+                        browser = launch_browser(playwright, direct=args.direct)
                         context = open_browser_context(browser, base, cloud.session_id)
                         page = context.new_page()
                         try:
@@ -1004,9 +1052,6 @@ def main() -> int:
         )
         record["first_pass"] = bool(record["ok"] and len(attempts) == 1
                                     and all(len(item["attempts"]) == 1 for item in forge_records))
-        record["ai_requests"] = len(cloud.ai_calls) - call_offset
-        record["timeouts"] = sum(call["http"] in (408, 504) or "超时" in (call.get("error") or "")
-                                 for call in cloud.ai_calls[call_offset:])
         record["total_elapsed_s"] = round(time.monotonic() - started, 2)
         compose_records.append(record)
         log(f"{case_id} 编排：nodes={record['doc']['nodes']} wires={record['doc']['wires']} "
@@ -1268,7 +1313,7 @@ def main() -> int:
     paste_records: list[dict[str, Any]] = []
     if not args.skip_browser:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="chrome", headless=True)
+            browser = launch_browser(playwright, direct=args.direct)
             context = open_browser_context(browser, base, cloud.session_id)
             page = context.new_page()
             try:
@@ -1298,6 +1343,7 @@ def main() -> int:
             http = cleanup_clients.get(session_id)
             if http is None:
                 http = requests.Session()
+                http.trust_env = not args.direct
                 http.cookies.set("xiangsheng_session", session_id)
                 current = http.get(f"{base}/api/v1/sessions/current", timeout=30)
                 current.raise_for_status()
@@ -1315,6 +1361,7 @@ def main() -> int:
 
     summary = {
         "base_url": base,
+        "direct": args.direct,
         "generated_at": now_iso(),
         "sessions": cloud.sessions,
         "ai_calls": cloud.ai_calls,

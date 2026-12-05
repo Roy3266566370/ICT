@@ -10,7 +10,7 @@ import {newNode,patchNodes,distributeNodes} from '@/document/model';
 import {hitLayer,isOpaqueImagePoint} from '@/document/imageHitTest';
 import {captureRegion} from '@/document/regionExtract';
 import {applySlideLayout,isImagePlaceholder,isImagePlaceholderHint,isLayoutDecoration,layoutNodes,SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
-import {SHAPE_CATALOG} from '@/document/shapeCatalog';
+import {displayLayerName,SHAPE_CATALOG} from '@/document/shapeCatalog';
 import type {DeckTheme,SceneNode,ScenePage,NodePatch,NodeInteraction,SceneParagraph,TextStyle} from '@/document/types';
 import {DEFAULT_PAGE_TRANSITION_MS} from '@/document/pageTransitions';
 import {useReducedMotion} from '@/hooks/useMotionPreference';
@@ -864,7 +864,7 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
       return;
     }
     if(active.locked&&Math.max(active.box.width,active.box.height)*scale<4){
-      setMessage(`已命中锁定图层「${active.locked.name}」，右键可解锁或在左侧图层栏解锁`);
+      setMessage(`已命中锁定图层「${displayLayerName(active.locked)}」，右键可解锁或在左侧图层栏解锁`);
     }
     setSelected(drawnSelection(active));
   };
@@ -1069,8 +1069,8 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
               <button type="button" role="menuitem" disabled={reinteracting||document.pages.length===1} onClick={()=>{setPageMenuFor(null);removePage();}}>删除本页</button>
             </div>}
           </div>;
-        }):[...page.nodes].filter(n=>!n.deleted).sort((a,b)=>b.z-a.z).map(node=>{const label=node.text?.trim().slice(0,20)||node.name;return <div className={styles.layerRow} key={node.id} data-selected={selected.includes(node.id)}>
-            <button className={styles.layerSelect} aria-pressed={selected.includes(node.id)} onClick={e=>setSelected(e.shiftKey?[...new Set([...selected,node.id])]:[node.id])} title={node.text||node.name}>
+        }):[...page.nodes].filter(n=>!n.deleted).sort((a,b)=>b.z-a.z).map(node=>{const name=displayLayerName(node);const label=node.text?.trim().slice(0,20)||name;return <div className={styles.layerRow} key={node.id} data-selected={selected.includes(node.id)}>
+            <button className={styles.layerSelect} aria-pressed={selected.includes(node.id)} onClick={e=>setSelected(e.shiftKey?[...new Set([...selected,node.id])]:[node.id])} title={node.text||name}>
               <span>{node.type==='text'?'T':node.type==='image'?'▧':node.type==='chart'?'▥':node.type==='table'?'▦':'◇'}</span>{label}</button>
             <button aria-label={`${node.hidden?'显示':'隐藏'}图层 ${label}`} onClick={()=>controller.patch(page.page_no,[node.id],{hidden:!node.hidden})} disabled={!canEdit}>{node.hidden?'◌':'◉'}</button>
             <button aria-label={`${node.locked?'解锁':'锁定'}图层 ${label}`} onClick={()=>controller.patch(page.page_no,[node.id],{locked:!node.locked})} disabled={!canEdit}>{node.locked?'🔒':'🔓'}</button>
@@ -1110,7 +1110,9 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
             onPointerDown={e=>{if(!regionMode&&!(e.target as Element).matches('[data-vector-select]')&&
               !(e.shiftKey&&(e.target as Element).closest('[data-node-id]')))begin(e);}}
             onPointerMove={move} onPointerUp={finishPointer} onDoubleClick={e=>{
-              if(!canEdit||regionMode||panMode||spaceRef.current||!frame.current?.contains(e.target as Node))return;
+              // 拖动对象时工作区会捕获指针，dblclick 的 target 会被重定向到工作区本身；
+              // 因此只按坐标命中画面内的对象，不能再要求 target 落在画框内。
+              if(!canEdit||regionMode||panMode||spaceRef.current)return;
               const {editable:node}=hitAt(e);
               if(node?.type==='workshop_plugin'&&!node.locked){setSelected([node.id]);setEditingId(null);setActiveWorkshopId(node.id);return;}
               if(node?.group_id&&!node.locked){setSelected([node.id]);setIsolatedObject(node.id);}

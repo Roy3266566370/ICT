@@ -165,12 +165,17 @@ def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: 
     total_points = matched_points = 0
     first_error: dict[str, Any] | None = None
     current_formula = ""
+    sample_variables = sorted({name for sample in probe_samples for name in (sample.get("input_values") or {})})
+    parameters = set(sample_variables) - {"t", "step"}
+    covered: set[str] = set()
     try:
         for check in math_checks:
             current_formula = check["formula"]
-            sample_variables = sorted({name for sample in probe_samples for name in (sample.get("input_values") or {})})
             expression = parse_expression(check["formula"], variables=tuple(sample_variables))
             points: list[dict[str, Any]] = []
+            matched_probes: dict[str, dict[tuple[tuple[str, float], ...], list[tuple[float, float, float]]]] = {
+                str(symbol): {} for symbol in expression.free_symbols if str(symbol) in parameters
+            }
             check_total = check_matched = 0
             for sample in probe_samples:
                 inputs = sample.get("input_values") or {}
@@ -184,6 +189,17 @@ def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: 
                 matched = error is not None and error <= max(tol, tol * abs(expected))
                 check_total += 1
                 check_matched += int(matched)
+                if matched and actual is not None and expected is not None:
+                    for name, groups in matched_probes.items():
+                        held_fixed = tuple(sorted((key, value) for key, value in inputs.items() if key != name))
+                        prior = groups.setdefault(held_fixed, [])
+                        for prior_input, prior_expected, prior_actual in prior:
+                            threshold = tol * max(1.0, abs(expected), abs(prior_expected))
+                            if (inputs[name] != prior_input and abs(expected - prior_expected) > threshold
+                                    and abs(actual - prior_actual) > threshold):
+                                covered.add(name)
+                                break
+                        prior.append((inputs[name], expected, actual))
                 point = {
                     "input_values": dict(inputs), "expected": expected, "actual": actual,
                     "abs_error": error if error is not None and math.isfinite(error) else None, "matched": matched,
@@ -205,7 +221,7 @@ def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: 
     except ExprError as exc:
         first_error = {"error": str(exc), "formula": current_formula}
     consistency = round(matched_points / total_points, 4) if total_points else 0.0
-    status = "passed" if total_points and matched_points == total_points else "failed"
+    status = "passed" if first_error is None and total_points and matched_points == total_points else "failed"
     result = {
         "mode": "metric_pointwise_recheck",
         "status": status,
@@ -214,6 +230,8 @@ def run_deterministic_recheck(math_checks: list[dict[str, Any]], probe_samples: 
         "total_points": total_points,
         "matched_points": matched_points,
         "consistency": consistency,
+        "param_coverage": {"covered": len(covered), "total": len(parameters),
+                           "percent": round(len(covered) / len(parameters), 4) if parameters else 0.0},
         "checks": results,
     }
     if first_error:

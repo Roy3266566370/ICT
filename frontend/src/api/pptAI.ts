@@ -309,8 +309,13 @@ export function getPageLabStage(materialId: string, pageNo: number, signal: Abor
   return requestJson<{ stage: number | null; message?: string }>(`${pageLabPath(materialId, pageNo)}?progress_only=true`, { signal });
 }
 
-export function createPageLab(materialId: string, pageNo: number, force = false) {
-  return post<{ lab: PageLab; cached: boolean }>(pageLabPath(materialId, pageNo), { force });
+export interface PageLabRevision {
+  feedback: string;
+  previous: Pick<PageLab, 'title' | 'summary' | 'program' | 'params' | 'timeline'>;
+}
+
+export function createPageLab(materialId: string, pageNo: number, force = false, revision?: PageLabRevision) {
+  return post<{ lab: PageLab; cached: boolean }>(pageLabPath(materialId, pageNo), { force, revision });
 }
 
 export interface PageLabStreamHandlers {
@@ -325,23 +330,24 @@ export async function createPageLabStream(
   force = false,
   handlers: PageLabStreamHandlers = {},
   signal?: AbortSignal,
+  revision?: PageLabRevision,
 ): Promise<{ lab: PageLab; cached: boolean }> {
   let response: Response;
   try {
     response = await requestStream(`${pageLabPath(materialId, pageNo)}/stream`, {
       method: 'POST',
       signal,
-      body: JSON.stringify({ force }),
+      body: JSON.stringify({ force, revision }),
     });
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 404) {
-      return createPageLab(materialId, pageNo, force);
+      return createPageLab(materialId, pageNo, force, revision);
     }
     throw error;
   }
 
   if (!response.body) {
-    return createPageLab(materialId, pageNo, force);
+    return createPageLab(materialId, pageNo, force, revision);
   }
 
   const reader = response.body.getReader();

@@ -11,6 +11,8 @@ import { errorMessage } from '@/api/client';
 import {
   applyComposePlan,
   buildComposeCatalog,
+  composeLaneOffsets,
+  composeLaneDepths,
   composeTopologyDepths,
   composeWireKey,
   summarizeCanvasForCompose,
@@ -18,7 +20,7 @@ import {
   type AiComposePlan,
   type ComposePlanNode,
 } from './aiCompose.ts';
-import { forgeComposeRuleNodes, verifyForgedNode, withForgeContract, type ForgeNodeState } from './aiComposeForge.ts';
+import { checkConnectedRules, forgeComposeRuleNodes, verifyForgedNode, withForgeContract, type ForgeNodeState } from './aiComposeForge.ts';
 import { BlockCreatorModal } from './BlockCreatorModal.tsx';
 import { defaultAiRuleParams, defaultAiRulePayload, type AiRuleBlockPayload } from './aiRuleBlock.ts';
 import type { CustomBlockRecord } from './customBlocks.ts';
@@ -34,6 +36,7 @@ interface AiComposeModalProps {
   doc: CanvasDoc;
   onClose: () => void;
   customBlocks: readonly CustomBlockRecord[];
+  loadCustomBlocks: () => Promise<readonly CustomBlockRecord[]>;
   onApply: (nextDoc: CanvasDoc, summary: string, savedRules: AiRuleBlockPayload[]) => void;
 }
 
@@ -140,9 +143,10 @@ function ForgeLivePreview({ payload }: { payload: AiRuleBlockPayload }): JSX.Ele
   );
 }
 
-export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: AiComposeModalProps): JSX.Element | null {
+export function AiComposeModal({ open, doc, customBlocks, loadCustomBlocks, onClose, onApply }: AiComposeModalProps): JSX.Element | null {
   const canWireExisting = doc.nodes.filter((n) => n.type !== 'portIn' && n.type !== 'portOut').length >= 2;
   const [mode, setMode] = useState<AiComposeMode>('compose');
+  const [expandProcess, setExpandProcess] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [stage, setStage] = useState<'plan' | 'forge' | null>(null);
   const loading = stage !== null;
@@ -165,6 +169,7 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
     setSave(true);
     setManualRef(null);
     setMode('compose');
+    setExpandProcess(false);
     setExampleGroup(COMPOSE_EXAMPLE_GROUPS[0].label);
     setDisabledRefs(new Set());
     setDisabledWires(new Set());
@@ -181,7 +186,8 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
     return () => window.removeEventListener('keydown', onKey);
   }, [open, loading, onClose, manualRef]);
 
-  const catalog = useMemo(() => buildComposeCatalog(NODE_DEFS, customBlocks), [customBlocks]);
+  const expandedPrompt = mode === 'compose' && expandProcess ? prompt : undefined;
+  const catalog = useMemo(() => buildComposeCatalog(NODE_DEFS, customBlocks, expandedPrompt), [customBlocks, expandedPrompt]);
   const forgedPayloads = useMemo(() => new Map(Object.values(states).flatMap((state) =>
     state.status === 'ready' && state.payload ? [[state.ref, state.payload] as const] : [])), [states]);
   const effectivePlan = useMemo(() => plan ? {
@@ -230,7 +236,10 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
       x: 0, y: 0,
     }));
     // 按有向边 longest-path 深度分列，避免同列连线回绕穿卡
-    const depths = composeTopologyDepths(nodes.map((node) => node.id), plan.wires);
+    const depths = plan.add_nodes.some(({ lane }) => lane !== undefined)
+      ? composeLaneDepths([...plan.add_nodes, ...listed.filter(({ added }) => !added)
+        .map(({ id }) => ({ ref: id, type: '' }))], plan.wires)
+      : composeTopologyDepths(nodes.map((node) => node.id), plan.wires);
     const columns = new Map<number, typeof nodes>();
     for (const node of nodes) {
       const depth = Math.min(depths.get(node.id) ?? 0, nodes.length);
@@ -240,13 +249,16 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
     }
     const colGap = 44;
     const rowGap = 52;
+    const lanes = new Map(plan.add_nodes.flatMap(({ ref, lane }) => lane === undefined ? [] : [[ref, lane] as const]));
+    const laneOffsets = lanes.size ? composeLaneOffsets([...columns.values()], ({ id }) => lanes.get(id), () => 36, 16) : undefined;
     let maxDepth = 0;
     for (const depth of columns.keys()) maxDepth = Math.max(maxDepth, depth);
     let maxRows = 1;
     for (const [depth, list] of columns) {
       list.forEach((node, index) => {
         node.x = 12 + depth * (140 + colGap);
-        node.y = 14 + index * rowGap;
+        node.y = 14 + (laneOffsets?.get(node) ?? index * rowGap);
+        maxRows = Math.max(maxRows, Math.floor((node.y - 14) / rowGap) + 1);
       });
       maxRows = Math.max(maxRows, list.length);
     }
@@ -330,6 +342,8 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
     await forgeComposeRuleNodes(nextPlan, {
       signal, onlyRef, previous: onlyRef || previousPlan ? states : undefined,
       previousPlan: previousPlan ?? undefined,
+      existingSliders: doc.nodes.filter(({ type }) => type === 'slider')
+        .map(({ id, type, params }) => ({ ref: id, type, params })),
       existingNodes: summarizeCanvasForCompose(doc, NODE_DEFS, nodePorts).existing_nodes,
       onProgress: (next) => { if (!signal.aborted) setStates(next); },
     });
@@ -355,12 +369,16 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
       setDisabledWires(new Set());
       setHoverRef(null);
       const { existing_nodes, existing_wires } = summarizeCanvasForCompose(doc, NODE_DEFS, nodePorts);
+      const requestCatalog = mode === 'compose' && expandProcess
+        ? buildComposeCatalog(NODE_DEFS, await loadCustomBlocks(), cleanPrompt) : catalog;
+      signal.throwIfAborted();
       const nextPlan = await composeWorkshopCanvas({
         prompt: cleanPrompt || '将当前画布上尚未连接的积木按端口类型合理连接成完整可运行的实验',
         mode,
-        catalog,
+        catalog: requestCatalog,
         existing_nodes,
         existing_wires,
+        ...(mode === 'compose' && expandProcess ? { expand_process: true } : {}),
         ...(basePlan ? { previous_plan: basePlan } : {}),
       }, signal);
       signal.throwIfAborted();
@@ -426,10 +444,21 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
           const ref = manualNode.ref;
           const base = { ref, title: spec.title, attempts: state?.attempts ?? 0, payload };
           setStates((prev) => ({ ...prev, [ref]: { ...base, status: 'verifying' } }));
+          const sourcePlan = { ...plan, add_nodes: [...plan.add_nodes,
+            ...doc.nodes.filter(({ type }) => type === 'slider').map(({ id, type, params }) => ({ ref: id, type, params })),
+          ] };
           const failure = await verifyForgedNode(manualNode, payload,
-            plan.wires.filter((wire) => wire.to === ref).map((wire) => wire.toPort));
+            plan.wires.filter((wire) => wire.to === ref).map((wire) => wire.toPort),
+            { sourcePlan });
           if (signal.aborted) return;
-          setStates((prev) => ({ ...prev, [ref]: { ...base, status: failure ? 'error' : 'ready', error: failure } }));
+          const next: Record<string, ForgeNodeState> = { ...states,
+            [ref]: { ...base, status: failure ? 'error' : 'ready', error: failure },
+          };
+          if (!failure) {
+            const faults = await checkConnectedRules(sourcePlan, next, undefined, signal);
+            for (const [key, error] of faults) next[key] = { ...next[key]!, status: 'error', error };
+          }
+          if (!signal.aborted) setStates(next);
         });
       }} />;
   }
@@ -486,6 +515,17 @@ export function AiComposeModal({ open, doc, customBlocks, onClose, onApply }: Ai
                 : '例如：把滑杆接到旋转矩阵器，再输出到向量场视图'}
             />
           </label>
+
+          {mode === 'compose' && <label className={styles.saveOption}>
+            <input type="checkbox" checked={expandProcess} disabled={loading}
+              onChange={(event) => {
+                setExpandProcess(event.target.checked);
+                setPlan(null);
+                setStates({});
+                setError('');
+              }} />
+            展开过程
+          </label>}
 
           {mode === 'compose' ? (
             <div className={styles.examples}>

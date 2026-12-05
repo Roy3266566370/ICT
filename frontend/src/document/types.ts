@@ -164,6 +164,7 @@ export interface ScenePage {
   hide_master?:boolean;
   transition?:PageTransition|null;
   page_no:number;id?:string;width:number;height:number;nodes:SceneNode[];modified?:boolean;auto_vectors?:boolean;background_url?:string;
+  rendered_only?:boolean;
   source_page_no?:number|null;copy_from_page_no?:number;notes?:string;background_color?:string|null;background_modified?:boolean;native_fallback?:boolean;
   figure_scenes?:Record<string,FigureScene>;
   relations?:SceneRelation[];

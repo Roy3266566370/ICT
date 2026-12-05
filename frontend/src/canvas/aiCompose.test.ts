@@ -3,10 +3,9 @@ import test from 'node:test';
 
 import {
   applyComposePlan, buildComposeCatalog, buildStarterExperimentForRule, composeNodeHeight,
-  composeTopologyDepths, resolveNodeOverlaps, type AiComposePlan, type ComposePlanWire,
+  composeLaneDepths, composeTopologyDepths, resolveNodeOverlaps, type AiComposePlan, type ComposePlanWire,
 } from './aiCompose.ts';
 import { aiRulePorts, defaultAiRulePayload, parseAiRulePayload, serializeAiRulePayload } from './aiRuleBlock.ts';
-import { attentionPanorama } from '../../e2e/fixtures/attentionPanorama.ts';
 import type { CustomBlockRecord } from './customBlocks.ts';
 import type { NodeDef } from './nodes.tsx';
 import type { CanvasDoc, CanvasNode, NodeType, PortSpec } from './types.ts';
@@ -54,6 +53,30 @@ const MOCK_DEFS: Partial<Record<NodeType, NodeDef>> = {
 
 const resolvePorts = (node: CanvasNode, dir: 'in' | 'out'): readonly PortSpec[] =>
   (dir === 'in' ? MOCK_DEFS[node.type]?.inputs : MOCK_DEFS[node.type]?.outputs) ?? [];
+
+test('展开目录提供小积木的可写参数', () => {
+  const projection: NodeDef = { title: 'Q / K / V 投影', badge: '变换', Body: () => null as never,
+    inputs: [{ id: '种子', label: '种子', kind: 'scalar' }], outputs: [{ id: 'out', label: '输出', kind: 'tensor2d' }] };
+  const defs = { ...MOCK_DEFS, studyProjection: projection };
+  const expanded = buildComposeCatalog(defs, [], 'Transformer 注意力');
+  assert.deepEqual(expanded.find(({ type }) => type === 'studyProjection')?.parameter_keys, ['种子']);
+  assert.equal(buildComposeCatalog(defs).find(({ type }) => type === 'studyProjection')?.parameter_keys, undefined);
+});
+
+test('展开布局对齐并行分支上的同一步骤并给下游保留列', () => {
+  const nodes = [
+    { ref: 'source', type: 'studyScores', lane: 0 },
+    { ref: 'scale', type: 'studyScale', lane: 1 },
+    { ref: 'a', type: 'studySoftmax', lane: 1 },
+    { ref: 'b', type: 'studySoftmax', lane: 2 },
+    { ref: 'after', type: 'studyWeighted', lane: 2 },
+  ];
+  const wires = [['source', 'scale'], ['scale', 'a'], ['source', 'b'], ['b', 'after']]
+    .map(([from, to]) => ({ from: from!, to: to!, fromPort: 'out', toPort: 'in' }));
+  const columns = composeLaneDepths(nodes, wires);
+  assert.equal(columns.get('a'), columns.get('b'));
+  assert.equal(columns.get('after'), columns.get('b')! + 1);
+});
 
 let seq = 0;
 const createNode = (type: NodeType, x: number, y: number): CanvasNode => ({
@@ -306,30 +329,4 @@ test('composeTopologyDepths splits chains into distinct columns and keeps feedba
   assert.equal(depths.get('spring'), 1);
   assert.equal(depths.get('trail'), 2);
   assert.equal(depths.get('meter'), 2);
-});
-
-
-test('全景计划增量应用保留旧节点，新增节点按源、核心、舞台分列', () => {
-  const existing = { id: 'old', type: 'slider' as const, x: 80, y: 350, h: 250, params: { v: 1 } };
-  const plan = buildStarterExperimentForRule(attentionPanorama);
-  plan.add_nodes.push({ ref: 'note', type: 'textNote', text: '比较相同输入的两组注意力权重。' });
-  const defs: Partial<Record<NodeType, NodeDef>> = {
-    ...MOCK_DEFS, textNote: MOCK_DEFS.slider,
-    universalStageView: { ...MOCK_DEFS.fieldView!, inputs: [{ id: 'in', label: '帧', kind: 'customFrames' as const }] },
-  };
-  const applied = applyComposePlan({
-    version: 1, title: '已有画布', zoom: 1, nodes: [existing], wires: [], strokes: [],
-  }, plan, defs, (node, dir) => node.type === 'aiRuleBlock' ? aiRulePorts(parseAiRulePayload(node.payload)!, dir)
-    : (dir === 'in' ? defs[node.type]?.inputs : defs[node.type]?.outputs) ?? [], createNode,
-    { forgedPayloads: new Map([['rule', attentionPanorama]]) });
-  assert.equal(applied.doc.nodes[0], existing);
-  assert.equal(applied.addedWireCount, 4);
-  const [, core, scale, mask, heads, stage, note] = applied.doc.nodes;
-  assert.equal(note!.x, scale!.x);
-  assert.equal(scale!.x, mask!.x);
-  assert.equal(mask!.x, heads!.x);
-  assert.ok(note!.y < scale!.y && scale!.y < mask!.y && mask!.y < heads!.y);
-  assert.ok(core!.x > heads!.x && stage!.x > core!.x);
-  assert.ok(stage!.w! >= 520);
-  assert.ok(note!.y >= existing.y + existing.h);
 });

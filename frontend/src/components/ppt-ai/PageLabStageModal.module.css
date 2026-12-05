@@ -101,6 +101,31 @@
 }
 .closeActionBtn:hover { background: #f1f5f9; color: var(--lab-ink); }
 
+.revisionForm {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid var(--lab-border);
+  border-radius: 10px;
+  background: var(--lab-surface);
+}
+.revisionForm label { font-size: 14px; font-weight: 600; }
+.revisionForm textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  resize: vertical;
+  border: 1px solid var(--lab-border);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--lab-bg);
+  font: inherit;
+}
+.revisionForm textarea:focus-visible { outline: 2px solid var(--lab-accent); }
+.revisionForm [role='status'] { color: var(--lab-muted); font-size: 13px; }
+
 .columns { display: grid; grid-template-columns: minmax(0, 32fr) minmax(0, 68fr); gap: 18px; align-items: start; }
 .source {
   margin: 0;

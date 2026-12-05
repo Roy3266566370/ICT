@@ -1018,10 +1018,22 @@
 .assetStatus { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .assetOk { background: var(--space-teal-soft); color: var(--space-teal); }
 .assetWarn { background: var(--space-gold-soft); color: var(--space-gold); }
-.assetBlocks { margin-bottom: 12px; }
-.assetBlocks summary { cursor: pointer; font-size: 13px; }
-.assetBlocks .assetRows { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 0; }
-.assetBlocks .assetRow > a { min-width: 0; overflow-wrap: anywhere; }
+.manageBlocksBtn { margin-bottom: 12px; }
+.blocksDialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  padding: 20px;
+  border: 1px solid var(--space-line);
+  border-radius: 16px;
+  color: var(--space-ink-950);
+  background: var(--space-card);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
+}
+.blocksDialog::backdrop { background: rgba(20, 24, 22, 0.48); }
+.blocksDialogList { max-height: min(360px, 55dvh); overflow: auto; margin: 0; padding: 0; }
+.blocksDialogList .assetRow > a { min-width: 0; overflow-wrap: anywhere; }
+.blockMessage { margin: 12px 0 0; font-size: 13px; }
 .assetBlockActions { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .assetActions {
   display: grid;
@@ -1049,7 +1061,14 @@
 .cardCover[data-kind='work'] { background: linear-gradient(120deg, #dce8de, #edf4e5); color: #325b4e; }
 .cardCover[data-kind='work'][data-subject='physics'] { background: linear-gradient(120deg, #e7e0f0, #f1edf7); color: #564173; }
 .cardCover[data-kind='block'] { background: linear-gradient(130deg, #eee5d3, #faf1dd); color: #5b4b2f; }
-.cardCover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cardCover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.coverScene {
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
 .coverInitial { font: 620 clamp(32px, 5vw, 56px)/1 system-ui, sans-serif; opacity: 0.78; }
 .coverKind, .coverStatus {
   position: absolute;

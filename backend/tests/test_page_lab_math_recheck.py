@@ -1,5 +1,6 @@
 """P1 PageLab 数学一致性契约与确定性重算；不访问真实模型。"""
 from copy import deepcopy
+from math import erfc, sqrt
 from types import SimpleNamespace
 
 import pytest
@@ -84,6 +85,51 @@ def test_concept_only_page_is_contract_only_not_fake_percentage():
     assert result["mode"] == "contract_only"
     assert result["status"] == "not_applicable"
     assert "consistency" not in result
+
+
+def test_openintro_normal_reports_probability_and_three_independent_parameters():
+    source = {
+        "page_no": 3,
+        "page_title": "Normal distributions with different parameters",
+        "page_text": "Normal distributions with different parameters μ: mean, σ: standard deviation "
+        "N(μ = 0, σ = 1) N(μ = 19, σ = 4)",
+    }
+    result = lab.generate_page_lab(source, client=SimpleNamespace(available=lambda: False))
+    check = result["verification"]["deterministic_recheck"]
+    assert result["recipe_id"] == "prob_normal_distribution"
+    assert check["param_coverage"] == {"covered": 3, "total": 3, "percent": 1.0}
+    probability = check["checks"][0]["points"][0]
+    assert probability["actual"] == pytest.approx(0.5 * erfc(-1 / sqrt(2)), abs=2e-7)
+
+
+def test_openintro_z_scores_validates_animation_and_three_parameters():
+    result = lab.generate_page_lab({
+        "page_no": 4,
+        "page_title": "Standardizing with Z scores (cont.)",
+        "page_text": "The Z score is defined for distributions of any shape. Z =\nobservation − mean\nSD",
+        "material_title": "OpenIntro Statistics - Normal Distribution",
+    }, client=SimpleNamespace(available=lambda: False))
+    assert result["recipe_id"] == "statistics_z_score"
+    verification = result["verification"]
+    assert verification["dynamic_response_verified"]
+    check = verification["deterministic_recheck"]
+    assert check["matched_points"] == check["total_points"] == 8
+    assert check["param_coverage"] == {"covered": 3, "total": 3, "percent": 1.0}
+    assert check["checks"][0]["key"] == "z_score"
+    assert check["checks"][0]["points"][0]["actual"] == pytest.approx(2)
+    initial = next(p for p in verification["probe_samples"] if p["input_values"]["t"] == 0)
+    assert initial["metrics"]["z_score"] == 0
+
+
+def test_coverage_does_not_count_symbols_without_independent_numeric_variation():
+    checks = [{"key": "value", "formula": "x+y", "tolerance": 1e-6}]
+    samples = [
+        {"input_values": {"x": 1, "y": 2, "t": 1, "step": 2}, "metrics": {"value": 3}},
+        {"input_values": {"x": 2, "y": 2, "t": 1, "step": 2}, "metrics": {"value": 4}},
+        {"input_values": {"x": 1, "y": 3, "t": 0, "step": 0}, "metrics": {"value": 4}},
+    ]
+    report = run_deterministic_recheck(checks, samples)
+    assert report["param_coverage"] == {"covered": 1, "total": 2, "percent": 0.5}
 
 
 def test_generation_records_recheck_trace_and_retries_wrong_metric():

@@ -4,8 +4,37 @@ import pymupdf
 from PIL import Image
 from pptx import Presentation
 
+from app.api import routes_materials
 from app.api.routes_materials import _convert_pdf_upload
 from app.parsers.pdf_to_pptx import convert_pdf_to_pptx
+
+
+def test_builtin_pdf_is_prepared_once_and_copies_stay_independent(monkeypatch, tmp_path):
+    source = tmp_path / "sample.pdf"
+    source.write_bytes(b"sample unchanged")
+    converted = []
+
+    def convert(pdf_path, target):
+        converted.append(pdf_path.read_bytes())
+        pdf_path.unlink()
+        target.write_bytes(b"prepared deck")
+        originals = target.parent / "pdf-source"
+        originals.mkdir()
+        (originals / "s01.png").write_bytes(b"page preview")
+        return 1
+
+    monkeypatch.setattr(routes_materials, "_convert_pdf_upload", convert)
+    cache = tmp_path / "cache"
+    first = tmp_path / "first" / "original.pptx"
+    second = tmp_path / "second" / "original.pptx"
+    routes_materials._copy_builtin_sample(source, first, cache)
+    first.write_bytes(b"user changed their copy")
+    routes_materials._copy_builtin_sample(source, second, cache)
+
+    assert converted == [b"sample unchanged"]
+    assert second.read_bytes() == b"prepared deck"
+    assert (second.parent / "pdf-source" / "s01.png").read_bytes() == b"page preview"
+    assert source.read_bytes() == b"sample unchanged"
 
 
 def test_pdf_upload_separates_original_pixels_from_editable_text(tmp_path):

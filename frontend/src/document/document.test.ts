@@ -21,7 +21,25 @@ import {
 import { applySlideLayout, isImagePlaceholder, layoutNodes } from './layouts.ts';
 import { DocumentController } from './controller.ts';
 import { THEMES, presetTheme } from './themes.ts';
+import { displayLayerName } from './shapeCatalog.ts';
 import type { SceneDocument, SceneNode } from './types.ts';
+
+test('导入的 PowerPoint 默认图层名显示为简体中文并保留序号', () => {
+  const names = [
+    ['円/楕円 52', '圆/椭圆 52'],
+    ['正方形/長方形 81', '正方形/长方形 81'],
+    ['左大かっこ 90', '左大括号 90'],
+  ] as const;
+  for (const [name, expected] of names) {
+    assert.equal(displayLayerName({ name, source_shape_id: 5 }), expected);
+  }
+});
+
+test('图层默认名称的本地化保留自定义名称', () => {
+  assert.equal(displayLayerName({ name: '正方形/長方形 81', source_shape_id: null }), '正方形/長方形 81');
+  assert.equal(displayLayerName({ name: '参考：円/楕円 52', source_shape_id: 5 }), '参考：円/楕円 52');
+  assert.equal(displayLayerName({ name: '左大かっこの例', source_shape_id: 5 }), '左大かっこの例');
+});
 
 function node(overrides: Partial<SceneNode> = {}): SceneNode {
   return {

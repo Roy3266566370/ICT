@@ -10,7 +10,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
       workshop_plugin: {template_kind: 'taylor-error', title: 'Taylor 展开与余项', category: '高等数学'},
     }]},
     {page_no: 2, id: 'two', notes: '小结', nodes: [{
-      id: 'u_demo', type: 'demo', name: '课堂演示', x: 340, y: -60, width: 620, height: 588,
+      id: 'u_demo', type: 'demo', name: '课堂演示', x: 340, y: -60, width: 340, height: 588,
       rotation: 0, z: 1, opacity: 1, locked: false, hidden: false, deleted: false, text: '', base_text: null,
       style: {}, base_style: {}, source_element_id: null, viewer_editable: true,
       demo: {version:'1',page_no:2,title:'矩阵乘法的中间状态观察',summary:'示例',params:[
@@ -62,7 +62,8 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   await expect(editor.getByLabel('可编辑画布第 2 页')).toBeVisible();
   const secondCanvas = editor.getByLabel('可编辑画布第 2 页');
   await expect(secondCanvas.getByText('为什么换个顺序结果就不一样', {exact:true})).toBeVisible();
-  await expect(secondCanvas.locator('[data-scene-demo]')).toHaveCount(0);
+  // 独立演示浮层已下线，旧的演示节点现在直接在画布里原位渲染。
+  await expect(secondCanvas.locator('[data-scene-demo]')).toHaveCount(1);
   const toolbar = editor.getByRole('toolbar', {name:'编辑与插入'});
   const initialToolbarBounds = await toolbar.boundingBox();
   const inspector = editor.getByRole('complementary', {name:'对象属性'});
@@ -91,7 +92,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   const newPage = page.getByRole('dialog', {name:'新建页面'});
   await expect(newPage).toBeVisible();
   await newPage.getByRole('button', {name:'关闭', exact:true}).click();
-  await editor.getByRole('button', {name:'快捷键', exact:true}).click();
+  await editor.getByRole('button', {name:'编辑快捷键', exact:true}).click();
   const help = page.getByRole('region', {name:'编辑快捷键'});
   await expect(help.getByText('Ctrl + 滚轮')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -171,11 +172,12 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   await editPlugin.dblclick();
   await expect(editPlugin.locator('[inert]')).toHaveCount(0);
   await modeSwitch.getByRole('button', {name: '互动预览'}).click();
-  const previewZoom = page.getByRole('group', {name:'翻页与缩放'}).locator('output');
+  const previewZoom = page.getByRole('group', {name:'翻页与缩放'}).getByRole('button', {name:/^\d+%$/});
   await page.getByRole('button', {name:'放大画布'}).click();
   const previewZoomText = await previewZoom.innerText();
   await page.getByRole('button', {name: '演示', exact: true}).click();
-  const fullscreen = page.locator('[data-presenting="true"]');
+  // 放映外壳与舞台控制胶囊都带 data-presenting，用 data-presenter 区分外壳。
+  const fullscreen = page.locator('[data-presenting="true"][data-presenter]');
   await expect(fullscreen).toBeVisible();
   await expect(modeSwitch).toBeHidden();
   await expect(fullscreen.locator(':scope > header:visible, :scope > footer:visible')).toHaveCount(0);
@@ -199,7 +201,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   await menu.getByRole('menuitem', {name: '查看所有幻灯片'}).click();
   await page.getByRole('menu', {name: '查看所有幻灯片'}).getByRole('menuitem', {name: /第 2 页/}).click();
   const secondSlide = page.getByLabel('幻灯片第 2 页');
-  await expect(secondSlide.locator('[data-scene-demo]')).toHaveCount(0);
+  await expect(secondSlide.locator('[data-scene-demo]')).toHaveCount(1);
   await secondSlide.click({button: 'right', position: {x: 4, y: 4}});
   await expect(menu.getByRole('menuitem', {name: '独立演示'})).toHaveCount(0);
   await menu.getByRole('menuitem', {name: '上一张'}).click();
@@ -249,7 +251,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   await page.keyboard.press('Escape');
   await expect(modeSwitch.getByRole('button', {name: '互动预览'})).toHaveAttribute('aria-pressed', 'true');
   await expect(previewZoom).toHaveText(previewZoomText);
-  await page.getByRole('button', {name: '适应', exact: true}).click();
+  await page.getByRole('button', {name: '适应页面', exact: true}).click();
   await page.getByRole('button', {name: '演示', exact: true}).click();
   await slide.click({button: 'right', position: {x: 4, y: 4}});
   await menu.getByRole('menuitem', {name: '结束放映'}).click();
@@ -320,7 +322,7 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
   const exportMenu = page.locator('details').filter({has: page.locator('summary[aria-label="导出与分享"]')});
   await exportMenu.locator('summary').click();
   await expect(exportMenu.getByRole('button')).toHaveText([
-    '下载离线交互课件（.html，可播可导回）', '生成在线分享', '导出 PPTX',
+    '下载离线交互课件（.html，可播可导回）', '导出工程备份（.xsproj）', '生成在线分享', '撤销在线分享', '导出 PPTX',
   ]);
   const download = page.waitForEvent('download', {timeout: 30_000});
   await page.getByRole('button', {name: "导出 PPTX", exact: true}).click();

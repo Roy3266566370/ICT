@@ -273,15 +273,19 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
   const queryClient = useQueryClient();
   const refreshCustomBlocks = useCallback(async (targetScope: string = scopeRef.current) => {
     const local = listCustomBlocks(targetScope);
-    setCustomBlocks(local);
+    if (scopeRef.current === targetScope) setCustomBlocks(local);
     try {
       const res = await blueprintsApi.list(200, targetScope);
       const cloud = res.items
         .map(cloudBlueprintToRecord)
         .filter((item): item is CustomBlockRecord => item !== null);
-      setCustomBlocks(mergeBlueprintLibraries(cloud, local));
+      if (scopeRef.current !== targetScope) return [];
+      const blocks = mergeBlueprintLibraries(cloud, local);
+      setCustomBlocks(blocks);
+      return blocks;
     } catch {
       /* 后端不可用或未建立会话时保留本地积木库 */
+      return scopeRef.current === targetScope ? local : [];
     }
   }, []);
   const syncBlockToCloud = useCallback((record: CustomBlockRecord) => {
@@ -1374,6 +1378,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
         doc={doc}
         onClose={() => setAiComposeOpen(false)}
         customBlocks={customBlocks}
+        loadCustomBlocks={refreshCustomBlocks}
         onApply={(nextDoc, summary, rules) => applyExperiment(nextDoc, `${summary}，支持 Ctrl+Z 撤销。`, rules)}
       />
       {keypadOpen ? (

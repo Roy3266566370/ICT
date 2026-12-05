@@ -45,13 +45,24 @@ test('办公决策全景插件可在真实课件中保存、放映、断网播�
   });
   await expect(page).toHaveURL(/\/materials\/[^/]+\/work/);
   const deckPath = new URL(page.url()).pathname;
+  // 并行跑 e2e 时上传导入可能仍在 processing；文档未就绪会拿不到「编辑课件」入口。
+  const materialId = deckPath.split('/')[2];
+  await expect.poll(async () => page.evaluate(async (id) => {
+    const response = await fetch(`/api/v1/materials/${id}`);
+    const payload = await response.json();
+    return (payload.data ?? payload).material?.status;
+  }, materialId), { timeout: 120_000 }).toMatch(/^(awaiting_confirmation|ready)$/);
   await page.getByRole('button', { name: '编辑课件', exact: true }).click();
 
   const editor = page.locator('[data-free-editor]');
   const picker = page.getByRole('dialog', { name: '插入定象坊交互插件' });
   for (const [index, { name, slider, value }] of templates.entries()) {
     if (index) {
-      await editor.getByRole('button', { name: '新建空白页', exact: true }).click();
+      // 新建页面现在先弹出颜色与版式选择，默认版式即空白页。
+      await editor.getByRole('button', { name: '新建页面', exact: true }).click();
+      const newPage = page.getByRole('dialog', { name: '新建页面' });
+      await newPage.getByRole('button', { name: '新建页面', exact: true }).click();
+      await expect(newPage).toBeHidden();
     }
     await editor.getByRole('button', { name: '插入定象坊插件' }).first().click();
     await picker.getByRole('tab', { name: '办公决策', exact: true }).click();

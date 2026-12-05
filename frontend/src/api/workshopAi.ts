@@ -69,6 +69,7 @@ export interface AiComposeRequest {
   prompt: string;
   mode: AiComposeMode;
   allow_forge?: boolean;
+  expand_process?: boolean;
   catalog: ComposeCatalogItem[];
   existing_nodes: ComposeExistingNode[];
   existing_wires: ComposePlanWire[];

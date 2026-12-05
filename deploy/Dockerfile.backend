@@ -67,6 +67,7 @@ COPY --from=offline-runtime /build/backend/app/static/offline/ /app/app/static/o
 
 # 只读夹具：示例、黄金用例、课程材料产物、导出图（资源代理读取）。
 COPY fixtures/ /fixtures/
+COPY frontend/src/assets/samples/ /fixtures/builtin-samples/
 COPY contracts/ /contracts/
 
 # 数据目录必须先存在且归属非 root 用户；compose 会把宿主机目录挂到这里。

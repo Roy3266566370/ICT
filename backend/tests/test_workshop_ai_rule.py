@@ -602,37 +602,6 @@ def test_compose_topology_repairs_orphan_slider_on_final_attempt():
     assert [node["ref"] for node in plan["add_nodes"]] == ["osc", "view"]
 
 
-def test_compose_topology_drops_extra_unwired_view_on_final_attempt():
-    # 模型常多塞一个没接线的“对比舞台”；末次重试应剔除它，而不是让整单编排失败。
-    port_map = {
-        "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
-        "studyOptim": {"badge": "变换", "inputs": [
-            {"id": "地形", "kind": "scalar"}, {"id": "起点 x", "kind": "scalar"},
-            {"id": "起点 y", "kind": "scalar"}, {"id": "学习率", "kind": "scalar"},
-            {"id": "步数", "kind": "scalar"},
-        ], "outputs": [{"id": "SGD", "kind": "tensor2d"}]},
-        "studyTrajectory": {"badge": "视图", "inputs": [
-            {"id": "SGD", "kind": "tensor2d"}, {"id": "Momentum", "kind": "tensor2d"},
-        ], "outputs": []},
-        "universalStageView": {"badge": "视图", "inputs": [{"id": "in", "kind": ""}], "outputs": []},
-    }
-    ports = ["地形", "起点 x", "起点 y", "学习率", "步数"]
-    plan = {
-        "add_nodes": [{"ref": "run", "type": "studyOptim"},
-                      *[{"ref": f"s{i}", "type": "slider"} for i in range(len(ports))],
-                      {"ref": "view", "type": "studyTrajectory"},
-                      {"ref": "extra", "type": "universalStageView"}],
-        "wires": [{"from": f"s{i}", "fromPort": "out", "to": "run", "toPort": port}
-                  for i, port in enumerate(ports)]
-        + [{"from": "run", "fromPort": "SGD", "to": "view", "toPort": "SGD"},
-           {"from": "run", "fromPort": "SGD", "to": "view", "toPort": "Momentum"}],
-    }
-    ai_rule._check_compose_topology(plan, port_map, [], "compose", repair_orphans=True)
-    refs = [node["ref"] for node in plan["add_nodes"]]
-    assert "extra" not in refs and "view" in refs and "run" in refs
-    assert not any(wire["from"] == "extra" or wire["to"] == "extra" for wire in plan["wires"])
-
-
 def test_compose_incremental_skips_strict_model_binding(monkeypatch):
     settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
                                llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
@@ -672,6 +641,82 @@ def test_compose_incremental_skips_strict_model_binding(monkeypatch):
     assert {node["ref"] for node in plan["add_nodes"]} == {"slider", "stage"}
 
 
+@pytest.mark.parametrize("connected", [True, False])
+@pytest.mark.parametrize("forest", [True, False])
+def test_expanded_compose_requires_real_data_between_two_forged_stages(monkeypatch, connected, forest):
+    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
+                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
+    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
+
+    def fake_complete(**kwargs):
+        context = json.loads(kwargs["messages"][1]["content"])
+        if "required_models" not in context:
+            assert "展开过程" in kwargs["messages"][0]["content"]
+            stages = [{"name": "训练", "requirement": "输出误差序列"}]
+            if not forest:
+                stages.append({"name": "评估", "requirement": "使用误差序列"})
+            kwargs["validator"]({"models": stages})
+        else:
+            assert context["forge_limit"] == 2
+            series = {"id": "errors", "label": "误差", "kind": "series"}
+            count = {"id": "count", "label": "树数", "kind": "scalar"}
+            kwargs["validator"]({
+                "model_refs": ["train", "evaluate"],
+                "add_nodes": [
+                    {"ref": "train", "type": "aiRuleBlock", "rule_spec": {
+                        "title": "训练", "prompt": "输出误差", "preferredView": "table", "outputs": [series, count],
+                    }},
+                    {"ref": "evaluate", "type": "aiRuleBlock", "rule_spec": {
+                        "title": "评估", "prompt": "评估误差", "preferredView": "chart", "inputs": [series, count],
+                        "outputs": [{"id": "score", "label": "得分", "kind": "scalar"}],
+                    }},
+                ],
+                "wires": [{"from": "train", "fromPort": "errors", "to": "evaluate",
+                           "toPort": "errors"}, {"from": "train", "fromPort": "count", "to": "evaluate",
+                                                "toPort": "count"}] if connected else [],
+            })
+
+    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
+    def compose():
+        prompt = "搭一个随机森林二分类实验" if forest else "展开训练和评估"
+        return ai_rule.compose_workshop_canvas(prompt, mode="compose", catalog=[],
+                                               existing_nodes=[], existing_wires=[], expand_process=True)
+    if connected:
+        plan = compose()
+        assert len(plan["add_nodes"]) == 2
+        assert plan["wires"][0]["toPort"] == "errors"
+        assert "inputs.errors.values" in plan["add_nodes"][1]["rule_spec"]["prompt"]
+        if forest:
+            assert len(plan["wires"]) == 1
+            assert plan["add_nodes"][1]["rule_spec"]["preserve_series_input"] == "errors"
+    else:
+        with pytest.raises(ai_rule.AiRuleUnavailable, match="数据连线"):
+            compose()
+
+
+def test_expanded_plan_has_its_own_limits_and_keeps_catalog_parameters():
+    nodes = [{"ref": f"n{i}", "type": "studyProjection", "label": "A 路投影", "params": {"种子": 53}}
+             for i in range(25)]
+    wires = [{"from": f"n{i % 24}", "fromPort": "out", "to": f"n{(i + 1) % 24}",
+              "toPort": "in" if i < 24 else "seed"} for i in range(41)]
+    args = {"allowed_types": {"studyProjection"}, "existing_ids": set()}
+    detailed = ai_rule.normalize_compose_plan(
+        {"add_nodes": nodes[:24], "wires": wires[:40]}, **args, expanded=True,
+        parameter_keys={"studyProjection": {"种子"}},
+    )
+    assert len(detailed["add_nodes"]) == 24
+    assert len(detailed["wires"]) == 40
+    assert detailed["add_nodes"][0]["params"] == {"种子": 53}
+    assert detailed["add_nodes"][0]["lane"] == 1
+    with pytest.raises(ValueError, match="24"):
+        ai_rule.normalize_compose_plan({"add_nodes": nodes, "wires": []}, **args, expanded=True)
+    with pytest.raises(ValueError, match="40"):
+        ai_rule.normalize_compose_plan({"add_nodes": nodes[:24], "wires": wires}, **args, expanded=True)
+    compact = ai_rule.normalize_compose_plan({"add_nodes": nodes, "wires": wires}, **args)
+    assert len(compact["add_nodes"]) == 10
+    assert "lane" not in compact["add_nodes"][0]
+
+
 def test_compose_topology_reconciles_builtin_ports_and_drops_incompatible_wires():
     port_map = {
         "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
@@ -700,311 +745,3 @@ def test_compose_topology_reconciles_builtin_ports_and_drops_incompatible_wires(
     assert {"from": "osc", "fromPort": "out", "to": "trail", "toPort": "in"} in plan["wires"]
     assert not any(wire["to"] == "stage" for wire in plan["wires"])
     assert not any(wire["from"] == "s2" for wire in plan["wires"])
-
-
-@pytest.mark.parametrize("comparison", [True, False])
-def test_compose_panel_contract_and_simple_chart(comparison):
-    prompt = "用相同输入对比原始点积与缩放点积" if comparison else "画一个正态分布曲线"
-    view = "panels" if comparison else "chart"
-    inputs = [{"id": "scale", "label": "缩放", "kind": "scalar"}] if comparison else []
-    outputs = [{"id": "view", "label": "实验结果", "kind": "customFrames"}]
-    spec = {"prompt": prompt, "title": prompt, "preferredView": view, "inputs": inputs, "outputs": outputs}
-    nodes = [{"ref": "core", "type": "aiRuleBlock", "rule_spec": spec},
-             {"ref": "stage", "type": "universalStageView"}]
-    wires = [{"from": "core", "fromPort": "view", "to": "stage", "toPort": "in"}]
-    if comparison:
-        nodes.extend([{"ref": "note", "type": "textNote", "text": prompt},
-                      {"ref": "scale", "type": "slider", "params": {"v": 1, "min": 0.5, "max": 2, "step": 0.5}}])
-        wires.append({"from": "scale", "fromPort": "out", "to": "core", "toPort": "scale"})
-    plan = ai_rule.normalize_compose_plan(
-        {"add_nodes": nodes, "wires": wires},
-        allowed_types={"universalStageView", "textNote", "slider"}, existing_ids=set(),
-    )
-    contract = plan["add_nodes"][0]["rule_spec"]
-    assert contract["preferredView"] == view
-    assert contract["inputs"] == inputs
-    assert contract["outputs"] == outputs
-    assert len(plan["add_nodes"]) == (4 if comparison else 2)
-    assert plan["wires"] == wires
-    assert ai_rule.normalize_rule_payload({**contract, "code": VALID_CODE})["preferredView"] == view
-
-
-def test_model_selection_rejects_builtin_without_required_mechanisms(monkeypatch):
-    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
-                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
-    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
-    catalog = [
-        {"type": "attentionAB", "title": "Attention · 缩放 A/B", "badge": "实验",
-         "inputs": [{"id": "in", "label": "dₖ", "kind": "scalar"}],
-         "outputs": [{"id": "out", "label": "缩放熵", "kind": "scalar"}]},
-        {"type": "universalStageView", "title": "通用舞台", "badge": "视图",
-         "inputs": [{"id": "in", "label": "输入"}], "outputs": []},
-    ]
-    calls = []
-
-    def fake_complete(**kwargs):
-        context = json.loads(kwargs["messages"][1]["content"])
-        calls.append(context)
-        kwargs["validator"]({
-            "models": [{
-                "name": "缩放注意力对照",
-                "requirement": "对比缩放前后权重，并可切换头数和因果掩码",
-                "catalog_type": "attentionAB",
-            }],
-            "support_types": ["slider", "universalStageView"],
-        })
-
-    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
-    # 画布已有节点时不走内核短路，确保测到的是“选型按能力拒绝不匹配内置块”这条路径。
-    with pytest.raises(ai_rule.AiRuleUnavailable, match="attentionAB.*(机制|不能完整承担)|不能完整承担"):
-        ai_rule.compose_workshop_canvas(
-            "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
-            mode="compose", catalog=catalog,
-            existing_nodes=[{"id": "old", "type": "attentionAB"}], existing_wires=[],
-        )
-    selection = {item["type"]: item for item in calls[0]["catalog"]}
-    assert "attentionAB" in {key for key in selection}
-    assert "dₖ" in selection["attentionAB"]["capability_note"]
-
-
-def test_model_selection_allows_builtin_without_extra_mechanisms():
-    assert ai_rule._capability_gap("attentionAB", "对比缩放前后权重") == (set(), set())
-    gap_mechanisms, gap_controls = ai_rule._capability_gap(
-        "attentionAB", "对比缩放前后权重并切换头数与因果掩码")
-    assert gap_mechanisms == {"head_split", "causal_mask"}
-    assert gap_controls == set()
-
-
-def test_optimizer_requires_all_five_wired_inputs():
-    port_map = {
-        "studyOptim": {"badge": "变换", "inputs": [
-            {"id": "地形", "kind": "scalar"}, {"id": "起点 x", "kind": "scalar"},
-            {"id": "起点 y", "kind": "scalar"}, {"id": "学习率", "kind": "scalar"},
-            {"id": "步数", "kind": "scalar"},
-        ], "outputs": [{"id": "SGD", "kind": "tensor2d"}]},
-        "slider": {"badge": "源", "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
-        "studyTrajectory": {"badge": "视图", "inputs": [
-            {"id": "SGD", "kind": "tensor2d"}, {"id": "Momentum", "kind": "tensor2d"},
-        ], "outputs": []},
-    }
-    partial = {"add_nodes": [{"ref": "run", "type": "studyOptim"}, {"ref": "lr", "type": "slider"}],
-               "wires": [{"from": "lr", "fromPort": "out", "to": "run", "toPort": "学习率"}]}
-    with pytest.raises(ValueError, match="缺少必需输入.*地形"):
-        ai_rule._check_mandatory_inputs(partial, port_map)
-    # 五路输入齐全但仍未接任何视图：整块算得出却没有主图，应拦下。
-    sliders = {f"s{i}": port for i, port in enumerate(["地形", "起点 x", "起点 y", "学习率", "步数"])}
-    no_view = {
-        "add_nodes": [{"ref": "run", "type": "studyOptim"}]
-        + [{"ref": ref, "type": "slider"} for ref in sliders],
-        "wires": [{"from": ref, "fromPort": "out", "to": "run", "toPort": port}
-                  for ref, port in sliders.items()],
-    }
-    with pytest.raises(ValueError, match="没有接到观测视图"):
-        ai_rule._check_mandatory_inputs(no_view, port_map)
-    complete = {
-        "add_nodes": no_view["add_nodes"] + [{"ref": "view", "type": "studyTrajectory"}],
-        "wires": no_view["wires"] + [
-            {"from": "run", "fromPort": "SGD", "to": "view", "toPort": "SGD"},
-            {"from": "run", "fromPort": "SGD", "to": "view", "toPort": "Momentum"},
-        ],
-    }
-    ai_rule._check_mandatory_inputs(complete, port_map)
-
-
-def test_compose_falls_back_to_forged_skeleton_when_model_never_complies(monkeypatch):
-    # 选型正确要求“现造”，但编排模型两次都不照做；末次应确定性补现造骨架而非整单失败。
-    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
-                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
-    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
-    calls = []
-
-    def fake_complete(**kwargs):
-        calls.append(json.loads(kwargs["messages"][1]["content"]))
-        if len(calls) == 1:
-            kwargs["validator"]({
-                "models": [{
-                    "name": "缩放点积注意力",
-                    "requirement": "对比缩放前后权重，并可切换头数和因果掩码",
-                    "catalog_type": None,
-                }],
-                "support_types": ["slider", "universalStageView"],
-            })
-            return
-        # 编排模型始终不现造，持续用不匹配的实现。
-        raise ValueError("目录缺少「缩放点积注意力」；必须现造 aiRuleBlock，不能使用其他实验替代")
-
-    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
-    catalog = [
-        {"type": "attentionAB", "title": "Attention · 缩放 A/B", "badge": "实验",
-         "inputs": [{"id": "in", "label": "dₖ", "kind": "scalar"}],
-         "outputs": [{"id": "out", "label": "缩放熵", "kind": "scalar"}]},
-        {"type": "slider", "title": "滑杆", "badge": "源",
-         "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
-        {"type": "universalStageView", "title": "通用舞台", "badge": "视图",
-         "inputs": [{"id": "in", "label": "输入"}], "outputs": []},
-    ]
-    plan = ai_rule.compose_workshop_canvas(
-        "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
-        mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
-    )
-    types = [node["type"] for node in plan["add_nodes"]]
-    assert "aiRuleBlock" in types and "universalStageView" in types
-    core = next(node for node in plan["add_nodes"] if node["type"] == "aiRuleBlock")
-    assert core["rule_spec"]["preferredView"] == "panels"
-    assert {port["id"] for port in core["rule_spec"]["inputs"]} == {"scale", "heads", "mask"}
-    sliders = [node for node in plan["add_nodes"] if node["type"] == "slider"]
-    assert len(sliders) == 3
-    # 每个滑杆都连到对应的命名输入口。
-    connected = {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core["ref"]}
-    assert connected == {"scale", "heads", "mask"}
-
-
-def test_builtin_skeleton_wires_all_inputs_and_trajectory_view(monkeypatch):
-    # 选型正确锁定 studyOptim，但编排模型两次都不按要求接线；兜底骨架必须补齐五口输入并接轨迹视图。
-    settings = SimpleNamespace(llm_api_key="test", llm_model="test", llm_provider="test",
-                               llm_base_url="https://example.invalid/v1", llm_timeout_s=15)
-    monkeypatch.setattr(ai_rule, "get_settings", lambda: settings)
-    calls = []
-
-    def fake_complete(**kwargs):
-        calls.append(json.loads(kwargs["messages"][1]["content"]))
-        if len(calls) == 1:
-            kwargs["validator"]({
-                "models": [{
-                    "name": "优化器对照",
-                    "requirement": "对比梯度下降与动量，用相同目标、初值和步数，可调学习率",
-                    "catalog_type": "studyOptim",
-                }],
-                "support_types": ["slider", "studyTrajectory"],
-            })
-            return
-        raise ValueError("「优化器对照」(studyOptim) 缺少必需输入：地形、起点 x；这些标量口必须逐一接线")
-
-    monkeypatch.setattr(ai_rule, "complete_json", fake_complete)
-    catalog = [
-        {"type": "studyOptim", "title": "优化器更新轨迹", "badge": "变换",
-         "inputs": [{"id": n, "kind": "scalar"} for n in ("地形", "起点 x", "起点 y", "学习率", "步数")],
-         "outputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")]},
-        {"type": "studyTrajectory", "title": "四种优化器轨迹", "badge": "视图",
-         "inputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")],
-         "outputs": []},
-        {"type": "slider", "title": "滑杆", "badge": "源",
-         "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
-    ]
-    plan = ai_rule.compose_workshop_canvas(
-        "对比梯度下降与动量优化器。用相同目标、初值和步数，可调学习率。",
-        mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
-    )
-    types = [node["type"] for node in plan["add_nodes"]]
-    assert "studyOptim" in types and "studyTrajectory" in types
-    core_ref = next(node["ref"] for node in plan["add_nodes"] if node["type"] == "studyOptim")
-    wired = {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core_ref}
-    assert wired == {"地形", "起点 x", "起点 y", "学习率", "步数"}
-    view_ref = next(node["ref"] for node in plan["add_nodes"] if node["type"] == "studyTrajectory")
-    out_ports = {(wire["fromPort"]) for wire in plan["wires"]
-                 if wire["from"] == core_ref and wire["to"] == view_ref}
-    assert out_ports == {"SGD", "Momentum", "RMSProp", "Adam"}
-    # 骨架已过必需输入校验，可直接应用。
-    ai_rule._check_mandatory_inputs(plan, ai_rule._catalog_port_map(catalog))
-
-
-def _kernel_catalog():
-    return [
-        {"type": "aiRuleBlock", "title": "AI 规则", "badge": "创作", "inputs": [], "outputs": []},
-        {"type": "universalStageView", "title": "通用舞台", "badge": "视图",
-         "inputs": [{"id": "in", "label": "输入"}], "outputs": []},
-        {"type": "slider", "title": "滑杆", "badge": "源",
-         "inputs": [], "outputs": [{"id": "out", "kind": "scalar"}]},
-        {"type": "textNote", "title": "便签", "badge": "注释", "inputs": [], "outputs": []},
-    ]
-
-
-def test_kernel_attention_panorama_skips_all_model_calls(monkeypatch):
-    # 命中已验收内核时不应触碰任何模型配置；数到模型调用即失败。
-    def boom(**kwargs):  # pragma: no cover - 被调用即测试失败
-        raise AssertionError("命中内核时不应调用模型")
-
-    monkeypatch.setattr(ai_rule, "complete_json", boom)
-    plan = ai_rule.compose_workshop_canvas(
-        "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
-        mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
-    )
-    core = next(node for node in plan["add_nodes"] if node["type"] == "aiRuleBlock")
-    payload = core["rule_spec"]["payload"]
-    assert payload["preferredView"] == "panels"
-    assert {port["id"] for port in payload["inputs"]} == {"scale", "heads", "mask"}
-    assert {control["key"] for control in payload["controls"]} == {"scale", "heads", "mask"}
-    wired = {(wire["to"], wire["toPort"]) for wire in plan["wires"] if wire["to"] == core["ref"]}
-    assert wired == {(core["ref"], "scale"), (core["ref"], "heads"), (core["ref"], "mask")}
-
-
-def test_kernel_tcp_panorama_skips_all_model_calls(monkeypatch):
-    monkeypatch.setattr(ai_rule, "complete_json",
-                        lambda **kwargs: (_ for _ in ()).throw(AssertionError("不应调用模型")))
-    plan = ai_rule.compose_workshop_canvas(
-        "做一个 TCP 慢启动与拥塞避免全景实验。对照两种丢包场景的窗口演化，可调整阈值。",
-        mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
-    )
-    core = next(node for node in plan["add_nodes"] if node["type"] == "aiRuleBlock")
-    payload = core["rule_spec"]["payload"]
-    assert {control["key"] for control in payload["controls"]} == {"ssthresh", "lossRtt"}
-    assert "cwnd" in payload["code"]
-
-
-def test_kernel_miss_falls_through_to_model(monkeypatch):
-    # 不相关描述不命中内核，应回到常规模型流程（这里直接让模型调用失败，验证确实走了模型）。
-    called = {"n": 0}
-
-    def fail(**kwargs):
-        called["n"] += 1
-        raise RuntimeError("模型被调用")
-
-    monkeypatch.setattr(ai_rule, "get_settings", lambda: SimpleNamespace(
-        llm_api_key="test", llm_model="test", llm_provider="test",
-        llm_base_url="https://example.invalid/v1", llm_timeout_s=5))
-    monkeypatch.setattr(ai_rule, "complete_json", fail)
-    with pytest.raises(ai_rule.AiRuleUnavailable):
-        ai_rule.compose_workshop_canvas(
-            "搭建一个 RLC 串联交流电路谐振实验，可调节电阻、电感与电容。",
-            mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
-        )
-    assert called["n"] >= 1
-
-
-def test_kernel_optimizer_reuses_builtin_without_model_calls(monkeypatch):
-    monkeypatch.setattr(ai_rule, "complete_json",
-                        lambda **kwargs: (_ for _ in ()).throw(AssertionError("不应调用模型")))
-    catalog = _kernel_catalog() + [
-        {"type": "studyOptim", "title": "优化器更新轨迹", "badge": "变换",
-         "inputs": [{"id": n, "kind": "scalar"} for n in ("地形", "起点 x", "起点 y", "学习率", "步数")],
-         "outputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")]},
-        {"type": "studyTrajectory", "title": "四种优化器轨迹", "badge": "视图",
-         "inputs": [{"id": p, "kind": "tensor2d"} for p in ("SGD", "Momentum", "RMSProp", "Adam")],
-         "outputs": []},
-    ]
-    plan = ai_rule.compose_workshop_canvas(
-        "对比梯度下降与动量优化器。用相同目标、初值和步数，可调学习率。",
-        mode="compose", catalog=catalog, existing_nodes=[], existing_wires=[],
-    )
-    types = [node["type"] for node in plan["add_nodes"]]
-    assert "studyOptim" in types and "studyTrajectory" in types
-    core_ref = next(node["ref"] for node in plan["add_nodes"] if node["type"] == "studyOptim")
-    assert {(wire["toPort"]) for wire in plan["wires"] if wire["to"] == core_ref} == {
-        "地形", "起点 x", "起点 y", "学习率", "步数"}
-
-
-def test_kernel_sliders_carry_real_ranges(monkeypatch):
-    # 回归：内核滑杆必须带真实 min/max/step，否则上游探针取样退化（如 heads 恒为 1）会误判联动失败。
-    monkeypatch.setattr(ai_rule, "complete_json", lambda **kwargs: None)
-    plan = ai_rule.compose_workshop_canvas(
-        "做一个 Transformer 缩放点积注意力与多头对照实验。对比缩放前后权重，可切换头数和因果掩码。",
-        mode="compose", catalog=_kernel_catalog(), existing_nodes=[], existing_wires=[],
-    )
-    sliders = {node["ref"]: node for node in plan["add_nodes"] if node["type"] == "slider"}
-    assert sliders
-    for node in sliders.values():
-        params = node.get("params") or {}
-        assert {"v", "min", "max", "step"} <= params.keys(), node
-    # 头数滑杆范围必须能真正取到 1 与 2 两组不同值。
-    heads = next(node for node in sliders.values() if node.get("label") == "注意力头数")
-    assert heads["params"]["min"] == 1 and heads["params"]["max"] == 2 and heads["params"]["step"] == 1

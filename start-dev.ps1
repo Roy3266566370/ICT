@@ -40,7 +40,13 @@ function Assert-PortOwner([int]$Port, [int]$ExpectedPid) {
     $owners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty OwningProcess -Unique)
     if ($owners.Count -ne 1 -or $owners[0] -ne $ExpectedPid) {
-        throw "Port $Port does not belong to recorded PID $ExpectedPid. Refusing reuse/stop of unknown owner."
+        $details = @($owners | ForEach-Object {
+            $name = 'unknown'
+            try { $name = (Get-Process -Id $_ -ErrorAction Stop).ProcessName } catch { }
+            "$_($name)"
+        })
+        $actual = if ($details.Count -gt 0) { $details -join ', ' } else { 'no listener' }
+        throw "Port $Port does not belong to recorded PID $ExpectedPid (actual: $actual). Refusing reuse/stop of unknown owner."
     }
 }
 
@@ -70,9 +76,16 @@ function Get-ManagedRecord([int]$Port, [string]$StatePath, [string]$Target) {
     }
     # PowerShell 7 writes UTF-8 without a BOM. Windows PowerShell 5.1 must decode it explicitly.
     $record = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $listening -and -not (Get-Process -Id $record.pid -ErrorAction SilentlyContinue)) { return $null }
-    $null = Assert-ManagedProcess $record $Target
+    $recordProcess = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
+    if (-not $listening -and -not $recordProcess) { return $null }
+    if (-not $recordProcess) {
+        # 端口已被别的进程占用，而旧记录里的 PID 已不存在：按归属校验立即报错，不进入启动等待。
+        Assert-PortOwner $Port $record.pid
+        return $null
+    }
+    # 先核对端口归属，端口被别的进程抢占时不必再做较慢的进程身份查询。
     if ($listening) { Assert-PortOwner $Port $record.pid }
+    $null = Assert-ManagedProcess $record $Target
     return $record
 }
 
@@ -102,17 +115,34 @@ function Assert-BackendIdentity($Record) {
     if ($LASTEXITCODE -ne 0) { throw 'Backend identity/source verification failed. Source changes require .\start-dev.ps1 -Restart; unknown processes must be stopped manually.' }
 }
 
-function Wait-OwnedService($Process, [int]$Port, [string]$Url, $Record) {
+function Wait-OwnedService($Process, [int]$Port, [string]$Url, $Record, [string]$ErrorLog) {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    $probe = 0
     while ([DateTime]::UtcNow -lt $deadline) {
-        if ($Process.HasExited) { throw "New process $($Process.Id) exited ($($Process.ExitCode)) before readiness." }
-        if (Test-Listening $Port) {
-            Assert-PortOwner $Port $Process.Id
+        $probe += 1
+        # 端口一旦有人监听就先核对归属：被别的进程抢占时立即报错，不再继续等到超时。
+        $listening = Test-Listening $Port
+        if ($listening) { Assert-PortOwner $Port $Process.Id }
+        if ($Process.HasExited) {
+            $detail = ''
+            if ($ErrorLog -and (Test-Path -LiteralPath $ErrorLog)) {
+                $detail = (Get-Content -LiteralPath $ErrorLog -Tail 5 -ErrorAction SilentlyContinue) -join ' '
+            }
+            throw "New process $($Process.Id) exited ($($Process.ExitCode)) before readiness. $detail"
+        }
+        if ($listening) {
             if ($null -ne $Record) { Assert-BackendIdentity $Record; return }
             if (Test-Url $Url) {
                 if ($Process.HasExited) { throw 'New frontend exited during readiness check.' }
                 Assert-PortOwner $Port $Process.Id
                 return
+            }
+        }
+        # 进程还活着但日志已明确写出端口被占：立即失败，不陪跑到 25s。
+        if ($ErrorLog -and ($probe % 5 -eq 0) -and (Test-Path -LiteralPath $ErrorLog)) {
+            $tail = (Get-Content -LiteralPath $ErrorLog -Tail 20 -ErrorAction SilentlyContinue) -join ' '
+            if ($tail -match 'EADDRINUSE|already in use|address already in use|10048|unavailable|refusing to reuse or stop|端口.*(?:占用|被占)') {
+                throw "Port $Port is already in use; refusing to wait for readiness. $tail"
             }
         }
         Start-Sleep -Milliseconds 200
@@ -267,7 +297,7 @@ if ($null -ne $backendRecord) {
     $backendRecord = New-ProcessRecord $backendProcess $launchId $backendTarget
     $backendRecord | ConvertTo-Json | Set-Content -LiteralPath $backendState -Encoding UTF8
     $createdStates += $backendState
-    Wait-OwnedService $backendProcess 8000 'http://127.0.0.1:8000/' $backendRecord
+    Wait-OwnedService $backendProcess 8000 'http://127.0.0.1:8000/' $backendRecord $backendLog
     Write-Output "New backend ready (PID $($backendRecord.pid), launch $launchId): http://127.0.0.1:8000/"
 }
 Assert-RequiredRoutes 'http://127.0.0.1:8000'
@@ -299,7 +329,7 @@ if ($null -ne $frontendRecord) {
     $frontendRecord = New-ProcessRecord $frontendProcess $launchId $frontendTarget
     $frontendRecord | ConvertTo-Json | Set-Content -LiteralPath $frontendState -Encoding UTF8
     $createdStates += $frontendState
-    Wait-OwnedService $frontendProcess 5173 $frontendUrl $null
+    Wait-OwnedService $frontendProcess 5173 $frontendUrl $null $frontendLog
     Write-Output 'New frontend ready: http://localhost:5173/'
 }
 $success = $true

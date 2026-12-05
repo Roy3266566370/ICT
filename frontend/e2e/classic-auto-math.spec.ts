@@ -43,7 +43,7 @@ test('旧矩阵课件六页可生成按页实验，变换次序实验可挂载�
   await page.goto(workUrl + '?page=5&mode=edit');
   const editor = page.locator('[data-free-editor]');
   await editor.getByRole('button', { name: '生成实验' }).click();
-  const stage = page.getByRole('dialog').filter({ hasText: 'AI 活页剧场' });
+  const stage = page.getByRole('dialog').filter({ hasText: '生成实验 · 第 5 页' });
   await expect(stage.getByText('先旋转，再拉伸（SR）', { exact: true })).toBeVisible();
   await expect(stage.getByText('先拉伸，再旋转（RS）', { exact: true })).toBeVisible();
   await expect(stage.getByText('示例数据', { exact: true })).toBeVisible();
