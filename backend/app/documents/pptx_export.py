@@ -52,6 +52,69 @@ def snapshot_png(data):
         raise ValueError('交互快照无法读取') from error
 
 
+def _ensure_notes_text_frame(slide):
+    """获取幻灯片备注文本框；原 PPT 备注母版缺少 body 占位符时自动补建。"""
+    notes_slide = slide.notes_slide
+    frame = notes_slide.notes_text_frame
+    if frame is not None:
+        return frame
+    tree = notes_slide.shapes._spTree
+    used_ids = [
+        int(el.get('id'))
+        for el in tree.xpath('.//*[@id]')
+        if (el.get('id') or '').isdigit()
+    ]
+    next_id = max(used_ids, default=1) + 1
+    sp = OxmlElement('p:sp')
+    nv = OxmlElement('p:nvSpPr')
+    c_nv_pr = OxmlElement('p:cNvPr')
+    c_nv_pr.set('id', str(next_id))
+    c_nv_pr.set('name', f'Notes Placeholder {next_id}')
+    nv.append(c_nv_pr)
+    c_nv_sp_pr = OxmlElement('p:cNvSpPr')
+    _child(c_nv_sp_pr, 'a:spLocks').set('noGrp', '1')
+    nv.append(c_nv_sp_pr)
+    nv_pr = OxmlElement('p:nvPr')
+    ph = OxmlElement('p:ph')
+    ph.set('type', 'body')
+    ph.set('idx', '1')
+    nv_pr.append(ph)
+    nv.append(nv_pr)
+    sp.append(nv)
+
+    sp_pr = OxmlElement('p:spPr')
+    xfrm = OxmlElement('a:xfrm')
+    off = OxmlElement('a:off')
+    off.set('x', '685800')
+    off.set('y', '4343400')
+    ext = OxmlElement('a:ext')
+    ext.set('cx', '5486400')
+    ext.set('cy', '4114800')
+    xfrm.append(off)
+    xfrm.append(ext)
+    sp_pr.append(xfrm)
+    prst = OxmlElement('a:prstGeom')
+    prst.set('prst', 'rect')
+    prst.append(OxmlElement('a:avLst'))
+    sp_pr.append(prst)
+    sp.append(sp_pr)
+
+    tx_body = OxmlElement('p:txBody')
+    tx_body.append(OxmlElement('a:bodyPr'))
+    tx_body.append(OxmlElement('a:lstStyle'))
+    tx_body.append(OxmlElement('a:p'))
+    sp.append(tx_body)
+
+    ext_lst = tree.find(qn('p:extLst'))
+    if ext_lst is not None:
+        tree.insert(tree.index(ext_lst), sp)
+    else:
+        tree.append(sp)
+    notes_slide.__dict__.pop('shapes', None)
+    notes_slide.__dict__.pop('placeholders', None)
+    return notes_slide.notes_text_frame
+
+
 def _copy_slide(deck, source):
     slide=deck.slides.add_slide(source.slide_layout)
     rel_map={}
@@ -71,7 +134,7 @@ def _copy_slide(deck, source):
     if source.has_notes_slide:
         original_notes=source.notes_slide.notes_text_frame
         if original_notes is not None:
-            notes=slide.notes_slide.notes_text_frame
+            notes=_ensure_notes_text_frame(slide)
             if notes is not None:
                 notes.text=original_notes.text
     return slide
@@ -389,9 +452,12 @@ def _table(shapes,box,rows,existing,settings=None,palette=None):
     return existing
 
 
-def _interactive(shapes,box,node,snapshot):
+def _interactive(shapes,box,node,snapshot,interactive_url=''):
     if snapshot:
-        return shapes.add_picture(BytesIO(snapshot),*box)
+        shape=shapes.add_picture(BytesIO(snapshot),*box)
+        if interactive_url:
+            shape.click_action.hyperlink.address=interactive_url
+        return shape
     kind=node['type']
     data=node.get(kind) or {}
     title=data.get('title') or {'diagram':'流程图',
@@ -414,10 +480,12 @@ def _interactive(shapes,box,node,snapshot):
             paragraph.font.size=Pt(size)
             paragraph.font.color.rgb=RGBColor.from_string('284763')
             paragraph.alignment=PP_ALIGN.CENTER
+    if interactive_url:
+        shape.click_action.hyperlink.address=interactive_url
     return shape
 
 
-def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot,split_source=None):
+def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot,split_source=None,interactive_url=''):
     x,y,w,h=[node[key] for key in ('x','y','width','height')]
     box=(Emu(round(x*sx)),Emu(round(y*sy)),Emu(max(1,round(w*sx))),Emu(max(1,round(h*sy))))
     style=node.get('style',{})
@@ -449,7 +517,7 @@ def _apply_node(material_id,doc,page,slide,node,shape,sx,sy,snapshot,split_sourc
             if node.get('split_from_shape_id'):
                 shape.name=node['name']
     elif kind in INTERACTIVE_TYPES:
-        shape=_interactive(slide.shapes,box,node,snapshot)
+        shape=_interactive(slide.shapes,box,node,snapshot,interactive_url)
     elif kind in ('shape','text') and shape is None:
         preset=PRESETS.get(node.get('shape'),MSO_AUTO_SHAPE_TYPE.RECTANGLE)
         if kind=='text' and not (style.get('fill') or style.get('stroke') or preset!=MSO_AUTO_SHAPE_TYPE.RECTANGLE):
@@ -683,6 +751,7 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
     _write_master(doc,page,slide,sx,sy)
     ordered=[]
     interactive=False
+    page_url=f'{work_url}?page={page["page_no"]}' if work_url else ''
     for node in sorted(page['nodes'],key=lambda item:item['z']):
         if node['id'] in untouched_group_members:
             element=untouched_group_members[node['id']]
@@ -697,7 +766,8 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
         interactive |= node['type'] in INTERACTIVE_TYPES
         current=_apply_node(material_id,doc,page,slide,node,original,sx,sy,
                             snapshots.get((page['page_no'],node['id'])),
-                            split_sources.get(node.get('split_from_shape_id')))
+                            split_sources.get(node.get('split_from_shape_id')),
+                            interactive_url=page_url if node['type'] in INTERACTIVE_TYPES else '')
         if current is not None:
             ordered.append(current._element)
             if original is not None and current is not original:
@@ -709,17 +779,17 @@ def _update_slide(material_id,doc,page,slide,sx,sy,work_url,snapshots,has_source
     for relation in old_relations-_referenced_relations(slide._element):
         slide.part.drop_rel(relation)
     if 'notes' in page or interactive:
-        frame=slide.notes_slide.notes_text_frame
+        frame=_ensure_notes_text_frame(slide)
         if frame is not None:
             notes=page.get('notes',frame.text)
             if frame.text!=notes:
                 frame.text=notes
-            if interactive and work_url:
+            if interactive and page_url and page_url not in frame.text:
                 paragraph=frame.add_paragraph() if frame.text else frame.paragraphs[0]
                 paragraph.add_run().text='在通文册打开互动版：'
                 link=paragraph.add_run()
-                link.text=f'{work_url}?page={page["page_no"]}'
-                link.hyperlink.address=link.text
+                link.text=page_url
+                link.hyperlink.address=page_url
 
 
 def export_pptx(material_id,source,document,*,work_url='',snapshots=None):

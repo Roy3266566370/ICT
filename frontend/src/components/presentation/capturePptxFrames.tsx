@@ -9,6 +9,7 @@ interface Snapshot {
 }
 
 const selector = '[data-presentation-snapshot]';
+const workshopStageSelector = '[data-instrument-stage], [data-workshop-canvas-stage]';
 const types = new Set(['workshop_plugin', 'diagram']);
 
 export async function capturePptxFrames(pages: ScenePage[], slide: HTMLElement | null, pageNo: number): Promise<Snapshot[]> {
@@ -28,7 +29,7 @@ export async function capturePptxFrames(pages: ScenePage[], slide: HTMLElement |
       const width = node.offsetWidth;
       const height = node.offsetHeight;
       if (!id || !ids.has(id) || !width || !height || node.closest('[hidden]') ||
-          (node.hasAttribute('data-scene-workshop-plugin') && !node.querySelector('[data-instrument-stage]')) ||
+          (node.hasAttribute('data-scene-workshop-plugin') && !node.querySelector(workshopStageSelector)) ||
           snapshots.some(snapshot => snapshot.page_no === page.page_no && snapshot.id === id)) continue;
       let timer: number | undefined;
       try {
@@ -72,7 +73,12 @@ export async function capturePptxFrames(pages: ScenePage[], slide: HTMLElement |
       while (performance.now() < renderDeadline && hasRoom()) {
         await new Promise(resolve => window.setTimeout(resolve, 50));
         if (host.querySelector(`[data-scene-page="${page.page_no}"]`) &&
-          host.querySelectorAll('[data-instrument-stage]').length >= workshops) break;
+          host.querySelectorAll(workshopStageSelector).length >= workshops) {
+          if (host.querySelector('[data-workshop-canvas-stage]')) {
+            await new Promise(resolve => window.setTimeout(resolve, 120));
+          }
+          break;
+        }
       }
       if (host.querySelector(`[data-scene-page="${page.page_no}"]`)) await capture(host, page);
     }

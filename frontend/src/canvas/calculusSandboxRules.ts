@@ -59,15 +59,27 @@ export const curvatureRule = `function run({ upstream }) {
   if (valid(y)) items.push(dot(px(xx),py(y),"#285a96",5));
   if (k && Math.abs(k) > 1e-6) {
     const r = 1/k, norm = Math.hypot(1,d);
-    items.push({ kind:"circle",cx:px(xx-r*d/norm),cy:py(y+r/norm),r:Math.abs(r)*scale,
-      fill:"none",stroke:"#be531a",strokeWidth:1.5,opacity:0.66 });
+    const cx = px(xx-r*d/norm), cy = py(y+r/norm), radius = Math.abs(r)*scale;
+    const withinPlot = (x,y) => x >= 12 && x <= 388 && y >= 12 && y <= 244;
+    if (withinPlot(cx-radius,cy-radius) && withinPlot(cx+radius,cy+radius)) {
+      items.push({ kind:"circle",cx,cy,r:radius,fill:"none",stroke:"#be531a",strokeWidth:1.5,opacity:0.66 });
+    } else {
+      const tangentAngle = Math.atan2(py(y)-cy,px(xx)-cx);
+      const span = Math.min(Math.PI,480/radius);
+      for (let i=0; i<72; i++) {
+        const a = tangentAngle + (i/36-1)*span, b = a+span/36;
+        const ax = cx+radius*Math.cos(a), ay = cy+radius*Math.sin(a);
+        const bx = cx+radius*Math.cos(b), by = cy+radius*Math.sin(b);
+        if (withinPlot(ax,ay) && withinPlot(bx,by)) items.push(line(ax,ay,bx,by,"#be531a"));
+      }
+    }
   }
-  items.push(label(14,184,"橙点 极值 · 绿点 拐点 · 紫线 [-2, 2] 中值定理"));
+  items.push(label(14,262,"橙点 极值 · 绿点 拐点 · 紫线 [-2, 2] 中值定理"));
   const summary = "x₀="+xx.toFixed(2)+" · "+(valid(k)
     ? "κ="+k.toFixed(3)+(Math.abs(k)>1e-6 ? "，R="+Math.abs(1/k).toFixed(3) : "，局部近似直线")
     : "该点无可用曲率")+" · "+(candidate ? "数值候选 ξ="+candidate[0].toFixed(3) : "未找到可核对的中值点");
   return { data:{ x:xx, value:k, extrema:extrema.length, inflections:inflections.length }, frames:[
-    { title:"曲率圆与中值切线", summary, shapes:{ viewBox:[400,195], items } }
+    { title:"曲率圆与中值切线", summary, shapes:{ viewBox:[400,274], items } }
   ] };
 }`;
 

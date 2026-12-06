@@ -85,7 +85,7 @@ def validate_workshop_plugin(value: dict, *, public: bool = False) -> dict:
         clean[field] = text
 
     for field, allowed in (
-        ("display_mode", ("full", "compact", "stage_only")),
+        ("display_mode", ("full", "compact", "stage_only", "canvas")),
         ("theme", ("auto", "light", "dark")),
         ("transparent_bg", ()),
         ("hide_border", ()),

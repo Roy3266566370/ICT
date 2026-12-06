@@ -707,7 +707,12 @@ export function DeckPlayer({title, pages, specs, identity, materialId, headerAct
       const url=URL.createObjectURL(file);const link=document.createElement('a');
       link.href=url;link.download=`${title.replace(/[\\/:*?"<>|]/g,'_')}.pptx`;
       document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30000);
-      setMessage('标准 PPTX 课件已导出，可直接用 PowerPoint / WPS 打开');
+      const hasInteractive = Boolean(sceneDocument?.pages.some(item => item.nodes.some(
+        node => (node.type === 'workshop_plugin' || node.type === 'diagram') && !node.deleted && !node.hidden,
+      )));
+      setMessage(hasInteractive
+        ? '标准 PPTX 课件已导出：点击插件图或查看备注即可打开公开互动版（可随时撤销在线分享）'
+        : '标准 PPTX 课件已导出，可直接用 PowerPoint / WPS 打开');
     }catch(error){setMessage(errorMessage(error));}
     finally{setBusy(false);}
   };

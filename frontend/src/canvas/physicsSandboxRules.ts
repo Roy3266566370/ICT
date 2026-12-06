@@ -522,7 +522,7 @@ export const rollRaceRule = `function run({ params, upstream }) {
       items.push(label(x0 - 6, yA - 16, bodies[lane].name.split(" ")[0]));
       if (s >= len && f % 6 < 3) items.push(label(x1 - 52, yB - 8, "t=" + fmt(times[lane], 3) + "s"));
     }
-    frames.push({ title: "滚落竞赛", shapes: { viewBox: [400, 205], items },
+    frames.push({ title: "滚落竞赛", shapes: { viewBox: [400, 266], items },
       summary: "a=gsinα/(1+I/mR²) · t: 球 " + fmt(times[0], 3) + "s < 盘 " + fmt(times[1], 3) + "s < 环 " + fmt(times[2], 3) + "s · 惯量小者胜" });
   }
   return { data: { tSphere: times[0], tDisk: times[1], tHoop: times[2], alphaDeg: alpha * 180 / Math.PI, order }, frames };
@@ -551,9 +551,10 @@ export const spinUpRule = `function run({ params, upstream }) {
     const rr = 0.1 + 0.5 * i / 48, ii = m * rr * rr, w = Lz / ii;
     seriesW.push(w); seriesK.push(0.5 * ii * w * w);
   }
-  items.push(label(24, 216, "ω=" + fmt(omega, 3) + " rad/s = ω₀×(r₀/r)² · 转动动能 Ek=" + fmt(ke, 3) + " J（收臂时反而增加，功来自手的拉力）"));
+  items.push(label(24, 224, "ω=" + fmt(omega, 3) + " rad/s = ω₀×(r₀/r)² · 转动动能 Ek=" + fmt(ke, 3) + " J"));
+  items.push(label(24, 240, "收臂时转动动能增加，能量来自手的拉力做功。"));
   return { data: { omega, omegaRatio: omega / omega0, ke, keRatio: ke / ke0, r }, frames: [
-    { title: "角动量守恒收臂实验", shapes: { viewBox: [400, 225], items },
+    { title: "角动量守恒收臂实验", shapes: { viewBox: [400, 252], items },
       series: [{ label: "ω(r) rad/s", values: seriesW }, { label: "Ek(r) J", values: seriesK }],
       summary: "r=" + fmt(r, 3) + " m · ω=ω₀·(r₀/r)²=" + fmt(omega / omega0, 3) + "ω₀ · Ek=Ek₀·(r₀/r)²=" + fmt(ke / ke0, 3) + "Ek₀" },
   ] };
@@ -623,24 +624,24 @@ export const standingWaveRule = `function run({ params, upstream }) {
   ${label}
   ${fmt}
   const freq = Math.max(0.1, inV ?? params.f), lambda = Math.max(0.4, params.lambda);
-  const x0 = 30, x1 = 382, amp = 26;
+  const x0 = 30, x1 = 382, amp = 26, standingY = 182;
   const grid = (x) => x0 + (x1 - x0) * x / (2 * lambda);
   const frames = [];
   for (let f = 0; f < 24; f++) {
     const phase = f / 24;
     const items = [label(24, 14, "f=" + fmt(freq, 3) + " Hz · 上：行波右行 · 下：驻波（同频同幅反向叠加）"),
-      line(x0, 74, x1, 74, "#c3ccd7"), line(x0, 190, x1, 190, "#c3ccd7")];
+      line(x0, 74, x1, 74, "#c3ccd7"), line(x0, standingY, x1, standingY, "#c3ccd7")];
     for (let i = 1; i <= 80; i++) {
       const xa = (i - 1) / 80 * 2 * lambda, xb = i / 80 * 2 * lambda;
       items.push(line(grid(xa), 74 - amp * Math.sin(2 * Math.PI * (freq * phase - xa / lambda)),
         grid(xb), 74 - amp * Math.sin(2 * Math.PI * (freq * phase - xb / lambda)), "#285a96"));
       const sa = 2 * amp * Math.sin(2 * Math.PI * xa / lambda) * Math.cos(2 * Math.PI * freq * phase);
       const sb = 2 * amp * Math.sin(2 * Math.PI * xb / lambda) * Math.cos(2 * Math.PI * freq * phase);
-      items.push(line(grid(xa), 190 - sa, grid(xb), 190 - sb, "#b45e28"));
+      items.push(line(grid(xa), standingY - sa, grid(xb), standingY - sb, "#b45e28"));
     }
-    for (let nIdx = 0; nIdx <= 4; nIdx++) items.push(dot(grid(nIdx * lambda / 2), 190, "#3b4757", 3.5));
-    items.push(label(x0, 216, "驻波波节（黑点）永远不动 · 行波每个点都在传播能量"));
-    frames.push({ title: "行波与驻波", shapes: { viewBox: [400, 225], items },
+    for (let nIdx = 0; nIdx <= 4; nIdx++) items.push(dot(grid(nIdx * lambda / 2), standingY, "#3b4757", 3.5));
+    items.push(label(x0, 252, "驻波波节（黑点）永远不动 · 行波每个点都在传播能量"));
+    frames.push({ title: "行波与驻波", shapes: { viewBox: [400, 264], items },
       summary: "t=" + fmt(phase / freq, 3) + "s · 行波以 v=fλ 右移 · 驻波腹幅 2A 振荡，波节恒为零 → 净能流为零" });
   }
   return { data: { freq, lambda, nodeSpacing: lambda / 2 }, frames };
@@ -656,28 +657,28 @@ export const dopplerRule = `function run({ params, upstream }) {
   ${fmt}
   const vs = Math.max(0, Math.min(1.3, inV ?? params.vs));
   const items = [label(24, 14, "波源速度 vs=" + fmt(vs, 2) + "c（c=波速）· 右行波源")];
-  const cy = 118, tSpan = 3, cSpeed = 60;
-  const srcX = 70 + vs * cSpeed * tSpan;
+  const x0 = 110, cy = 130, tSpan = 3, cSpeed = 30;
+  const srcX = x0 + vs * cSpeed * tSpan;
   for (let i = 0; i < 8; i++) {
-    const emitT = i * tSpan / 8, x = 70 + vs * cSpeed * emitT, r = cSpeed * (tSpan - emitT);
+    const emitT = i * tSpan / 8, x = x0 + vs * cSpeed * emitT, r = cSpeed * (tSpan - emitT);
     items.push({ kind: "circle", cx: x, cy, r, fill: "none", stroke: "#8fa7bd", strokeWidth: 1.2 });
   }
   items.push(dot(srcX, cy, "#b45e28", 6), arrow(srcX - 30, cy - 14, srcX - 6, cy - 14, "#b45e28"));
   if (vs > 1) {
     const mach = Math.asin(1 / vs);
-    items.push(line(srcX, cy, srcX - 150 * Math.cos(mach), cy - 150 * Math.sin(mach), "#be531a"));
-    items.push(line(srcX, cy, srcX - 150 * Math.cos(mach), cy + 150 * Math.sin(mach), "#be531a"));
+    items.push(line(srcX, cy, srcX - 75 * Math.cos(mach), cy - 75 * Math.sin(mach), "#be531a"));
+    items.push(line(srcX, cy, srcX - 75 * Math.cos(mach), cy + 75 * Math.sin(mach), "#be531a"));
     items.push(label(24, 26, "马赫锥半角 θ=asin(c/vs)=" + fmt(mach * 180 / Math.PI, 3) + "°"));
   }
   const fAhead = vs < 0.985 ? 1 / (1 - vs) : 1 / (1 - 0.985), fBehind = 1 / (1 + vs);
-  items.push(label(24, 210, "前方 f′=f·c/(c−vs)=" + fmt(fAhead, 3) + "f · 后方 f′=f·c/(c+vs)=" + fmt(fBehind, 3) + "f"));
+  items.push(label(24, 242, "前方 f′=f·c/(c−vs)=" + fmt(fAhead, 3) + "f · 后方 f′=f·c/(c+vs)=" + fmt(fBehind, 3) + "f"));
   const ahead = [], behind = [];
   for (let i = 0; i <= 48; i++) {
     const s = 1.05 * i / 48;
     ahead.push(1 / Math.max(0.02, 1 - s)); behind.push(1 / (1 + s));
   }
   return { data: { vs, fAhead, fBehind, machDeg: vs > 1 ? Math.asin(1 / vs) * 180 / Math.PI : null }, frames: [
-    { title: "波前挤压与多普勒频移", shapes: { viewBox: [400, 225], items },
+    { title: "波前挤压与多普勒频移", shapes: { viewBox: [400, 254], items },
       series: [{ label: "前方 f′/f", values: ahead }, { label: "后方 f′/f", values: behind }],
       summary: "vs=" + fmt(vs, 2) + "c · 前方升频 ×" + fmt(fAhead, 3) + " · 后方降频 ×" + fmt(fBehind, 3) +
         (vs > 1 ? " · 超声速形成马赫锥" : " · vs→c 时前方波前堆成激波") },
@@ -809,7 +810,9 @@ export const thinLensRule = `function run({ params, upstream }) {
   const vFinite = Math.abs(u - f) > 0.5;
   const v = vFinite ? u * f / (u - f) : 0, mag = vFinite ? -v / u : 0;
   const real = vFinite && v > 0;
-  const scale = 1.55, cx = 200, cy = 108, objH = 44;
+  const cx = 200, cy = 108;
+  const scale = Math.min(1.55, 158 / Math.max(u, 2 * f, Math.abs(v)), 2.6 / Math.max(1, Math.abs(mag)));
+  const objH = 44 * scale / 1.55;
   const ox = cx - u * scale;
   const items = [line(20, cy, 384, cy, "#9aa7b5"),
     { kind: "rect", x: cx - 5, y: 42, w: 10, h: 132, rx: 5, fill: "#dfe8f3", stroke: "#68798c" }];
@@ -819,15 +822,15 @@ export const thinLensRule = `function run({ params, upstream }) {
     items.push(dot(cx + side * 2 * f * scale, cy, "#8a94a3", 2.5));
     items.push(label(cx + side * 2 * f * scale - 8, cy + 16, "2F"));
   }
-  items.push(line(ox, cy - objH, ox, cy, "#285a96"), arrow(ox, cy - objH + 24, ox, cy - objH, "#285a96"));
+  items.push(line(ox, cy - objH, ox, cy, "#285a96"), arrow(ox, cy - objH + Math.min(24, objH), ox, cy - objH, "#285a96"));
   items.push(label(ox - 6, cy + 16, "物 u=" + fmt(u, 3)));
   if (vFinite) {
     const ix = cx + v * scale, ih = objH * Math.abs(mag);
     if (real) {
       items.push(line(ox, cy - objH, cx, cy - objH, "#b45e28"), line(cx, cy - objH, ix, cy + ih, "#b45e28"));
       items.push(line(ox, cy - objH, ix, cy + ih, "#8a94a3"));
-      items.push(line(ix, cy, ix, cy + ih, "#be531a"), arrow(ix, cy + ih - 24, ix, cy + ih, "#be531a"));
-      items.push(label(Math.min(340, ix - 8), cy + ih + 16, "实像 v=" + fmt(v, 3) + " · m=" + fmt(mag, 3)));
+      items.push(line(ix, cy, ix, cy + ih, "#be531a"), arrow(ix, cy + ih - Math.min(24, ih), ix, cy + ih, "#be531a"));
+      items.push({ ...label(378, 201, "实像 v=" + fmt(v, 3) + " · m=" + fmt(mag, 3)), anchor: "end" });
     } else {
       const dx = (cx - ox) * 0.8;
       items.push(line(ox, cy - objH, cx, cy - objH, "#b45e28"));
@@ -835,8 +838,8 @@ export const thinLensRule = `function run({ params, upstream }) {
       items.push(line(ox, cy - objH, cx + dx, cy + dx * objH / (u * scale), "#8a94a3"));
       items.push(line(cx, cy - objH, ix, cy - ih, "#b45e28", true));
       items.push(line(cx, cy, ix, cy - ih, "#8a94a3", true));
-      items.push(line(ix, cy, ix, cy - ih, "#be531a", true), arrow(ix, cy - ih + 24, ix, cy - ih, "#be531a"));
-      items.push(label(Math.max(24, ix - 26), cy - ih - 8, "虚像（正立放大）m=" + fmt(mag, 3)));
+      items.push(line(ix, cy, ix, cy - ih, "#be531a", true), arrow(ix, cy - ih + Math.min(24, ih), ix, cy - ih, "#be531a"));
+      items.push({ ...label(378, 201, "虚像 v=" + fmt(v, 3) + " · m=" + fmt(mag, 3)), anchor: "end" });
     }
   }
   items.push(label(24, 216, "1/f=1/u+1/v · f=" + fmt(f, 3) + " · " +

@@ -96,16 +96,17 @@ function FrameChart({ series }: { series: NonNullable<PipelineFrame['series']> }
   const low = Math.min(0, ...values);
   const high = Math.max(1, ...values);
   const length = Math.max(2, ...series.map((line) => line.values.length));
+  const plotLeft = 56, plotRight = 381;
   const y = (v: number) => 140 - 124 * (v - low) / (high - low);
   return (
     <figure className={styles.chart}>
       <svg viewBox="0 0 400 160" role="img" aria-label="当前帧数据曲线">
-        <path d="M44 12v128h337" fill="none" stroke="#aebbd0" />
-        <text x="37" y="18" textAnchor="end">{Number(high.toPrecision(3))}</text>
-        <text x="37" y="142" textAnchor="end">{Number(low.toPrecision(3))}</text>
+        <path d={`M${plotLeft} 12V140H${plotRight}`} fill="none" stroke="#aebbd0" />
+        <text x={plotLeft - 6} y="18" textAnchor="end">{Number(high.toPrecision(3))}</text>
+        <text x={plotLeft - 6} y="142" textAnchor="end">{Number(low.toPrecision(3))}</text>
         {series.map(({ label, values: points }, index) => {
           const color = colors[index % colors.length];
-          const coords = points.map((v, i) => ({ x: 45 + 333 * i / (length - 1), y: y(v) }));
+          const coords = points.map((v, i) => ({ x: plotLeft + (plotRight - plotLeft) * i / (length - 1), y: y(v) }));
           return <g key={label}>
             <polyline points={coords.map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke={color} strokeWidth="2" />
             {coords.length === 1 && <circle cx={coords[0]!.x} cy={coords[0]!.y} r="3" fill={color} />}

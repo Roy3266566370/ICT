@@ -103,7 +103,7 @@ export function linalgSandboxDoc(kind: LinalgSandboxKind): CanvasDoc {
   const scene = slider('scene', '情景编号（0–3）', 60, 0, 0, 3, 1);
   const amount = slider('amount', chapter.amount.label, 260, chapter.amount.value, 0, 2, chapter.amount.step);
   const sceneControl = control('scene', '情景编号（0–3）', 0, 0, 3, 1);
-  const views = chapter.views.map(({ id, controls, ...view }, index) => rule(id, 430, 40 + 320 * index, {
+  const views = chapter.views.map(({ id, controls, ...view }, index) => rule(id, 430 + 440 * index, 40, {
     ...view,
     controls: [sceneControl, ...(controls ?? [])],
     auxiliaryKind: 'scalar',

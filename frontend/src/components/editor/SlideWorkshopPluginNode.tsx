@@ -27,6 +27,7 @@ import { useWorkshopPluginPreview } from './useWorkshopPluginPreview';
 import './slideRichNodes.css';
 
 const CanvasBoard = lazy(() => import('@/canvas/CanvasBoard').then((m) => ({ default: m.CanvasBoard })));
+export const WORKSHOP_EXPERIMENT_PREVIEW_EVENT = 'xiangsheng:workshop-experiment-preview';
 
 // Fixed design canvas: the embedded experiment is always laid out at this
 // comfortable widescreen size and then geometrically scaled into the slide
@@ -34,6 +35,19 @@ const CanvasBoard = lazy(() => import('@/canvas/CanvasBoard').then((m) => ({ def
 // wrapping, clipping or responsive container-query layout changes.
 const LOGICAL_STAGE_WIDTH = 1120;
 const LOGICAL_STAGE_HEIGHT = 640;
+
+function WorkshopCanvasPreview({ initialDoc, templateKind }: { initialDoc: CanvasDoc; templateKind: string }) {
+  const [doc, setDoc] = useState(initialDoc);
+  return <Suspense fallback={<div className="slideDemoPreview">正在载入搭建画布…</div>}>
+    <CanvasBoard doc={doc} setDoc={setDoc} tool="select" inkColor="#2F3A49" mode="compose" readOnly templateKind={templateKind}
+      arrangeTemplate={templateKind === 'custom-work' ? undefined : setDoc}
+      renderTools={({ fitAll, zoomBy }) => <div className="slideWorkshopCanvasTools" role="group" aria-label="画布工具坞">
+        <button type="button" aria-label="缩小画布" onClick={() => zoomBy(-0.1)}>−</button>
+        <button type="button" onClick={fitAll}>适应画布</button>
+        <button type="button" aria-label="放大画布" onClick={() => zoomBy(0.1)}>＋</button>
+      </div>} />
+  </Suspense>;
+}
 
 function PluginLiveRunner({
   plugin,
@@ -59,7 +73,13 @@ function PluginLiveRunner({
     try { return buildTemplateDoc(templateKind); } catch { return undefined; }
   }, [templateKind, plugin.doc]);
   const [doc, setDoc] = useState(initialDoc);
-  const [fullscreen, setFullscreen] = useState(false);
+  const configuredCanvas = plugin.display_mode === 'canvas';
+  const [viewOverride, setViewOverride] = useState<'instrument' | 'canvas' | null>(null);
+  const [canvasFitRequest, setCanvasFitRequest] = useState(0);
+  const showingCanvas = (viewOverride ?? (configuredCanvas ? 'canvas' : 'instrument')) === 'canvas';
+  const [dialogMode, setDialogMode] = useState<'canvas' | 'instrument'>();
+  const [canvasSnapshot, setCanvasSnapshot] = useState<CanvasDoc>();
+  const fullscreen = dialogMode === 'instrument';
   const [requestedPreset, setRequestedPreset] = useState<WorkshopPluginPreset>();
   const defaults = useMemo(() => defaultPresetsForTemplate(templateKind), [templateKind]);
   const [boardHost] = useState(() => {
@@ -70,8 +90,8 @@ function PluginLiveRunner({
   const inlineHost = useRef<HTMLDivElement>(null);
   const fullscreenHost = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const fullscreenButton = useRef<HTMLButtonElement>(null);
-  const wasFullscreen = useRef(false);
+  const fullscreenTrigger = useRef<HTMLButtonElement | null>(null);
+  const wasDialogOpen = useRef(false);
   const latest = useRef(doc);
   const sync = useContext(PresentationSyncContext);
   const replace = (next: CanvasDoc | undefined) => { latest.current = next; setDoc(next); };
@@ -79,6 +99,23 @@ function PluginLiveRunner({
   useEffect(() => {
     replace(initialDoc);
   }, [initialDoc]);
+  useEffect(() => {
+    setViewOverride(null);
+  }, [plugin.display_mode, templateKind]);
+  useEffect(() => {
+    if (showingCanvas) setCanvasFitRequest(count => count + 1);
+  }, [showingCanvas, fullscreen]);
+  useEffect(() => {
+    if (!authoring || !initialDoc) return;
+    const openPreview = (event: Event) => {
+      const { detail } = event as CustomEvent<{ nodeId: string; trigger: HTMLButtonElement }>;
+      if (detail.nodeId !== nodeId) return;
+      fullscreenTrigger.current = detail.trigger;
+      setDialogMode('canvas');
+    };
+    window.addEventListener(WORKSHOP_EXPERIMENT_PREVIEW_EVENT, openPreview);
+    return () => window.removeEventListener(WORKSHOP_EXPERIMENT_PREVIEW_EVENT, openPreview);
+  }, [authoring, initialDoc, nodeId]);
   useEffect(() => {
     if (!presentationKey || !sync) return;
     const cached = sync.workshop(presentationKey);
@@ -513,10 +550,16 @@ function PluginLiveRunner({
     } else {
       fitInlineStage();
     }
-    if (fullscreen && dialog.current && !dialog.current.open) dialog.current.showModal();
-    if (!fullscreen && wasFullscreen.current) fullscreenButton.current?.focus();
-    wasFullscreen.current = fullscreen;
   }, [boardHost, fitInlineStage, fullscreen, doc !== undefined]);
+  useLayoutEffect(() => {
+    if (dialogMode && dialog.current && !dialog.current.open) {
+      dialog.current.showModal();
+      // 画布挂载时需要读取已经可见的对话框尺寸，以适应全部积木。
+      if (dialogMode === 'canvas') setCanvasSnapshot(latest.current);
+    }
+    if (!dialogMode && wasDialogOpen.current) fullscreenTrigger.current?.focus();
+    wasDialogOpen.current = Boolean(dialogMode);
+  }, [dialogMode]);
   useEffect(() => {
     if (fullscreen) return;
     const host = inlineHost.current;
@@ -527,18 +570,30 @@ function PluginLiveRunner({
     return () => observer.disconnect();
   }, [fitInlineStage, fullscreen]);
   useLayoutEffect(() => () => boardHost.remove(), [boardHost]);
+  const closeDialog = useCallback(() => {
+    setDialogMode(undefined);
+    setCanvasSnapshot(undefined);
+  }, []);
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!dialogMode) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      setFullscreen(false);
+      closeDialog();
     };
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
-  }, [fullscreen]);
+  }, [closeDialog, dialogMode]);
 
+  const handleArrangeTemplate: React.Dispatch<React.SetStateAction<CanvasDoc>> = (update) => {
+    setDoc(prev => {
+      if (!prev) return prev;
+      const next = typeof update === 'function' ? update(prev) : update;
+      latest.current = next;
+      return next;
+    });
+  };
   const handleSetDoc: React.Dispatch<React.SetStateAction<CanvasDoc>> = (update) => {
     if (readOnly || !latest.current) return;
     cancelTween();
@@ -551,45 +606,100 @@ function PluginLiveRunner({
   };
 
   if (!doc) return <div className="slideDemoPreview"><strong>此定象坊作品的画布无法读取</strong></div>;
+  const toggleViewMode = () => setViewOverride(showingCanvas ? 'instrument' : 'canvas');
+  const instrumentDisplayMode = fullscreen
+    ? 'full'
+    : (plugin.display_mode === 'canvas' ? 'full' : (plugin.display_mode ?? 'compact'));
   return <>
     {expandable && <div className="slideWorkshopPresentationToolbar">
-      <button ref={fullscreenButton} type="button" aria-label="全屏展开演示" onClick={() => setFullscreen(true)}>⛶ 全屏展开演示</button>
+      {!authoring && (
+        <button
+          type="button"
+          aria-label={showingCanvas ? '切到交互仪器' : '切到搭建画布'}
+          onClick={toggleViewMode}
+        >
+          {showingCanvas ? '🎛 切到交互仪器' : '🧩 切到搭建画布'}
+        </button>
+      )}
+      <button type="button" aria-label="全屏展开演示" onClick={event => {
+        fullscreenTrigger.current = event.currentTarget;
+        setDialogMode('instrument');
+      }}>⛶ 全屏展开演示</button>
     </div>}
     {focusBadge && <div className="slideWorkshopAiFocusBadge" role="status">{focusBadge}</div>}
     <div className="slideWorkshopInlineHost" data-ai-pulse={aiPulse || undefined} ref={inlineHost} />
-    {fullscreen && createPortal(
-      <dialog ref={dialog} aria-label="全屏定象坊演示" className="slideWorkshopFullScreen" data-workshop-fullscreen data-no-pan
-        onClose={() => setFullscreen(false)} onCancel={event => { event.preventDefault(); setFullscreen(false); }}
+    {dialogMode && createPortal(
+      <dialog ref={dialog} aria-label={dialogMode === 'canvas' ? '定象坊搭建画布' : authoring ? '预览定象坊实验' : '全屏定象坊演示'}
+        className="slideWorkshopFullScreen" data-workshop-fullscreen data-no-pan
+        onClose={closeDialog} onCancel={event => { event.preventDefault(); closeDialog(); }}
         onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
         <div className="slideWorkshopFullScreenBar">
           <strong>{plugin.title}</strong>
-          <button type="button" onClick={() => setFullscreen(false)}>退出全屏</button>
+          <div className="slideWorkshopFullScreenActions">
+            {fullscreen && !authoring && (
+              <button
+                type="button"
+                aria-label={showingCanvas ? '切到交互仪器' : '切到搭建画布'}
+                onClick={toggleViewMode}
+              >
+                {showingCanvas ? '🎛 切到交互仪器' : '🧩 切到搭建画布'}
+              </button>
+            )}
+            <button type="button" onClick={closeDialog}>{authoring ? '关闭预览' : '退出全屏'}</button>
+          </div>
         </div>
-        <div className="slideRichContent" ref={fullscreenHost} />
+        {fullscreen ? <div className="slideRichContent" ref={fullscreenHost} /> : <div className="slideRichContent">
+          {canvasSnapshot && <WorkshopCanvasPreview initialDoc={canvasSnapshot} templateKind={templateKind} />}
+        </div>}
       </dialog>,
       document.fullscreenElement ?? document.body,
     )}
     {createPortal(<Suspense fallback={<div className="slideDemoPreview"><strong>正在载入定象坊交互插件…</strong></div>}>
-      <CanvasBoard
-        doc={doc}
-        setDoc={handleSetDoc}
-        tool="select"
-        inkColor="#2F3A49"
-        mode="instrument"
-        slideInstrument
-        templateKind={templateKind}
-        workshopEmbed={{
-          authoring, requestedPreset, display_mode: fullscreen ? 'full' : (plugin.display_mode ?? 'compact'),
-          theme: plugin.theme, transparent_bg: plugin.transparent_bg, hide_border: plugin.hide_border,
-          visible_params: plugin.visible_params, presets: plugin.presets ?? defaults,
-        }}
-        onPreviewPreset={authoring ? preset => {
-          if (latest.current) replace(applyPresetToDoc(latest.current, preset));
-        } : undefined}
-        readOnly={readOnly}
-        interactivePanel={!readOnly}
-        presentationKey={presentationKey}
-      />
+      {showingCanvas ? (
+        <div className="slideWorkshopCanvasStage" data-workshop-canvas-stage="true">
+          <CanvasBoard
+            doc={doc}
+            setDoc={handleSetDoc}
+            tool="select"
+            inkColor="#2F3A49"
+            mode="compose"
+            templateKind={templateKind}
+            arrangeTemplate={templateKind === 'custom-work' ? undefined : handleArrangeTemplate}
+            readOnly
+            interactivePanel={!readOnly}
+            interactiveSliders={!readOnly}
+            fitRequest={canvasFitRequest}
+            renderTools={({ fitAll, zoomBy }) => (
+              <div className="slideWorkshopCanvasTools" role="group" aria-label="画布工具坞">
+                <button type="button" aria-label="缩小画布" onClick={() => zoomBy(-0.1)}>−</button>
+                <button type="button" onClick={fitAll}>适应画布</button>
+                <button type="button" aria-label="放大画布" onClick={() => zoomBy(0.1)}>＋</button>
+              </div>
+            )}
+          />
+        </div>
+      ) : (
+        <CanvasBoard
+          doc={doc}
+          setDoc={handleSetDoc}
+          tool="select"
+          inkColor="#2F3A49"
+          mode="instrument"
+          slideInstrument
+          templateKind={templateKind}
+          workshopEmbed={{
+            authoring, requestedPreset, display_mode: instrumentDisplayMode,
+            theme: plugin.theme, transparent_bg: plugin.transparent_bg, hide_border: plugin.hide_border,
+            visible_params: plugin.visible_params, presets: plugin.presets ?? defaults,
+          }}
+          onPreviewPreset={authoring ? preset => {
+            if (latest.current) replace(applyPresetToDoc(latest.current, preset));
+          } : undefined}
+          readOnly={readOnly}
+          interactivePanel={!readOnly}
+          presentationKey={presentationKey}
+        />
+      )}
     </Suspense>, boardHost)}
   </>;
 }

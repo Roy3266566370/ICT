@@ -103,7 +103,7 @@ function mechanicsSandbox(title: string): CanvasDoc {
 /* ---------- 第 5 章 静电场、磁场与带电粒子 ---------- */
 
 function emFieldsSandbox(title: string): CanvasDoc {
-  const bField = slider('bField', '磁感应强度 B (T)', 300, 1.2, 0.2, 2.5, 0.05);
+  const bField = slider('bField', '磁感应强度 B (T)', 520, 1.2, 0.2, 2.5, 0.05);
   return board(title, [
     node('task', 'textNote', 40, 40, {}, '什么速度能直穿正交场？\n场源画出匀强 E，B 滑杆\n同时改写选择器与回旋半径。'),
     node('emSrc', 'emFieldSource', 40, 200,

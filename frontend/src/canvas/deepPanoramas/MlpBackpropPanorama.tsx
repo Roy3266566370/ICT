@@ -212,11 +212,11 @@ function MainVisual(state: DeepPanoramaRenderState) {
         ? <OptimizerRace epoch={epoch} lr={finite(state.params.lr, 0.1)} />
         : <GradientWaterfall snapshot={snapshot} />;
   return (
-    <div style={{ height: '100%', display: 'grid', gridTemplateColumns: 'minmax(0,1.55fr) minmax(210px,.85fr)', gap: 10, padding: 12 }}>
+    <div style={{ height: '100%', display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(0,1fr)', gridTemplateRows: 'minmax(0,1fr)', gap: 10, padding: 12 }}>
       <div style={{ minWidth: 0, minHeight: 0, borderRadius: 10, overflow: 'hidden', border: '1px solid rgba(23,35,31,.12)' }}>
         <DecisionCanvas snapshot={snapshot} activation={activation} stage={state.stage} epoch={epoch} />
       </div>
-      <div style={{ minWidth: 0, display: 'grid', gridTemplateRows: '1fr auto', gap: 8 }}>
+      <div style={{ minWidth: 0, minHeight: 0, display: 'grid', gridTemplateRows: 'minmax(0,1fr) auto', gap: 8 }}>
         {side}
         <div style={{ padding: 8, borderRadius: 9, background: 'rgba(23,35,31,.055)', color: '#6b746d', fontSize: 11, lineHeight: 1.45 }}>
           {state.stage === 0 && '一个样本从输入端流向输出端：线宽代表权重，圆心亮度代表激活。'}

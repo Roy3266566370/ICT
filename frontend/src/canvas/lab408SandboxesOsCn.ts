@@ -263,7 +263,7 @@ function appFullpathSandbox(title: string): CanvasDoc {
       ],
       auxiliaryKind: 'scalar', presetSource: { param: 'rtt' },
     }),
-    rule('stackRule', 420, 430, {
+    rule('stackRule', 860, 40, {
       title: '五层封装逐层加首', summary: '报文→段→数据报→帧→比特：每层加什么首部一图看清。',
       preferredView: 'shapes', code: stackRule,
       textLabel: '应用层载荷（如 GET /index.html）',
@@ -274,7 +274,7 @@ function appFullpathSandbox(title: string): CanvasDoc {
         { label: '聚焦链路层', params: { focus: 3 } },
       ],
     }),
-    rule('rttRace', 840, 200, {
+    rule('rttRace', 1300, 40, {
       title: 'DNS 递归 vs 迭代', summary: '同一 RTT：递归由本地 DNS 跑腿多跳，迭代客户自行逐跳。',
       preferredView: 'chart', code: rttRaceRule,
       controls: [control('rtt', 'RTT 回落', 30, 5, 200, 5)],

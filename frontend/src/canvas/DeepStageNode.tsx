@@ -109,7 +109,7 @@ export function DeepStageNodeBody(props: NodeBodyProps): JSX.Element {
   const activePreset = (preset: DeepScenarioPreset) => Object.entries(preset.patch).every(([key, value]) => Math.abs((data.params[key] ?? 0) - value) < 1e-7);
 
   return (
-    <div className={styles.stageCard} data-stage={stage.id} data-context={displayContext ?? (inCard ? 'canvas' : 'panel')}>
+    <div className={styles.stageCard} data-pipeline={pipeline.kind} data-stage={stage.id} data-context={displayContext ?? (inCard ? 'canvas' : 'panel')}>
       <div className={styles.stageHeader}>
         <span className={styles.stageNo}>{String(pipeline.stages.indexOf(stage) + 1).padStart(2, '0')}</span>
         <div className={styles.stageTitleBox}>

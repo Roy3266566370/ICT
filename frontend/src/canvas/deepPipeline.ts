@@ -140,10 +140,11 @@ export const DEEP_PIPELINES: Record<DeepPanoramaKind, DeepPipelineDef> = {
       { ...CONTROL('depth', '网络深度 1–12', 1, 12, 1), targets: ['viewB'] },
     ],
     stages: [
-      stage('source', '12×12 手绘像素源', '图像流', '图像流', { controls: [CONTROL('kernel', '卷积核', 0, 3, 1)] }),
-      stage('core', '3×3 卷积滑窗扫描', '图像流', '特征流'),
-      stage('viewA', '双层感受野光束透视', '特征流', '感受野流'),
+      stage('source', '12×12 手绘像素源', '图像流', '图像流', { width: 308, controls: [CONTROL('kernel', '卷积核', 0, 3, 1)] }),
+      stage('core', '3×3 卷积滑窗扫描', '图像流', '特征流', { width: 352 }),
+      stage('viewA', '双层感受野光束透视', '特征流', '感受野流', { width: 344 }),
       stage('viewB', 'ResNet 残差梯度对照', '特征流', '深度流', {
+        width: 344,
         controls: [CONTROL('depth', '网络深度', 1, 12, 1)],
         metric: { id: 'gradient', label: '残差梯度比', select: (state) => metricNumber(state, 'viewB', 'gradientRatio', 1) },
       }),
@@ -509,7 +510,10 @@ export function buildDeepPipelineDoc(kind: DeepPanoramaKind): CanvasDoc {
   const wires: Wire[] = [];
   const stageNodes = new Map<DeepStageId, CanvasNode>();
   nodes.push({ id: nextId('n'), type: 'textNote', x: 40, y: 30, params: {}, text: pipeline.task });
-  const positions: Record<DeepStageId, { x: number; y: number }> = {
+  const cnnLayout = kind === 'dl-cnn-resnet';
+  const positions: Record<DeepStageId, { x: number; y: number }> = cnnLayout ? {
+    source: { x: 40, y: 216 }, core: { x: 472, y: 178 }, viewA: { x: 944, y: 30 }, viewB: { x: 944, y: 392 },
+  } : {
     source: { x: 40, y: 180 }, core: { x: 440, y: 140 }, viewA: { x: 920, y: 30 }, viewB: { x: 920, y: 500 },
   };
   for (const stageDef of pipeline.stages) {
@@ -521,9 +525,10 @@ export function buildDeepPipelineDoc(kind: DeepPanoramaKind): CanvasDoc {
     nodes.push(node);
   }
   const sliderNodes: CanvasNode[] = [];
+  const sliderPositions = cnnLayout ? [{ x: 40, y: 598 }, { x: 472, y: 508 }] : [];
   pipeline.sliders.forEach((slider, index) => {
     const node: CanvasNode = {
-      id: nextId('n'), type: 'slider', x: 40, y: 690 + index * 118,
+      id: nextId('n'), type: 'slider', ...(sliderPositions[index] ?? { x: 40, y: 690 + index * 118 }),
       params: { v: pipeline.defaults[slider.key] ?? (slider.key === 'time' ? 1.6 : slider.min), min: slider.min, max: slider.max, step: slider.step },
       text: slider.label,
     };

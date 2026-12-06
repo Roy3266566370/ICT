@@ -788,6 +788,11 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
     const current = docRef.current;
     if (current.zoom !== zoom) writeDoc({ ...current, zoom });
   }, [writeDoc]);
+  const arrangeTemplate = useCallback<React.Dispatch<React.SetStateAction<CanvasDoc>>>((update) => {
+    const current = docRef.current;
+    const next = typeof update === 'function' ? update(current) : update;
+    if (next !== current) writeDoc(next);
+  }, [writeDoc]);
 
   const insertCreatedBlockAndCompose = useCallback((
     payload: AiRuleBlockPayload, params: Record<string, number>, text: string, saveToLibrary: boolean,
@@ -1388,6 +1393,7 @@ function ScopedCanvas({ scope }: { scope: string }): JSX.Element {
       ) : null}
       <CanvasBoard workId={workId} doc={doc} setDoc={setDoc} tool={tool} inkColor={inkColor}
         fitRequest={fitRequest} onFitRequestZoom={fitExperimentZoom} highlightNodeIds={highlightIds}
+        arrangeTemplate={templateParam && !workIdParam && !workId ? arrangeTemplate : undefined}
         encapsulating={encapsulating} onEndEncapsulate={() => setEncapsulating(false)}
         onAddNode={addNode} onOpenRuleCreator={setPendingAiWire} onOpenFuseCreator={setPendingAiFuse}
         onSaveCustomBlock={(record) => {

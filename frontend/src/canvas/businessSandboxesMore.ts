@@ -39,7 +39,7 @@ function buildAbExperiment(): CanvasDoc {
     presetSource: { param: 'traffic' },
     verificationNote: 'n = ((z_α·σ_null + z_β·σ_alt)/Δ)²；天数 = 2n/日流量。',
   });
-  const ci = rule('ci', 430, 300, {
+  const ci = rule('ci', 870, 40, {
     title: '置信区间演化',
     summary: '95% CI 随 √n 收窄，下沿跨 0 即为显著。',
     preferredView: 'shapes',
@@ -57,7 +57,7 @@ function buildAbExperiment(): CanvasDoc {
     presetSource: { param: 'traffic' },
     verificationNote: 'CI 半宽 = 1.96·σ/√n；下沿 >0 时差异显著。',
   });
-  const peek = rule('peek', 430, 560, {
+  const peek = rule('peek', 1310, 40, {
     title: '早停陷阱模拟',
     summary: 'A/A 无差异实验每天偷看 p 值，看假阳性率如何飙升。',
     preferredView: 'chart',
@@ -102,7 +102,7 @@ function buildInventoryQueue(): CanvasDoc {
     ],
     verificationNote: 'EOQ = √(2·D·K/h)；TC(Q) = D/Q·K + Q/2·h。',
   });
-  const stock = rule('stock', 430, 300, {
+  const stock = rule('stock', 870, 40, {
     title: '库存锯齿模拟',
     summary: '随机日需求 + 再订点补货，看安全库存挡不挡得住缺货。',
     preferredView: 'chart',
@@ -124,7 +124,7 @@ function buildInventoryQueue(): CanvasDoc {
     presetSource: { param: 'demand' },
     verificationNote: '库存≤再订点即下单，lead 天后到货；服务水平 = 1-缺货天数占比。',
   });
-  const queue = rule('queue', 430, 560, {
+  const queue = rule('queue', 1310, 40, {
     title: '服务台排队等待',
     summary: 'M/M/s 排队：人数 vs 利用率，逼近 100% 等待爆炸。',
     preferredView: 'chart',
@@ -172,7 +172,7 @@ function buildDecisionMatrix(): CanvasDoc {
     presetSource: { param: 'costW' },
     verificationNote: '成本权重 w，其余三维均分 (1-w)/3；扫描 0–1 找排名翻转。',
   });
-  const compare = rule('compare', 430, 300, {
+  const compare = rule('compare', 910, 40, {
     title: '四维方案对比',
     summary: '成本/工期/风险/收益四维打分与加权排名。',
     preferredView: 'shapes',
@@ -214,7 +214,7 @@ function buildBudgetPortfolio(): CanvasDoc {
     presetSource: { param: 'budget' },
     verificationNote: '收益 = a·(1-e^-kx)·100；最优解各渠道边际 ROI 相等。',
   });
-  const alloc = rule('alloc', 430, 300, {
+  const alloc = rule('alloc', 870, 40, {
     title: '平分 vs 边际最优',
     summary: '三等分预算与边际相等分配的累计收益对比。',
     preferredView: 'shapes',
@@ -228,7 +228,7 @@ function buildBudgetPortfolio(): CanvasDoc {
     presetSource: { param: 'budget' },
     verificationNote: '边际最优 ≥ 平分；差距随预算与渠道间斜率差扩大。',
   });
-  const pareto = rule('pareto', 430, 560, {
+  const pareto = rule('pareto', 1310, 40, {
     title: '组合帕累托前沿',
     summary: '进攻/稳健两资产按不同比例混合的收益-波动散点。',
     preferredView: 'shapes',

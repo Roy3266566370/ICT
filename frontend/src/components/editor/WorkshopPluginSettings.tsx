@@ -47,7 +47,7 @@ export function WorkshopPluginSettings({ nodeId, plugin, onPatch }: {
       <div className={styles.numberGrid}>
         <label>展示模式<select aria-label="展示模式" value={plugin.display_mode ?? 'compact'}
           onChange={event => update({ display_mode: event.currentTarget.value as WorkshopPluginConfig['display_mode'] }, 'workshop-display')}>
-          <option value="full">完整仪器</option><option value="compact">精简滑杆</option><option value="stage_only">纯主图</option>
+          <option value="full">完整仪器</option><option value="compact">精简滑杆</option><option value="stage_only">纯主图</option><option value="canvas">搭建画布</option>
         </select></label>
         <label>配色主题<select aria-label="配色主题" value={plugin.theme ?? 'auto'}
           onChange={event => update({ theme: event.currentTarget.value as WorkshopPluginConfig['theme'] }, 'workshop-theme')}>

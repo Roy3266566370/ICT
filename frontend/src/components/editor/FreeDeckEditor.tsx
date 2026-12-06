@@ -28,7 +28,7 @@ import {EditorFooterBar} from './EditorFooterBar';
 import {ImageCropOverlay} from './ImageCropOverlay';
 import {FloatingFormatBar} from './FloatingFormatBar';
 import {NewPageModal} from './NewPageModal';
-import {WorkshopPluginPicker,type WorkshopPluginSelection} from './WorkshopPluginPicker';
+import {WorkshopPluginPicker,type WorkshopPluginInitialView,type WorkshopPluginSelection} from './WorkshopPluginPicker';
 import {groupResize,intersects,rotatedBounds,rotatedBox,rotateSelection,snapAxis,type Box,type GapGuide} from './canvasGestures';
 import styles from './FreeDeckEditor.module.css';
 import transitionStyles from '../presentation/SlideTransition.module.css';
@@ -422,17 +422,22 @@ export function FreeDeckEditor({materialId,controller,material,activePageNo,onSe
     setSelected([node.id]);
     setEditingId(null);
   };
-  const addWorkshopPlugin = (entry: WorkshopPluginSelection, placement: 'current' | 'new-page' = 'current') => {
+  const addWorkshopPlugin = (
+    entry: WorkshopPluginSelection,
+    placement: 'current' | 'new-page' = 'current',
+    initialView: WorkshopPluginInitialView = 'instrument',
+  ) => {
     if (!canEdit) return;
     const configure = (node: ReturnType<typeof newNode>) => {
       node.name = [...entry.name].slice(0, 100).join('');
-      node.workshop_plugin = 'work_id' in entry ? {
+      const baseConfig = 'work_id' in entry ? {
         template_kind: entry.kind,
         title: entry.name,
         category: entry.category,
         work_id: entry.work_id,
         doc: entry.doc,
       } : workshopPluginConfigForTemplate(entry);
+      node.workshop_plugin = initialView === 'canvas' ? { ...baseConfig, display_mode: 'canvas' } : baseConfig;
       return node;
     };
     if (placement === 'new-page') {

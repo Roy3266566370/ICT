@@ -415,6 +415,15 @@
 .stageCard[data-context='cockpit'] .stageVisualFrame { height: clamp(340px, 46vh, 460px); min-height: 330px; }
 .stageVisualFrame > * { width: 100%; height: 100%; }
 .stageVisualFrame svg, .stageVisualFrame canvas { display: block; }
+.stageCard[data-pipeline='dl-mlp-backprop'] .canvasWrap { min-height: 0; }
+.stageCard[data-pipeline='dl-cnn-resnet'][data-context='canvas'] .stageVisualFrame {
+  height: auto;
+  min-height: 0;
+  aspect-ratio: 760 / 310;
+}
+.stageCard[data-pipeline='dl-cnn-resnet'][data-context='canvas'][data-stage='viewB'] .stageVisualFrame {
+  aspect-ratio: 760 / 390;
+}
 .stageFormula {
   display: flex;
   align-items: center;

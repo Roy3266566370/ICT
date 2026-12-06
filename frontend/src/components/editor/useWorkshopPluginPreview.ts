@@ -40,7 +40,7 @@ export function useWorkshopPluginPreview(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let observer: MutationObserver | undefined;
     const schedule = () => {
-      const chart = element.querySelector<HTMLElement>('[data-stage-chart], [data-instrument-stage]');
+      const chart = element.querySelector<HTMLElement>('[data-stage-chart], [data-instrument-stage], [data-workshop-canvas-stage]');
       if (!chart) return;
       observer?.disconnect();
       timer = setTimeout(() => {

@@ -125,7 +125,7 @@ export interface WorkshopPluginConfig {
   category?: string;
   work_id?: string;
   doc?: import('../canvas/types').CanvasDoc;
-  display_mode?: 'full' | 'compact' | 'stage_only';
+  display_mode?: 'full' | 'compact' | 'stage_only' | 'canvas';
   transparent_bg?: boolean;
   hide_border?: boolean;
   theme?: 'auto' | 'light' | 'dark';

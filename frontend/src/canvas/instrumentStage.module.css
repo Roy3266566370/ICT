@@ -514,6 +514,13 @@
 }
 
 .workspace[data-slide-instrument] { grid-template-columns: minmax(0, 1fr) minmax(0, 35%); }
+.workspace[data-slide-instrument] .mainCard {
+  flex: 1 1 auto;
+  aspect-ratio: auto;
+  max-height: none;
+  min-height: 86px;
+}
+.workspace[data-slide-instrument] .pod > :last-child { margin-bottom: 0; }
 
 @container slide-instrument (height < 560px) {
   .scroll { gap: 6px; padding: 8px; }
@@ -674,7 +681,6 @@
   .workspace[data-display-mode='full'] .question { display: flex; }
   .workspace[data-display-mode='full'] :is(.minis, .gauges) { display: grid; }
   .workspace[data-display-mode='full'] .pod > [data-stage-secondary] { display: block; }
-  .workspace[data-display-mode='full'] .mainCard { flex: none; aspect-ratio: 1.75; }
 }
 .viewLayout { display: contents; }
 .workspace[data-instrument-layout] .viewLayout > .mainCard[data-stage-card] {

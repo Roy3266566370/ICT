@@ -284,7 +284,7 @@ export const inodeRule = `function run({ params, upstream }) {
     items.push(label(26, y + 14, r[0], "#344153", 9.5));
     items.push(label(130, y + 14, r[1], "#5a6675", 9.5));
     items.push(label(260, y + 14, "本文件用 " + r[2], "#be531a", 9.5));
-    items.push(label(370, y + 14, r[3], "#9aa7b5", 8.5));
+    items.push({ ...label(430, y + 14, r[3], "#9aa7b5", 8.5), anchor: "end" });
   });
   items.push(label(20, 150, "文件 " + fileKB + "KB 需 " + needBlk + " 块 → " + (fits ? "装得下" : "超出 inode 上限！"), "#be531a", 11));
   const frames = [{

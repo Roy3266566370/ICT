@@ -157,6 +157,18 @@ interface BoardProps {
   onInkFit?: (strokes: InkStroke[]) => Promise<boolean>;
   fitRequest?: number;
   onFitRequestZoom?: (zoom: number) => void;
+  arrangeTemplate?: React.Dispatch<React.SetStateAction<CanvasDoc>>;
+}
+
+function measureCardSizes(viewport: HTMLElement) {
+  const sizes = new Map<string, { w: number; h: number }>();
+  viewport.querySelectorAll<HTMLElement>('[data-node]').forEach(element => {
+    const { node } = element.dataset;
+    if (node && element.offsetWidth > 0 && element.offsetHeight > 0) {
+      sizes.set(node, { w: element.offsetWidth, h: element.offsetHeight });
+    }
+  });
+  return sizes;
 }
 
 interface Pt { x: number; y: number }
@@ -199,7 +211,7 @@ function strokePath(pts: [number, number][]): string {
   return d;
 }
 
-export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate, inkColor, onAddNode, onAddCustomBlock, onSaveCustomBlock, onOpenRuleCreator, onOpenFuseCreator, embedded, mode: requestedMode, onCompose, templateKind, renderTools, workId, focusContent, readOnly, interactivePanel, interactiveSliders, slideInstrument, workshopEmbed, onPreviewPreset, presentationKey, visibleNodeIds, highlightNodeIds, onInkExtract, onInkFit, fitRequest = 0, onFitRequestZoom }: BoardProps): JSX.Element {
+export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate, inkColor, onAddNode, onAddCustomBlock, onSaveCustomBlock, onOpenRuleCreator, onOpenFuseCreator, embedded, mode: requestedMode, onCompose, templateKind, renderTools, workId, focusContent, readOnly, interactivePanel, interactiveSliders, slideInstrument, workshopEmbed, onPreviewPreset, presentationKey, visibleNodeIds, highlightNodeIds, onInkExtract, onInkFit, fitRequest = 0, onFitRequestZoom, arrangeTemplate }: BoardProps): JSX.Element {
   const mode = embedded || visibleNodeIds ? undefined : requestedMode;
   const innerRef = useRef<HTMLDivElement>(null);
   const vpRef = useRef<HTMLDivElement>(null);
@@ -1589,11 +1601,7 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
     const raf = requestAnimationFrame(() => {
       const vp = vpRef.current;
       if (!vp) return;
-      const boxes = new Map<string, { w: number; h: number }>();
-      vp.querySelectorAll<HTMLElement>('[data-node]').forEach((el) => {
-        const id = el.dataset.node;
-        if (id && el.offsetWidth > 0 && el.offsetHeight > 0) boxes.set(id, { w: el.offsetWidth, h: el.offsetHeight });
-      });
+      const boxes = measureCardSizes(vp);
       if (!boxes.size) return;
       setDoc((current) => {
         const next = resolveNodeOverlaps(current.nodes, boxes, { minGap: 16, movable: highlightNodeIds });
@@ -1603,6 +1611,49 @@ export function CanvasBoard({ doc, setDoc, tool, encapsulating, onEndEncapsulate
     });
     return () => cancelAnimationFrame(raf);
   }, [composing, fitRequest, fitViewport, onFitRequestZoom, setDoc, highlightNodeIds]);
+
+  const templateLayoutKey = arrangeTemplate && doc.nodes.length ? templateKind : undefined;
+  const layoutStopped = useRef<string>();
+  useLayoutEffect(() => {
+    const viewport = vpRef.current;
+    if (!composing || inSubCanvas || !arrangeTemplate || !viewport || !templateLayoutKey || layoutStopped.current === templateLayoutKey) return;
+    let arrangeFrame = 0;
+    let fitFrame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(arrangeFrame);
+      arrangeFrame = requestAnimationFrame(() => {
+        const current = docLatest.current;
+        const sizes = measureCardSizes(viewport);
+        if (!sizes.size) return;
+        const nodes = resolveNodeOverlaps(current.nodes, sizes, { minGap: 36 });
+        if (nodes.some((node, index) => node !== current.nodes[index])) {
+          arrangeTemplate(previous => previous.nodes === current.nodes ? { ...previous, nodes } : previous);
+        }
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(() => fitViewport(onFitRequestZoom));
+      });
+    });
+    viewport.querySelectorAll('[data-node]').forEach(element => observer.observe(element));
+    const disconnect = () => {
+      observer.disconnect();
+      cancelAnimationFrame(arrangeFrame);
+      cancelAnimationFrame(fitFrame);
+    };
+    // The first pointer or keyboard interaction hands layout back to the user.
+    const stop = () => {
+      layoutStopped.current = templateLayoutKey;
+      disconnect();
+    };
+    viewport.addEventListener('pointerdown', stop, true);
+    viewport.addEventListener('keydown', stop, true);
+    viewport.addEventListener('wheel', stop, { passive: true, capture: true });
+    return () => {
+      disconnect();
+      viewport.removeEventListener('pointerdown', stop, true);
+      viewport.removeEventListener('keydown', stop, true);
+      viewport.removeEventListener('wheel', stop, true);
+    };
+  }, [arrangeTemplate, composing, fitViewport, inSubCanvas, onFitRequestZoom, templateLayoutKey]);
 
   useLayoutEffect(() => {
     const deepPipelineKey = doc.nodes.find((node) => node.type === 'deepStage')?.payload?.split('/')[0] ?? '';

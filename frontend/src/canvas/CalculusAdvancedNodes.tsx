@@ -240,7 +240,9 @@ export function FourierLabBody({ node, values, onParams, inCard }: NodeBodyProps
   </>;
   if (!curve.ok) return <div data-calculus="fourierLab" className={styles.body}>{inCard ? null : controls}<Notice>{curve.error}</Notice></div>;
   const peak = Math.max(...curve.spectrum.map((b) => b.amplitude), 1e-6);
-  const barW = Math.max(2, Math.min(18, 300 / Math.max(curve.spectrum.length, 1) - 2));
+  const barStep = 308 / Math.max(curve.spectrum.length, 1);
+  const barW = Math.min(18, barStep * 0.78);
+  const labelStep = Math.ceil(Math.max(1, curve.spectrum.length) / 15);
   const partialAtHalfPi = fourierPartialSum(waveform, n, Math.PI / 2);
   return <div data-calculus="fourierLab" className={styles.body}>
     <Plot aria={`${waveform} 波形与 ${n} 项部分和`} xMin={-half} xMax={half}
@@ -256,9 +258,11 @@ export function FourierLabBody({ node, values, onParams, inCard }: NodeBodyProps
         <line x1="20" x2="330" y1="78" y2="78" stroke={HAIRLINE_STRONG} />
         {curve.spectrum.map((bar, i) => {
           const height = bar.amplitude / peak * 62;
+          const x = 22 + i * barStep;
           return <g key={bar.harmonic}>
-            <rect x={22 + i * (barW + 3)} y={78 - height} width={barW} height={Math.max(height, 1)} fill={CORAL_SOFT} stroke={CORAL} strokeWidth="0.8" />
-            <text x={22 + i * (barW + 3) + barW / 2} y="88" textAnchor="middle" fill={INK_MUTED}>{bar.harmonic}</text>
+            <rect x={x} y={78 - height} width={barW} height={Math.max(height, 1)} fill={CORAL_SOFT} stroke={CORAL}
+              strokeWidth={Math.min(0.8, barW / 2)}><title>第 {bar.harmonic} 次谐波：{num(bar.amplitude)}</title></rect>
+            {i % labelStep === 0 && <text x={x + barW / 2} y="88" textAnchor="middle" fill={INK_MUTED}>{bar.harmonic}</text>}
           </g>;
         })}
         <line x1="20" x2="20" y1="10" y2="78" stroke={HAIRLINE} />

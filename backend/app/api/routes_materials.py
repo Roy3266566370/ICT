@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, File, Query, Request, Response, UploadFile
@@ -1078,21 +1079,65 @@ def download_project_package(
     )
 
 
-def _pptx_interactive_url(db: Session, request: Request, material_id: str, revision: int) -> str:
+def _public_base_url(request: Request) -> str:
+    """推导浏览器可直接访问的前端站点基址（兼容本地代理与反向代理，拒绝跨站伪造 Origin）。"""
     base = str(request.base_url).rstrip('/')
+    origin = (request.headers.get('origin') or '').strip().rstrip('/')
+    if origin:
+        parsed_origin = urlparse(origin)
+        parsed_base = urlparse(base)
+        local = {'localhost', '127.0.0.1', '::1'}
+        if parsed_origin.scheme in ('http', 'https') and parsed_origin.netloc and (
+            parsed_origin.hostname == parsed_base.hostname
+            or (parsed_origin.hostname in local and parsed_base.hostname in local)
+        ):
+            return f'{parsed_origin.scheme}://{parsed_origin.netloc}'
+    proto = (request.headers.get('x-forwarded-proto') or '').split(',', 1)[0].strip().lower()
+    if proto in ('http', 'https'):
+        parsed_base = urlparse(base)
+        if parsed_base.netloc:
+            return f'{proto}://{parsed_base.netloc}'
+    return base
+
+
+def _pptx_interactive_url(
+    db: Session,
+    request: Request,
+    material_id: str,
+    revision: int,
+    *,
+    material: MaterialRecord | None = None,
+) -> str:
+    base = _public_base_url(request)
     share_id = db.scalar(select(ShareRecord.share_id).where(
         ShareRecord.material_id == material_id,
         ShareRecord.revoked_at.is_(None),
         ShareRecord.snapshot_json['scene_document']['revision'].as_integer() == revision,
     ).order_by(ShareRecord.created_at.desc()).limit(1))
-    return f'{base}/p/{share_id}' if share_id else f'{base}/materials/{material_id}/work'
+    if share_id:
+        return f'{base}/p/{share_id}'
+    if material is not None:
+        from .routes_publish import create_public_share_record
+
+        try:
+            share = create_public_share_record(
+                db,
+                material,
+                session_id=material.session_id,
+                allow_stale_bundle=True,
+            )
+            return f'{base}/p/{share.share_id}'
+        except Exception as exc:  # noqa: BLE001 - 自动分享失败时安全回退，避免阻断 PPTX 导出
+            logger.warning("PPTX 导出自动生成公开分享失败，回退工作区链接：%s", exc)
+    return f'{base}/materials/{material_id}/work'
 
 
-def _pptx_response(material_id: str, request: Request, db: Session, revision=None, snapshots=()) -> Response:
+def _pptx_response(material: MaterialRecord, request: Request, db: Session, revision=None, snapshots=()) -> Response:
     from ..documents.pptx_export import INTERACTIVE_TYPES, export_pptx, snapshot_png
     from ..documents.store import document_root
     from ..editing import working_path
 
+    material_id = material.id
     doc = current_document(material_id)
     source = working_path(material_id)
     frozen_source = document_root(material_id) / 'source.pptx'
@@ -1114,7 +1159,7 @@ def _pptx_response(material_id: str, request: Request, db: Session, revision=Non
             except ValueError:
                 # A capture is optional. Preserve the named, in-slide placeholder.
                 continue
-    work_url = _pptx_interactive_url(db, request, material_id, doc['revision']) if allowed else ''
+    work_url = _pptx_interactive_url(db, request, material_id, doc['revision'], material=material) if allowed else ''
     data = export_pptx(material_id, source, doc, work_url=work_url, snapshots=captures)
     return Response(
         content=data,
@@ -1139,7 +1184,7 @@ class PptxExportRequest(BaseModel):
 @router.get("/materials/{material_id}/export-pptx", summary="导出修改后的标准 .pptx 课件")
 def export_material_pptx(material_id: str, request: Request, ctx: SessionDep, db: DBDep) -> Response:
     material = owned_material(db, ctx, material_id)
-    return _pptx_response(material.id, request, db)
+    return _pptx_response(material, request, db)
 
 
 @router.post("/materials/{material_id}/export-pptx", summary="导出包含当前交互快照的 .pptx 课件")
@@ -1156,7 +1201,7 @@ async def export_material_pptx_with_snapshots(material_id: str, request: Request
         payload = PptxExportRequest.model_validate_json(body)
     except ValidationError as error:
         raise missing_field('交互快照请求格式无效') from error
-    return await run_in_threadpool(_pptx_response, material.id, request, db, payload.revision, payload.snapshots)
+    return await run_in_threadpool(_pptx_response, material, request, db, payload.revision, payload.snapshots)
 
 
 @router.post("/project-packages/import", status_code=201, summary="导入 .xsproj 工程包或单文件交互 .html")

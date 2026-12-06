@@ -269,7 +269,7 @@ function isaCpuSandbox(title: string): CanvasDoc {
       ],
       presetSource: { param: 'mode' },
     }),
-    rule('datapath', 420, 430, {
+    rule('datapath', 860, 40, {
       title: '单总线数据通路逐拍', summary: 'IF/ID/EX/MEM/WB 五拍点亮 PC→MAR→M→MDR→IR→ALU→Reg。',
       preferredView: 'shapes', code: datapathRule,
       controls: [control('instr', '指令回落', 0, 0, 3, 1)],
@@ -281,7 +281,7 @@ function isaCpuSandbox(title: string): CanvasDoc {
       ],
       presetSource: { param: 'instr' },
     }),
-    rule('microop', 840, 200, {
+    rule('microop', 1300, 40, {
       title: '控制信号真值表', summary: '同指令按阶段列出 PCout/MARin/Read/ALUop/RegWrite 电平。',
       preferredView: 'table', code: microopRule,
       controls: [control('instr', '指令回落', 0, 0, 3, 1)],
@@ -321,7 +321,7 @@ function pipelineIoSandbox(title: string): CanvasDoc {
       ],
       presetSource: { param: 'fwd' },
     }),
-    rule('cpiRace', 420, 430, {
+    rule('cpiRace', 860, 40, {
       title: '转发开关 CPI 对照', summary: '同指令流开/关转发各跑一遍：停顿拍与 CPI 直接对账。',
       preferredView: 'chart', code: cpiRaceRule,
       textLabel: '指令流（每行一条，留空走内置）',
@@ -332,7 +332,7 @@ function pipelineIoSandbox(title: string): CanvasDoc {
         { label: 'Load-Use 链', params: { variant: 2 } },
       ],
     }),
-    rule('ioMode', 840, 200, {
+    rule('ioMode', 1300, 40, {
       title: '三种 I/O 方式 CPU 占用', summary: '程序查询全程占用 → 中断按次打扰 → DMA 只在开始结束现身。',
       preferredView: 'timeline', code: ioModeRule,
       controls: [control('blocks', '块数回落', 4, 1, 10, 1)],

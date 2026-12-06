@@ -84,28 +84,35 @@ function ScanVisual({ input, kernel, output, stride, frame, onPaint, selectCell 
   const row = Math.floor(index / cols);
   const col = index % cols;
   const calc = multiplication(input, kernel, row, col, stride);
+  const inputGrid = { x: 24, y: 42, cell: 18 };
+  const outputGrid = { x: 532, y: 48, cell: 20 };
+  const windowX = inputGrid.x + (col * stride + 3) * inputGrid.cell;
+  const windowY = inputGrid.y + (row * stride + 1.5) * inputGrid.cell;
+  const outputX = outputGrid.x + (col + 0.5) * outputGrid.cell;
+  const outputY = outputGrid.y + (row + 0.5) * outputGrid.cell;
   return (
-    <svg viewBox="0 0 760 390" style={{ width: '100%', height: '100%' }} role="img" aria-label="卷积核逐格扫描、乘加明细与输出特征图">
-      <rect width="760" height="390" rx="14" fill="#fcfbf5" />
-      <MatrixSvg matrix={input} x={28} y={38} cell={24} highlight={{ row: row * stride, col: col * stride, size: 3 }} onCell={onPaint} label="12×12 输入画板（点击涂写）" />
-      <g transform="translate(350 55)">
+    <svg viewBox="0 0 760 310" style={{ width: '100%', height: '100%' }} role="img" aria-label="卷积核逐格扫描、乘加明细与输出特征图">
+      <rect width="760" height="310" rx="14" fill="#fcfbf5" />
+      <MatrixSvg matrix={input} {...inputGrid} highlight={{ row: row * stride, col: col * stride, size: 3 }} onCell={onPaint} label="12×12 输入画板（点击涂写）" />
+      <g transform="translate(266 55)">
         <text x="0" y="-22" fontSize="11" fill="#17231f" fontWeight="600">当前 3×3 局部乘加</text>
         {calc.terms.map((term, i) => {
           const r = Math.floor(i / 3);
           const c = i % 3;
-          return <g key={i} transform={`translate(${c * 102} ${r * 64})`}>
-            <rect width="91" height="54" rx="8" fill="rgba(242,240,231,.78)" stroke="rgba(23,35,31,.12)" />
-            <text x="8" y="20" fontSize="12" fill="#17231f">{round(term.input, 2)} × {round(term.weight, 2)}</text>
-            <text x="8" y="40" fontSize="12" fill={term.product >= 0 ? '#1b42cf' : '#d94824'}>= {round(term.product, 2)}</text>
+          return <g key={i} transform={`translate(${c * 83} ${r * 48})`}>
+            <rect width="76" height="41" rx="8" fill="rgba(242,240,231,.78)" stroke="rgba(23,35,31,.12)" />
+            <text x="8" y="16" fontSize="12" fill="#17231f">{round(term.input, 2)} × {round(term.weight, 2)}</text>
+            <text x="8" y="32" fontSize="12" fill={term.product >= 0 ? '#1b42cf' : '#d94824'}>= {round(term.product, 2)}</text>
           </g>;
         })}
-        <rect x="0" y="204" width="295" height="52" rx="9" fill="#e5eafc" stroke="#1b42cf" strokeOpacity=".24" />
-        <text x="12" y="226" fontSize="10" fill="#6b746d">局部加权和</text>
-        <text x="12" y="246" fontSize="19" fill="#1b42cf" fontWeight="700">{round(calc.sum, 3)}</text>
+        <rect x="0" y="146" width="242" height="47" rx="9" fill="#e5eafc" stroke="#1b42cf" strokeOpacity=".24" />
+        <text x="12" y="164" fontSize="10" fill="#6b746d">局部加权和</text>
+        <text x="12" y="184" fontSize="19" fill="#1b42cf" fontWeight="700">{round(calc.sum, 3)}</text>
       </g>
-      <MatrixSvg matrix={output} x={660} y={48} cell={24} highlight={{ row, col, size: 1, color: '#1b42cf' }} onCell={selectCell} label="输出特征图（点击定位）" />
-      <path d={`M${28 + (col * stride + 3) * 24} ${38 + (row * stride + 1.5) * 24} C 390 160, 520 120, ${660 + (col + 0.5) * 24} ${48 + (row + 0.5) * 24}`} fill="none" stroke="#d94824" strokeWidth="2" strokeDasharray="7 5" opacity=".66" />
-      <text x="30" y={355} fontSize="11" fill="#6b746d">扫描位置 ({row + 1}, {col + 1}) / {rows}×{cols} · 步幅 {stride}</text>
+      <MatrixSvg matrix={output} {...outputGrid} highlight={{ row, col, size: 1, color: '#1b42cf' }} onCell={selectCell} label="输出特征图（点击定位）" />
+      <path d={`M${windowX} ${windowY} C 250 258, 252 258, 270 258 H 504 C 524 258, 520 258, ${outputX} ${outputY}`}
+        fill="none" stroke="#d94824" strokeWidth="2" strokeDasharray="7 5" opacity=".66" pointerEvents="none" />
+      <text x="24" y="290" fontSize="11" fill="#6b746d">扫描位置 ({row + 1}, {col + 1}) / {rows}×{cols} · 步幅 {stride}</text>
     </svg>
   );
 }
@@ -117,20 +124,25 @@ function ReceptiveVisual({ input, kernel, output, frame }: { input: Matrix; kern
   const index = Math.floor(frame) % (rows * cols);
   const row = Math.floor(index / cols);
   const col = index % cols;
+  const inputGrid = { x: 28, y: 43, cell: 18 };
+  const firstGrid = { x: 294, y: 54, cell: 18 };
+  const secondGrid = { x: 540, y: 66, cell: 19 };
   return (
-    <svg viewBox="0 0 760 390" style={{ width: '100%', height: '100%' }} role="img" aria-label="两层 3×3 卷积对应的 5×5 感受野">
-      <rect width="760" height="390" rx="14" fill="#fcfbf5" />
-      <MatrixSvg matrix={input} x={34} y={45} cell={21} highlight={{ row, col, size: 5, color: '#d94824' }} label="原输入：5×5 感受野" />
-      <MatrixSvg matrix={output} x={355} y={57} cell={20} highlight={{ row, col, size: 3, color: '#b87818' }} label="第一层输出：3×3 支撑" />
-      <MatrixSvg matrix={second} x={610} y={76} cell={20} highlight={{ row, col, size: 1, color: '#1b42cf' }} label="第二层输出" />
+    <svg viewBox="0 0 760 310" style={{ width: '100%', height: '100%' }} role="img" aria-label="两层 3×3 卷积对应的 5×5 感受野">
+      <rect width="760" height="310" rx="14" fill="#fcfbf5" />
+      <MatrixSvg matrix={input} {...inputGrid} highlight={{ row, col, size: 5, color: '#d94824' }} label="原输入：5×5 感受野" />
+      <MatrixSvg matrix={output} {...firstGrid} highlight={{ row, col, size: 3, color: '#b87818' }} label="第一层输出：3×3 支撑" />
+      <MatrixSvg matrix={second} {...secondGrid} highlight={{ row, col, size: 1, color: '#1b42cf' }} label="第二层输出" />
       {Array.from({ length: 3 }, (_, u) => Array.from({ length: 3 }, (_, v) => (
-        <line key={`${u}-${v}`} x1={34 + (col + v + 0.5) * 21} y1={45 + (row + u + 0.5) * 21} x2={355 + (col + v + 0.5) * 20} y2={57 + (row + u + 0.5) * 20} stroke="#d94824" strokeOpacity=".18" />
+        <line key={`${u}-${v}`} x1={inputGrid.x + (col + v + 0.5) * inputGrid.cell} y1={inputGrid.y + (row + u + 0.5) * inputGrid.cell}
+          x2={firstGrid.x + (col + v + 0.5) * firstGrid.cell} y2={firstGrid.y + (row + u + 0.5) * firstGrid.cell} stroke="#d94824" strokeOpacity=".18" />
       )))}
       {Array.from({ length: 3 }, (_, u) => Array.from({ length: 3 }, (_, v) => (
-        <line key={`b-${u}-${v}`} x1={355 + (col + v + 0.5) * 20} y1={57 + (row + u + 0.5) * 20} x2={610 + (col + 0.5) * 20} y2={76 + (row + 0.5) * 20} stroke="#1b42cf" strokeOpacity=".18" />
+        <line key={`b-${u}-${v}`} x1={firstGrid.x + (col + v + 0.5) * firstGrid.cell} y1={firstGrid.y + (row + u + 0.5) * firstGrid.cell}
+          x2={secondGrid.x + (col + 0.5) * secondGrid.cell} y2={secondGrid.y + (row + 0.5) * secondGrid.cell} stroke="#1b42cf" strokeOpacity=".18" />
       )))}
-      <text x="36" y="352" fontSize="12" fill="#17231f">一个第二层像素不是只看见 3×3，而是透过两层窗口回看原图的 5×5 区域。</text>
-      <text x="36" y="372" fontSize="10" fill="#6b746d">当前第二层像素 ({row + 1}, {col + 1})，光束显示信息如何从原图汇聚。</text>
+      <text x="28" y="280" fontSize="12" fill="#17231f">第二层的一个像素通过两次 3×3 卷积回看原图的 5×5 区域。</text>
+      <text x="28" y="298" fontSize="10" fill="#6b746d">当前第二层像素 ({row + 1}, {col + 1})，光束显示信息如何从原图汇聚。</text>
     </svg>
   );
 }

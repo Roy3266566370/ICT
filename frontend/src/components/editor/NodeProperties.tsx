@@ -9,6 +9,7 @@ import {SLIDE_LAYOUTS,type SlideLayout} from '@/document/layouts';
 import {displayLayerName} from '@/document/shapeCatalog';
 import {WORKSHOP_PLUGIN_CATALOG,workshopPluginConfigForTemplate} from '@/canvas/templateCatalog';
 import {WorkshopPluginSettings} from './WorkshopPluginSettings';
+import {WORKSHOP_EXPERIMENT_PREVIEW_EVENT} from './SlideWorkshopPluginNode';
 import {FONT_FAMILIES,fontFamilyLabel} from './fontFamilies';
 import styles from './FreeDeckEditor.module.css';
 interface Props {
@@ -180,7 +181,14 @@ function DiagramStyle({node,disabled,onPatch,onDiagramBuild,generating}:Props&{n
 
 function PluginStyle({node,disabled,onPatch}:Props&{node:SceneNode}){
   const current=node.workshop_plugin;
-  return <fieldset disabled={disabled||node.locked}>
+  return <>
+    {current&&<section><button type="button" className={styles.insideAction} aria-haspopup="dialog"
+      disabled={disabled||node.hidden||(current.template_kind==='custom-work'&&!current.doc)} onClick={event=>{
+      window.dispatchEvent(new CustomEvent(WORKSHOP_EXPERIMENT_PREVIEW_EVENT,{
+        detail:{nodeId:node.id,trigger:event.currentTarget},
+      }));
+    }}><EditorIcon name="inside"/>查看搭建画布</button></section>}
+    <fieldset disabled={disabled||node.locked}>
       <section><h3>选择插件模板</h3>
         <select aria-label="切换定象坊插件模板" value={node.workshop_plugin?.template_kind ?? 'taylor-error'} onChange={e=>{
           const item=WORKSHOP_PLUGIN_CATALOG.find(t=>t.kind===e.target.value);
@@ -195,7 +203,8 @@ function PluginStyle({node,disabled,onPatch}:Props&{node:SceneNode}){
       <section><label><input type="checkbox" checked={node.viewer_editable!==false} onChange={e=>onPatch({viewer_editable:e.target.checked})}/>允许演示与分享页观众操作参数</label></section>
       {node.workshop_plugin&&<WorkshopPluginSettings key={node.id+':'+node.workshop_plugin.template_kind}
         nodeId={node.id} plugin={node.workshop_plugin} onPatch={onPatch}/>}
-  </fieldset>;
+    </fieldset>
+  </>;
 }
 
 const NODE_LABELS:Partial<Record<SceneNode['type'],string>>={

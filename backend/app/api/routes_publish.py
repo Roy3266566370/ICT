@@ -565,6 +565,8 @@ def build_snapshot(
     db: Session,
     material: MaterialRecord,
     selection: LearningPublishSelection | None = None,
+    *,
+    allow_stale_bundle: bool = False,
 ) -> dict[str, Any]:
     """把材料**当前**状态冻结成发布快照（不含任何教师侧标识）。
 
@@ -634,7 +636,7 @@ def build_snapshot(
                         and str(node.get('id', '')).startswith('u_lab_')
                         for page in document.get('pages', []) for node in page.get('nodes', [])
                     )
-                    if not mounted_lab:
+                    if not mounted_lab and not allow_stale_bundle:
                         raise missing_field('交互 bundle 基于旧文档版本；请重新识别/编译后再发布')
                     # Default delivery can publish the current scene lab without projecting a stale learning bundle.
                     frozen = None
@@ -894,6 +896,45 @@ def fork_deck(share_id: str, request: Request, ctx: WriteDep, db: DBDep) -> JSON
         ispec_path(material_id).unlink(missing_ok=True)
         raise
     return ok(request, {"material_id": material_id, "forked_from_share": share_id}, 201)
+
+
+def create_public_share_record(
+    db: Session,
+    material: MaterialRecord,
+    *,
+    session_id: str,
+    allow_stale_bundle: bool = False,
+) -> ShareRecord:
+    """为当前材料自动生成一条公开只读分享记录（供 PPTX 导出互动链接使用，不上架广场）。"""
+    snapshot = build_snapshot(db, material, allow_stale_bundle=allow_stale_bundle)
+    origin = render_dir(material.id) / "plaza-origin.txt"
+    if origin.is_file():
+        snapshot["forked_from_share"] = origin.read_text(encoding="utf-8")
+    share_id = new_share_id()
+    share = ShareRecord(
+        share_id=share_id,
+        material_id=material.id,
+        session_id=session_id,
+        created_at=to_iso(utc_now()),
+        revoked_at=None,
+        snapshot_json=snapshot,
+    )
+    db.add(share)
+    frozen = render_dir(material.id) / "shares" / share_id
+    try:
+        for page in snapshot["pages"]:
+            for key in ("image", "erased_image"):
+                source = _find_page_file(material.id, page[key]) if page.get(key) else None
+                if source:
+                    frozen.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, frozen / source.name)
+        snapshot["frozen_page_images"] = True
+        db.commit()
+    except Exception:
+        db.rollback()
+        shutil.rmtree(frozen, ignore_errors=True)
+        raise
+    return share
 
 
 # ---------------------------------------------------------------------------

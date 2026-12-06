@@ -93,7 +93,7 @@ function buildInvestmentNpv(): CanvasDoc {
   const cashflow = node('cashflow', 'bizTableSource', 40, 300, { sample: -1 }, CASHFLOW_BASE);
   const fork = node('fork', 'bizScenarioFork', 40, 560, { spread: 0.15, drift: 0.01 });
   const discount = node('discount', 'bizDiscountOp', 430, 300, { rate: 0.1, investment: 1500000 });
-  const mcRisk = rule('mcRisk', 430, 40, {
+  const mcRisk = rule('mcRisk', 910, 40, {
     title: '蒙特卡洛 NPV 风险',
     summary: '每期现金流在 ±波动幅度内随机冲击，看 NPV 分布与亏损概率。',
     preferredView: 'chart',
@@ -151,7 +151,7 @@ function buildGrowthCohort(): CanvasDoc {
     presetSource: { param: 'payRate' },
     verificationNote: '付费用户数 = 曝光 × 点击率 × 注册率 × 付费转化率。',
   });
-  const cohort = rule('cohort', 430, 260, {
+  const cohort = rule('cohort', 870, 40, {
     title: 'Cohort 留存热图',
     summary: '每周新客按周龄衰减 r^t，看 12 周还剩多少。',
     preferredView: 'grid',
@@ -168,7 +168,7 @@ function buildGrowthCohort(): CanvasDoc {
     presetSource: { param: 'retention' },
     verificationNote: '周龄 a 的存活率 = r^a；半衰期 = ln(0.5)/ln(r)。',
   });
-  const ltv = rule('ltv', 430, 490, {
+  const ltv = rule('ltv', 1310, 40, {
     title: 'LTV 与复利杠杆',
     summary: '留存 +5pp vs 曝光×2 的 12 周累计 GMV 对照。',
     preferredView: 'chart',
@@ -223,7 +223,7 @@ function buildCpmDelivery(): CanvasDoc {
     presetSource: { param: 'delay' },
     verificationNote: '前推 ES/EF、后推 LS/LF；浮动=0 的链即关键路径。',
   });
-  const gantt = rule('gantt', 430, 300, {
+  const gantt = rule('gantt', 870, 40, {
     title: '甘特排期推演',
     summary: '逐任务帧看 ES/EF 与浮动，延期如何传导到上线日。',
     preferredView: 'timeline',
@@ -241,7 +241,7 @@ function buildCpmDelivery(): CanvasDoc {
     presetSource: { param: 'delay' },
     verificationNote: '基准工期 16 天；T3 每延 1 天总工期延 1 天（关键任务）。',
   });
-  const load = rule('load', 430, 560, {
+  const load = rule('load', 1310, 40, {
     title: '人力负载 vs 上限',
     summary: '每日并发人力需求与红线对比，超载日告警。',
     preferredView: 'chart',

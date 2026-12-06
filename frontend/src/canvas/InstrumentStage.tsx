@@ -859,8 +859,9 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
   const renderCardBody = (cardProps: NodeBodyProps) => <Body key={cardProps.node.id} props={cardProps} inCard
     wiredOutputs={visibleInstrumentOutputs(cardProps.node.id, doc.wires, visibleObserverIds)} />;
   const main = process ? process.main : props ? renderCardBody(props) : null;
-  const slideProcess = slideInstrument && target?.kind === 'businessData' && process?.detail && process.history ? process : undefined;
-  const selectedChart = displayMode !== 'stage_only' && slideProcess && slideChart !== 'main' ? slideProcess[slideChart] : main;
+  const slideProcess = slideInstrument && (process?.detail || process?.history) ? process : undefined;
+  const slideChartContent = slideChart === 'main' ? undefined : slideProcess?.[slideChart];
+  const selectedChart = displayMode === 'stage_only' ? main : slideChartContent || main;
   const compareCustomValue = compareView?.type === 'aiRuleBlock' ? compareProps?.self
     : compareView?.type === 'universalStageView' ? compareProps?.values.in : undefined;
   const compareCustom = compareCustomValue?.kind === 'customFrames' ? compareCustomValue : undefined;
@@ -875,8 +876,8 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
       : renderCardBody(compareProps))
     : null;
   const miniCards: Array<{ key: string; kicker?: string; title: string; body: ReactNode; action?: () => void; type?: CanvasNode['type'] }> = [];
-  if (process?.detail) miniCards.push({ key: 'detail', kicker: '局部', title: process.detailTitle, body: process.detail });
-  if (process?.history) miniCards.push({ key: 'history', kicker: '历程', title: process.historyTitle, body: process.history });
+  if (!slideInstrument && process?.detail) miniCards.push({ key: 'detail', kicker: '局部', title: process.detailTitle, body: process.detail });
+  if (!slideInstrument && process?.history) miniCards.push({ key: 'history', kicker: '历程', title: process.historyTitle, body: process.history });
   for (const node of miniNodes) {
     miniCards.push({ key: node.id, title: nodeTitle(node), body: renderCardBody(bodyFor(node)), type: node.type,
       action: heroLayout ? () => setFocusedMiniId(focusedMini === node.id ? undefined : node.id)
@@ -998,11 +999,11 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
               <div className={styles.headerActions}>
                 {canOverview && <button type="button" className={styles.backOverviewBtn}
                   onClick={() => applyViewAction({ type: 'return-overview' })}>← 返回总览</button>}
-                {slideProcess ? <select aria-label="沙盘图表" value={slideChart}
+                {slideProcess ? <select aria-label="沙盘图表" value={slideChartContent ? slideChart : 'main'}
                   onChange={(e) => setSlideChart(e.currentTarget.value as typeof slideChart)}>
                   <option value="main">主视图</option>
-                  <option value="detail">{slideProcess.detailTitle}</option>
-                  <option value="history">{slideProcess.historyTitle}</option>
+                  {slideProcess.detail && <option value="detail">{slideProcess.detailTitle}</option>}
+                  {slideProcess.history && <option value="history">{slideProcess.historyTitle}</option>}
                 </select> : canShowPin && <button type="button" aria-pressed={showPin} onClick={() => setShowPin((show) => !show)}>{showPin ? '过程视图' : '钉选结果'}</button>}
                 {canCompare && <button type="button" className={styles.compareBtn} aria-pressed={compareOpen}
                   onClick={() => applyViewAction({ type: 'select-mode', mode: compareOpen ? 'focus' : 'compare' })}>
@@ -1047,15 +1048,15 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
             </div> : <div className={styles.chart} data-stage-chart data-fallback-chart={!process || undefined}>
               {stageError ? <p role="status">{stageError}</p> : selectedChart}
             </div>}
-            {!!process?.rows.length && <Gauges rows={process.rows} />}
+            {!slideInstrument && !!process?.rows.length && <Gauges rows={process.rows} />}
           </section>
-          <div className={styles.conclusion}>
+          {!slideInstrument && <div className={styles.conclusion}>
             <strong>当前结论</strong>
             <ConclusionContent content={stageError ? '请检查输入和数据流。'
               : process ? process.conclusion
                 : heroLayout ? '调整右侧参数或运行实验，观察诊断读数的变化。'
                 : <>正在观察 <b>{view ? nodeTitle(view) : doc.title}</b>。{metadata?.observation}</>} />
-          </div>
+          </div>}
           {hasMinis && <div className={styles.minis} data-process-minis={process ? true : undefined}
             data-view-minis={viewLayout || undefined} data-cols={miniCards.length}>
             {miniCards.map((card) => (
@@ -1265,6 +1266,9 @@ export function InstrumentStage({ doc, templateKind, readOnly, interactivePanel,
           return [];
         })}
       </details>}
+      {slideInstrument && displayMode === 'full' && !!process?.rows.length && <section aria-label="实验读数">
+        <Gauges rows={process.rows} />
+      </section>}
       {!readOnly && <section data-stage-secondary><Observation key={storageKey} storageKey={storageKey} /></section>}
       {(customPayload?.verificationNote || metadata?.steps || notes.length > 0) && <details className={styles.inputDetails} data-stage-secondary>
         <summary>实验步骤与核对</summary>

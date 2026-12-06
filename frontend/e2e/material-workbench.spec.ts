@@ -278,12 +278,11 @@ test('旧编辑链接进入工作台，保留编辑状态，并与演讲者控�
     await expect(plugin.locator('[data-process-minis]')).toBeHidden();
     await expect(plugin.getByText('探究', {exact: true})).toBeHidden();
     const chart = (await plugin.locator('[data-stage-chart]').boundingBox())!;
-    const conclusion = (await plugin.getByText('当前结论', {exact: true}).boundingBox())!;
+    await expect(plugin.getByText('当前结论', {exact: true})).toHaveCount(0);
     const time = (await plugin.getByRole('group', {name: '连续时间轴'}).boundingBox())!;
     const pod = (await plugin.getByLabel('精密控制舱').boundingBox())!;
     const lastSlider = (await plugin.getByLabel('精密控制舱').locator('input[type=range]').last().boundingBox())!;
-    expect(chart.y + chart.height).toBeLessThanOrEqual(conclusion.y);
-    expect(conclusion.y + conclusion.height).toBeLessThanOrEqual(time.y);
+    expect(chart.y + chart.height).toBeLessThanOrEqual(time.y);
     expect(lastSlider.y + lastSlider.height).toBeLessThanOrEqual(pod.y + pod.height);
   }
   await expect(page.getByRole('button', {name: /重置本页状态/})).toBeVisible();

@@ -71,6 +71,81 @@ test('attention retains its controls across modes and reports a missing connecti
   await expect(inspector).toBeHidden();
 });
 
+test('CNN 积木完整显示卷积与感受野图，卡片之间留出连线空间', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/canvas?template=dl-cnn-resnet');
+  await page.getByRole('button', { name: '编辑态', exact: true }).click();
+  const blocks = page.locator('[data-node-type="deepStage"]');
+  await expect(blocks).toHaveCount(4);
+
+  const figures = blocks.locator('svg[role="img"]');
+  await expect(figures).toHaveCount(4);
+  for (const figure of await figures.all()) {
+    const overflow = await figure.evaluate((element: SVGSVGElement) => {
+      const bounds = element.getBBox();
+      const { x, y, width, height } = element.viewBox.baseVal;
+      return Math.max(x - bounds.x, y - bounds.y, bounds.x + bounds.width - x - width,
+        bounds.y + bounds.height - y - height);
+    });
+    expect(overflow).toBeLessThanOrEqual(0.5);
+  }
+  const [source, core, receptive, residual] = await blocks.evaluateAll(elements =>
+    elements.map(element => {
+      const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = element as HTMLElement;
+      return { x: offsetLeft, y: offsetTop, width: offsetWidth, height: offsetHeight };
+    }));
+  expect(source.width).toBeLessThan(340);
+  expect(core.width).toBeLessThan(420);
+  expect(core.x - source.x - source.width).toBeGreaterThanOrEqual(90);
+  expect(receptive.x - core.x - core.width).toBeGreaterThanOrEqual(90);
+  expect(residual.y - receptive.y - receptive.height).toBeGreaterThanOrEqual(70);
+  const kernelSliderTop = await page.locator('[data-node-type="slider"]').first()
+    .evaluate(element => (element as HTMLElement).offsetTop);
+  expect(kernelSliderTop - source.y - source.height).toBeGreaterThanOrEqual(50);
+  await page.screenshot({ path: testInfo.outputPath('cnn-workbench.png') });
+  const scan = blocks.nth(1).getByRole('img', { name: /卷积核逐格扫描/ });
+  const output = scan.getByText('输出特征图（点击定位）', { exact: true }).locator('..');
+  await output.locator('rect').nth(99).click();
+  await expect(scan.getByText(/扫描位置 \(10, 10\)/)).toBeVisible();
+});
+
+test('全景模板按实际卡片尺寸留白，仪器图形保持在图框内', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  for (const [kind, ready] of [
+    ['la05-eigen-dynamics', '幂次演化'],
+    ['biz05-cpm-delivery', '甘特排期推演'],
+    ['co04-pipeline-io', '转发开关 CPI 对照'],
+    ['phy05-em-fields', '回旋半径 R(B) 与周期 T(B)'],
+  ]) {
+    await page.goto(`/canvas?template=${kind}`);
+    await page.getByRole('button', { name: '编辑态', exact: true }).click();
+    await expect(page.locator('[data-node]').getByText(ready, { exact: false }).first()).toBeVisible();
+    await expect.poll(async () => page.locator('[data-node]').evaluateAll(elements => {
+      const boxes = elements.map(el => el.getBoundingClientRect());
+      return boxes.some((a, index) => boxes.slice(index + 1).some(b =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2));
+    }), { message: kind, timeout: 5000 }).toBe(false);
+  }
+
+  await page.goto('/canvas?template=dl-mlp-backprop');
+  const training = page.locator('[data-pipeline="dl-mlp-backprop"][data-stage="source"] [class*="stageVisualFrame"]');
+  await expect(training.locator('canvas')).toBeVisible();
+  expect(await training.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  expect(await training.locator('canvas').evaluate(el =>
+    el.getBoundingClientRect().bottom - el.parentElement!.parentElement!.getBoundingClientRect().bottom,
+  )).toBeLessThanOrEqual(1);
+
+  await page.goto('/canvas?template=phy07-geometric-optics');
+  const imageLabel = page.locator('svg text').filter({ hasText: /实像 v=/ }).first();
+  await expect(imageLabel).toBeVisible();
+  expect(await imageLabel.evaluate((el: SVGTextElement) => {
+    const { x, width } = el.getBBox();
+    const viewBox = el.ownerSVGElement!.viewBox.baseVal;
+    return x + width - viewBox.x - viewBox.width;
+  })).toBeLessThanOrEqual(0);
+});
+
 test('all fourteen workbench graphs open with results at desktop sizes', async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   const { DEEP_TEMPLATES } = await import('../src/canvas/deepTemplates');

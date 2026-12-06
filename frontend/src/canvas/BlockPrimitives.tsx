@@ -50,8 +50,8 @@ export function LineChart({
   low -= pad;
   high += pad;
   const count = Math.max(2, ...series.map((line) => line.values.length), labels.length);
-  const left = 30;
-  const width = 280;
+  const left = 42;
+  const width = 268;
   const top = 12;
   const height = compact ? 76 : 104;
   const bottom = top + height;
