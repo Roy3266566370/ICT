@@ -23,7 +23,9 @@ import re
 from datetime import datetime
 from typing import Any, Literal, Mapping, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
+
+from .common import ContractModel as _StrictModel
 
 # ---------------------------------------------------------------------------
 # 枚举与常量（取值与 JSON Schema 的 enum 逐字一致）
@@ -68,18 +70,6 @@ MAX_FORCES = 4
 
 #: 来源摘录长度上限（§2.2.1）。
 MAX_EXCERPT_LENGTH = 160
-
-
-class _StrictModel(BaseModel):
-    """统一的序列化约定：禁止未定义字段、禁止别名。"""
-
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        str_strip_whitespace=False,
-        # model_version 是契约字段名，与 pydantic 的 "model_" 保护前缀无关。
-        protected_namespaces=(),
-    )
 
 
 def _as_number(value: Any, field_name: str) -> float:

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import re
-import unicodedata
 from copy import deepcopy
 
 from pptx import Presentation
@@ -12,7 +11,6 @@ from ..editing import working_path
 from ..parsers.pptx_parser import _walk_shapes
 from .image_text import recognize_image
 from .native_math import _expression, _parameter, _source, _spec, build_native_math_specs
-from .scene_definitions import ensure_scene_definition
 from .validator import validate_ispec
 
 

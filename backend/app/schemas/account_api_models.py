@@ -10,13 +10,9 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
-
-class _StrictModel(BaseModel):
-    """账号端点模型的公共基类：拒绝未知字段（与既有契约一致）。"""
-
-    model_config = ConfigDict(extra="forbid")
+from .common import StrictModel as _StrictModel
 
 
 class RegisterCodeRequest(_StrictModel):

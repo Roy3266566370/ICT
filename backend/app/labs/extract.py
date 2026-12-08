@@ -11,7 +11,6 @@ import io
 import logging
 import math
 import re
-import shutil
 import threading
 import time
 import zipfile

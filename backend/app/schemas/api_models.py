@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
+
+from .common import ContractModel as _StrictModel
 
 from .errors import ErrorCode
 from .knowledge_object import KnowledgeObject, TemplateId
@@ -51,10 +53,6 @@ ConfidenceHint = Literal["low", "medium"]
 CandidateFieldStatus = Literal["present", "missing", "inferred"]
 #: 幻灯片元素类型（§2.2.7 SlideElement）。
 ElementKind = Literal["text", "picture", "shape", "chart", "table", "group"]
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, protected_namespaces=())
 
 
 # ---------------------------------------------------------------------------

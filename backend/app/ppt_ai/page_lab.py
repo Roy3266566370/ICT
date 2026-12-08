@@ -43,7 +43,7 @@ from .lab_recipes import (
 )
 from .math_recheck import MathRecheckError, build_source_trace, normalize_math_checks, run_deterministic_recheck, select_probe_samples, source_expression_check
 from .contracts import ContractError, validate_view_ast
-from .generated_views import FORBIDDEN_PROGRAM_TOKENS, GeneratedViewError, validate_program_static
+from .program_safety import FORBIDDEN_PROGRAM_TOKENS, GeneratedViewError, validate_program_static
 from .types import CallBudget
 from .util import hash_json, now_iso
 

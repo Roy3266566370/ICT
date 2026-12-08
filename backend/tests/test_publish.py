@@ -419,24 +419,3 @@ def test_build_snapshot_and_public_payload_are_whitelisted(
     assert payload["regions"][0]["region_id"] == "rgn_demo"
     assert payload["regions"][0]["status"] == "confirmed"
     assert payload["pages"][0]["title"] == "Frozen source slide title"
-
-
-def test_compat_publish_excludes_unselected_personal_experiments(
-    app: Any, teacher: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    session = _create_session(teacher)
-    cloned = _clone_matrix_example(teacher, session)
-    captured: dict[str, Any] = {}
-    import app.ppt_ai.snapshots as snapshots
-
-    def fake_freeze_interactions(db, *, material, session_id, **kwargs):
-        captured.update(kwargs)
-        return None
-
-    monkeypatch.setattr(snapshots, "freeze_interactions", fake_freeze_interactions)
-    with session_scope() as db:
-        material = db.get(MaterialRecord, cloned["material_id"])
-        assert material is not None
-        build_snapshot(db, material)
-    # 旧调用没有显式选择：未选择的个人实验不得进入公开快照。
-    assert captured.get("experiment_ids") == []

@@ -22,7 +22,6 @@
     "@xyflow/react": "^13.0.2",
     "html-to-image": "1.11.13",
     "katex": "^0.16.11",
-    "mafs": "^0.21.0",
     "mathlive": "^0.111.4",
     "mermaid": "^12.3.0",
     "perfect-freehand": "^1.2.3",
@@ -31,7 +30,6 @@
     "react-markdown": "^10.1.0",
     "react-router-dom": "^6.27.0",
     "rehype-katex": "^7.0.1",
-    "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "three": "^0.187.0",
     "zustand": "^4.5.5"

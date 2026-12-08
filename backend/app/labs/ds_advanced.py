@@ -11,13 +11,9 @@ import re
 from typing import Any, Mapping
 
 from .data_structures import (
-    _MAX_FRAMES,
     _blocked_model,
-    _blocked_result,
     _built,
     _check,
-    _clause_values,
-    _cn_number,
     _condition,
     _fmt,
     _frame,

@@ -10,7 +10,7 @@ import math
 import re
 from copy import deepcopy
 
-from .native_math import _expression, _normalize, _parameter, _source, _spec
+from .native_math import _expression, _parameter, _source, _spec
 
 FIGURE_TEMPLATES = {
     'grid_transform',

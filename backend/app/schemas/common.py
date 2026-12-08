@@ -27,10 +27,25 @@ T = TypeVar("T")
 UTC = timezone.utc
 
 
-class ApiSuccess(BaseModel, Generic[T]):
-    """成功响应外壳；``204`` 端点不返回 body。"""
+class StrictModel(BaseModel):
+    """通用严格 Pydantic 基类：禁止传入未声明的额外字段。"""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class ContractModel(BaseModel):
+    """契约模型基类：禁止额外字段，允许字段名/别名填充并关闭 model_ 命名空间限制。"""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        str_strip_whitespace=False,
+        protected_namespaces=(),
+    )
+
+
+class ApiSuccess(StrictModel, Generic[T]):
+    """成功响应外壳；``204`` 端点不返回 body。"""
 
     data: T
     request_id: str = Field(min_length=1)
@@ -132,6 +147,8 @@ def error_body(
 __all__ = [
     "ApiErrorEnvelope",
     "ApiSuccess",
+    "ContractModel",
+    "StrictModel",
     "UTC",
     "error_body",
     "error_payload",

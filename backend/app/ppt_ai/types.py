@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from typing import Any, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import REGISTRY_VERSION, SCHEMA_VERSION, VIEW_CONTRACT_VERSION
 

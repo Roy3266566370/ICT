@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from .db.models import MaterialRecord, PageRecord
 from .documents.layer_export import EXPORTER_VERSION
-from .documents.layers import layer_dir
 from .documents.presentation import public_document
 from .documents.store import document_root, read_document, write_document
 from .ispec.persistence import load_values, save_values

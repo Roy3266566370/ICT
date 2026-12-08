@@ -21,17 +21,9 @@
 ``STRICT_ROUTE_CHECK``  ``true``                    启动期校验必需账号路由；``false`` 仅作应急旁路
                                                      （``C-ROUTE-CHECK@1``，默认必须为 true）
 ``RENDER_ENGINE``       ``auto``                    渲染引擎：auto/powerpoint_com/libreoffice/svg_fallback
-``RENDER_WIDTH``        ``1920``                    整页图宽度
-``RENDER_HEIGHT``       ``1080``                    整页图高度
 ``RENDER_TIMEOUT_S``    ``240``                     单次渲染超时（秒）
-``RENDER_EXTRACT_IMAGES`` ``true``                  是否从 pptx 提取原始图片
 ``ERASE_VARIANCE_THRESHOLD`` ``6.0``                擦除前 bbox 外环带允许的像素方差
-``ISEPC_LLM_PROVIDER``  ``none``                    识别层 LLM provider 名；``none`` 表示未接入
-``ISEPC_LLM_API_KEY``   （空）                      LLM 密钥；**只能由部署环境注入**，禁止硬编码
-``ISEPC_LLM_MODEL``     （空）                      LLM 模型名
-``ISEPC_LLM_TIMEOUT_S`` ``20``                      单次 LLM 调用超时（秒）
 ``LLM_MAX_CALLS``       ``-1``                      每份材料图片兜底页数，-1 表示不限
-``LAB_AI_ENABLED``      ``false``                   题目实验室是否允许调用 LLM；默认关闭
 ``PPT_AI_ENABLED``      ``true``                    PPT AI 交互增强总开关；关闭后原有阅读/编辑/分享仍可用
 ``PPT_AI_GENERATED_VIEWS_ENABLED`` ``false``       专用视图程序试验开关；默认关闭
 ``PPT_AI_TASK_MAX_CALLS`` ``-1``                    单次 PPT AI 任务累计模型调用次数，-1 表示不限
@@ -41,7 +33,6 @@
 ``PPT_AI_MAX_LLM_TOKENS`` ``4096``                   单次模型输出 token 上限
 ``LAB_MAX_FILES``       ``6``                       题目实验室单次上传文件数
 ``LAB_MAX_PAGES``       ``20``                      题目实验室读取页数上限
-``LAB_MAX_TEXT_CHARS``  ``30000``                   粘贴题目文字上限
 ======================  ==========================  ==========================================
 
 账号与 MySQL（``C-DB@1``，T1 追加，仅追加不改变既有字段）：
@@ -112,8 +103,6 @@ FIXTURE_PAGES_DIR = FIXTURES_DIR / "pages"
 MATERIALS_DIR = FIXTURES_DIR / "materials"
 #: 题目实验室的上传原件、页预览与识别产物。
 LABS_DIR = DATA_DIR / "labs"
-#: 活页的上传原件与页预览（``backend/data/living/{page_id}/``）。
-LIVING_DIR = DATA_DIR / "living"
 #: 账号头像（重新编码后的 JPEG，按 user_id 命名）。
 AVATAR_DIR = DATA_DIR / "avatars"
 
@@ -146,7 +135,6 @@ class Settings(BaseSettings):
     # --- 应用 ---
     app_name: str = "万象 WANXIANG API"
     app_version: str = "0.2.0"
-    api_prefix: str = "/api/v1"
     log_level: str = "INFO"
 
     # --- 启动期路由完整性（C-ROUTE-CHECK@1）---
@@ -226,13 +214,7 @@ class Settings(BaseSettings):
 
     # --- 题目实验室（与课件转换分离；默认不产生任何模型调用）---
     lab_max_files: int = Field(default=6, ge=1, le=12)
-    lab_understanding_pipeline: str = 'staged'
     lab_max_pages: int = Field(default=20, ge=1, le=60)
-    lab_max_text_chars: int = Field(default=30000, ge=100, le=200000)
-    lab_ai_enabled: bool = Field(
-        default=False,
-        description="题目实验室是否允许调用已配置的 LLM；默认 false，识别与讲解全部本地完成",
-    )
     lab_ocr_backend: str = Field(
         default="auto",
         description="题目实验室 OCR 后端：auto（安装 Pix2Text 时优先图文公式混排）| pix2text | rapidocr",
@@ -309,27 +291,10 @@ class Settings(BaseSettings):
         default="auto",
         description="auto/powerpoint_com/libreoffice/svg_fallback；缺失依赖时自动降级",
     )
-    render_width: int = Field(default=1920, ge=320)
-    render_height: int = Field(default=1080, ge=180)
     render_timeout_s: float = Field(default=240.0, gt=0)
-    render_extract_images: bool = True
     # --- 擦除校验（spec §3.3）---
     erase_ring_px: int = Field(default=2, ge=1)
     erase_variance_threshold: float = Field(default=6.0, gt=0)
-
-    # --- 识别层 LLM（P1-08）---
-    # 只做配置占位：默认 none 表示未接入真实模型；密钥一律由环境变量注入。
-    isepc_llm_provider: str = Field(
-        default="none",
-        description="LLM provider 名；none 表示未配置（识别层静默降级）",
-    )
-    isepc_llm_api_key: str = Field(
-        default="",
-        description="LLM 访问密钥；只能由部署环境注入，代码与仓库内禁止硬编码",
-    )
-    isepc_llm_model: str = Field(default="", description="LLM 模型名；为空表示未配置")
-    isepc_llm_timeout_s: float = Field(default=20.0, gt=0)
-    isepc_llm_max_calls: int = Field(default=8, ge=1)
 
     # --- 账号会话（C-DB@1；只追加，既有字段顺序与默认值不动）---
     auth_cookie_name: str = Field(

@@ -13,15 +13,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
+
+from .common import ContractModel as _StrictModel
 
 from .knowledge_object import KernelVersion, KnowledgeObject
 
 CheckStatus = Literal["pass", "fail", "not_covered", "stale"]
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, protected_namespaces=())
 
 
 class CheckItem(_StrictModel):

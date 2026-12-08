@@ -221,34 +221,6 @@ samp {
   text-decoration: underline;
 }
 
-/* 不支持的模板：符号 + 文字双编码，不只依赖颜色 */
-.unsupported-template {
-  display: flex;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--color-warn);
-  border-inline-start-width: 4px;
-  border-radius: var(--radius-lg);
-  background: var(--color-warn-soft);
-}
-
-.unsupported-template__icon {
-  font-size: var(--font-size-xl);
-  line-height: 1;
-  color: var(--color-warn);
-}
-
-.unsupported-template__body strong {
-  display: block;
-  margin-bottom: var(--space-1);
-}
-
-.unsupported-template__body p {
-  margin: 0;
-  color: var(--ink-500);
-  font-size: var(--font-size-sm);
-}
-
 .not-found {
   width: min(calc(100% - 2 * var(--layout-gutter)), 640px);
   margin-block: clamp(var(--space-8), 12vh, var(--space-24));
@@ -276,32 +248,6 @@ samp {
 .not-found__link:hover {
   color: var(--paper-0);
   background: var(--color-indigo-strong);
-}
-
-/* ==========================================================================
- * 4. 区域组件的降级说明
- * 未知 script 绝不白屏、绝不盖白块：文字 + 符号双编码，只在支持处插入。
- * ========================================================================== */
-
-.reader-inline-note {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  margin: var(--space-2) 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-warn);
-  border-inline-start-width: 3px;
-  border-radius: var(--radius-md);
-  background: var(--color-warn-soft);
-  color: var(--ink-700);
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-normal);
-}
-
-.reader-inline-note__icon {
-  flex: none;
-  color: var(--color-warn);
-  line-height: 1.2;
 }
 
 .keep-together { white-space: nowrap; }

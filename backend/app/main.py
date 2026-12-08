@@ -169,15 +169,6 @@ def create_app(*, strict_routes: bool | None = None) -> FastAPI:
     async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
         return _error_response(request, exc)
 
-    from .ppt_ai.tasks import TaskConflict
-
-    @app.exception_handler(TaskConflict)
-    async def handle_task_conflict(request: Request, exc: TaskConflict) -> JSONResponse:
-        return _error_response(
-            request,
-            ApiError(ErrorCode.VERSION_CONFLICT, str(exc) or "同一操作标识已用于不同输入"),
-        )
-
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
         request: Request, exc: RequestValidationError

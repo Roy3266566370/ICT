@@ -22,7 +22,6 @@ import { isPrivateQueryKey } from './state/accountScope';
 import { useAccountSessionStore } from './state/accountSession';
 import { AccountSessionBootstrap } from './hooks/useAccountBootstrap';
 
-export {useReducedMotion,readReducedMotion,REDUCED_MOTION_QUERY,MotionPreferenceProvider} from './hooks/useMotionPreference';
 import {MotionPreferenceProvider} from './hooks/useMotionPreference';
 
 interface AppErrorBoundaryState {

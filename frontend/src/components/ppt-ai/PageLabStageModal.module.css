@@ -567,19 +567,6 @@
 .reportGrid h3, .reportGrid p { margin: 0 0 6px; }
 .error { color: #b91c1c; margin: 0; font-size: 12.5px; }
 
-.discovery, .collapsedDiscovery {
-  display: flex; align-items: center; gap: 8px; padding: 7px 12px; flex-wrap: wrap;
-  background: #eff6ff; color: #1e3a8a; border-bottom: 1px solid #bfdbfe;
-}
-.discovery div { display: flex; gap: 8px 14px; align-items: baseline; flex: 1 1 auto; flex-wrap: wrap; min-width: 0; }
-.discovery span { font-size: 0.85rem; }
-.discovery button, .collapsedDiscovery button {
-  padding: 4px 10px; border: 1px solid #93c5fd; border-radius: 7px;
-  background: white; color: #1e40af; cursor: pointer; white-space: nowrap; font-weight: 600;
-}
-.discovery button:first-of-type { background: #2563eb; border-color: #2563eb; color: white; }
-.collapsedDiscovery { justify-content: flex-end; padding-block: 3px; }
-
 .formulaList { margin: 6px 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }
 .formulaList code, .recheckCheck code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
 .recheckCheck { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(15, 23, 42, .08); }
